@@ -75,7 +75,7 @@ _ref_cache: dict[str, Path] = {}
 
 def verify_bearer_token(auth_header: Optional[str]) -> bool:
     if not SEED_VC_API_KEY:
-        return True
+        return False
     if not auth_header or not auth_header.startswith("Bearer "):
         return False
     provided = auth_header[7:].strip()
@@ -191,27 +191,10 @@ def get_seedvc_engine():
         sys.path.insert(0, str(SEED_VC_REPO_DIR))
 
     try:
-        # Plachtaa/seed-vc exposes SeedVCWrapper in inference / real-time wrapper
-        wrapper = None
-        try:
-            from modules.seed_vc_wrapper import SeedVCWrapper  # type: ignore
+        # SeedVCWrapper lives in seed_vc_wrapper.py and only accepts `device`
+        from seed_vc_wrapper import SeedVCWrapper  # type: ignore
 
-            kwargs: dict[str, Any] = {"device": torch.device(SEED_VC_DEVICE)}
-            if SEED_VC_CHECKPOINT:
-                kwargs["checkpoint_path"] = SEED_VC_CHECKPOINT
-            if SEED_VC_CONFIG:
-                kwargs["config_path"] = SEED_VC_CONFIG
-            wrapper = SeedVCWrapper(**kwargs)
-        except ImportError:
-            # Alternative layout in upstream Plachtaa/seed-vc versions
-            from seed_vc_wrapper import SeedVCWrapper  # type: ignore
-
-            kwargs = {"device": torch.device(SEED_VC_DEVICE)}
-            if SEED_VC_CHECKPOINT:
-                kwargs["checkpoint_path"] = SEED_VC_CHECKPOINT
-            if SEED_VC_CONFIG:
-                kwargs["config_path"] = SEED_VC_CONFIG
-            wrapper = SeedVCWrapper(**kwargs)
+        wrapper = SeedVCWrapper(device=torch.device(SEED_VC_DEVICE))
 
         _seedvc_wrapper = wrapper
         logger.info("Loaded Seed-VC model on device=%s steps=%d", SEED_VC_DEVICE, SEED_VC_STEPS)
@@ -314,25 +297,17 @@ def run_seedvc_window_sync(
             stream_output=False,
         )
 
-        # SeedVCWrapper.convert_voice returns either (sr, audio_array) or yields tuples when streaming
-        if hasattr(result, "__iter__") and not isinstance(result, tuple):
-            last_sr = 22050
-            chunks = []
-            for item in result:
-                if isinstance(item, tuple) and len(item) == 2:
-                    last_sr, arr = item
-                    if isinstance(arr, (bytes, bytearray)):
-                        continue
-                    chunks.append(np.asarray(arr, dtype=np.float32))
-            if not chunks:
-                return b"", prev_tail_8k, round((time.perf_counter() - t0) * 1000.0, 1)
-            out_sr = int(last_sr)
-            out_float = np.concatenate(chunks)
-        elif isinstance(result, tuple) and len(result) == 2:
-            out_sr, arr = int(result[0]), result[1]
-            out_float = np.asarray(arr, dtype=np.float32)
-        else:
-            raise RuntimeError("Unexpected return format from SeedVCWrapper.convert_voice")
+        # convert_voice is a generator. With stream_output=False the audio arrives
+        # as the generator's return value (StopIteration.value), not as a yielded item.
+        try:
+            while True:
+                next(result)
+        except StopIteration as done:
+            audio = done.value
+        if audio is None:
+            raise RuntimeError("Seed-VC returned no audio.")
+        out_sr = 44100 if SEED_VC_F0_CONDITION else 22050
+        out_float = np.asarray(audio, dtype=np.float32)
 
     if out_float.ndim > 1:
         out_float = out_float.mean(axis=-1)
@@ -609,5 +584,7 @@ async def rvc_alias_ws_route(ws: WebSocket):
 
 
 if __name__ == "__main__":
+    if not SEED_VC_API_KEY:
+        sys.exit("Set SEED_VC_API_KEY before starting the worker.")
     port = int(os.getenv("PORT", "8010"))
     uvicorn.run(app, host="0.0.0.0", port=port, ws_ping_interval=15, ws_ping_timeout=15)
