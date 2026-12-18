@@ -2,7 +2,7 @@
 // 1. 85Hz DC-block high-pass filter (removes rumble, AC hum, handling thuds)
 // 2. Cascaded 2nd-order Butterworth 7.2kHz anti-aliasing low-pass filter before 16kHz decimation
 // 3. Soft-knee peak limiter + 300Hz-3400Hz speech-band voiceLikelihood estimation
-// 4. Zero-churn 40ms (640-sample) 16kHz PCM16 frame emission off the UI thread.
+// 4. Zero-churn 32ms (512-sample) 16kHz PCM16 frame emission off the UI thread (1:1 aligned with Silero v5 VAD).
 
 export const MIC_WORKLET_PROCESSOR_NAME = 'relaytone-mic-processor';
 
@@ -14,7 +14,7 @@ class RelayToneMicProcessor extends AudioWorkletProcessor {
     this._inLen = 0;
     this._readPos = 0;
     this._ratio = sampleRate / 16000;
-    this._frameSamples = 640; // 40ms @ 16kHz
+    this._frameSamples = 512; // 32ms @ 16kHz (1:1 Silero v5 frame)
     this._outPcm = new Int16Array(this._frameSamples);
     this._outIdx = 0;
     this._sumSq = 0;
@@ -143,7 +143,7 @@ class RelayToneMicProcessor extends AudioWorkletProcessor {
 
         const transferBuf = this._outPcm.buffer;
         this.port.postMessage(
-          { pcm16Buffer: transferBuf, rms, speechRms, voiceLikelihood, frameMs: 40 },
+          { pcm16Buffer: transferBuf, rms, speechRms, voiceLikelihood, frameMs: 32 },
           [transferBuf],
         );
         this._outPcm = new Int16Array(this._frameSamples);
