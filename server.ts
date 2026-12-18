@@ -2265,6 +2265,8 @@ interface BrowserLiveSession {
   dgKeepAliveTimer: ReturnType<typeof setInterval> | null;
   dgFlushTimer: ReturnType<typeof setTimeout> | null;
   dgFinalWaitTimer: ReturnType<typeof setTimeout> | null;
+  dgKeyterms: string[];
+  dgLanguage: string;
   cartesiaBridge: CartesiaLiveBridge | null;
   elevenLabsBridge: ElevenLabsLiveBridge | null;
   deepgramAuraBridge: DeepgramAuraLiveBridge | null;
@@ -2283,11 +2285,8 @@ interface BrowserLiveSession {
   rvcActiveBurst: boolean;
   rvcBurstTimer: ReturnType<typeof setTimeout> | null;
   rvcReferenceAudioUrl?: string;
-  aiNoticePlaying: boolean;
-  aiNoticeCompleted: boolean;
   workspaceId?: string;
   ownerUserId?: string;
-  triggerAiNoticeIfNeeded?: () => void;
   ttsChain: Promise<void>;
   synthesisEpoch: number;
   activeTtsAbort: AbortController | null;
@@ -9840,7 +9839,6 @@ export class ErrorOverlay {}
               });
               notifyTwilioLinked(currentCallControlId);
               notifyEngineNotice(currentCallControlId, '');
-              browserLiveSessions.get(currentCallControlId)?.triggerAiNoticeIfNeeded?.();
 
               const queuedRefs: PendingClipRef[] = [];
               if (rec?.pendingOpeningClipId) {
@@ -10094,7 +10092,6 @@ export class ErrorOverlay {}
                 );
               }
               notifyEngineNotice(currentCallSid, '');
-              browserSession?.triggerAiNoticeIfNeeded?.();
 
               if (bidirectional) {
                 const queuedRefs: PendingClipRef[] = [];
@@ -10329,6 +10326,8 @@ export class ErrorOverlay {}
         dgKeepAliveTimer: null,
         dgFlushTimer: null,
         dgFinalWaitTimer: null,
+        dgKeyterms: [],
+        dgLanguage: (process.env.DEEPGRAM_LANGUAGE || 'en-US').trim() || 'en-US',
         cartesiaBridge:
           process.env.CARTESIA_API_KEY ? createCartesiaLiveBridge() : null,
         elevenLabsBridge:
@@ -10350,8 +10349,6 @@ export class ErrorOverlay {}
         rvcActiveBurst: false,
         rvcBurstTimer: null,
         rvcReferenceAudioUrl: undefined,
-        aiNoticePlaying: false,
-        aiNoticeCompleted: false,
         workspaceId: workspace.id,
         ownerUserId: user.uid,
         ttsChain: Promise.resolve(),
@@ -10964,12 +10961,44 @@ export class ErrorOverlay {}
         const tiers = ['flux', 'nova-3', 'nova-2'] as const;
         const activeTier = tiers[Math.min(sessionObj.dgModelIndex, tiers.length - 1)];
         sessionObj.dgTier = activeTier;
-        const mipOptOut = (process.env.DEEPGRAM_MIP_OPT_OUT || '').toLowerCase() === 'true' ? '&mip_opt_out=true' : '';
+        const mipOptOut = (process.env.DEEPGRAM_MIP_OPT_OUT || '').toLowerCase() === 'true';
+        const sttLang = sessionObj.dgLanguage || 'en-US';
+        const isEnglish = sttLang.toLowerCase().startsWith('en');
+        const query = new URLSearchParams();
+        if (activeTier === 'flux') {
+          query.set('model', isEnglish ? 'flux-general-en' : 'flux-general-multi');
+          query.set('encoding', 'linear16');
+          query.set('sample_rate', '16000');
+          query.set('eot_threshold', '0.72');
+          query.set('eager_eot_threshold', '0.50');
+          query.set('eot_timeout_ms', '1800');
+        } else {
+          query.set('model', activeTier);
+          query.set('language', activeTier === 'nova-3' ? sttLang : 'en-US');
+          query.set('encoding', 'linear16');
+          query.set('sample_rate', '16000');
+          query.set('channels', '1');
+          query.set('interim_results', 'true');
+          query.set('smart_format', 'true');
+          query.set('numerals', 'true');
+          query.set('endpointing', '450');
+          query.set('utterance_end_ms', '1200');
+          query.set('vad_events', 'true');
+          query.set('punctuate', 'true');
+          query.set('filler_words', 'true');
+        }
+        if (mipOptOut) {
+          query.set('mip_opt_out', 'true');
+        }
+        if (activeTier === 'flux' || activeTier === 'nova-3') {
+          for (const term of sessionObj.dgKeyterms.slice(0, 30)) {
+            query.append('keyterm', term);
+          }
+        }
         const dgUrl =
           activeTier === 'flux'
-            ? `wss://api.deepgram.com/v2/listen?model=flux-general-en&encoding=linear16&sample_rate=16000&eot_threshold=0.72&eager_eot_threshold=0.50&eot_timeout_ms=1800${mipOptOut}`
-            : `wss://api.deepgram.com/v1/listen?model=${activeTier}&language=en-US&encoding=linear16&sample_rate=16000&channels=1` +
-              `&interim_results=true&smart_format=true&endpointing=450&utterance_end_ms=1200&vad_events=true&punctuate=true&filler_words=true${mipOptOut}`;
+            ? `wss://api.deepgram.com/v2/listen?${query.toString()}`
+            : `wss://api.deepgram.com/v1/listen?${query.toString()}`;
 
         sessionObj.dgConnecting = true;
         const dgSocket = new WebSocket(dgUrl, {
@@ -11082,7 +11111,8 @@ export class ErrorOverlay {}
               let cleanTurnText = cleanDeepgramAlternative({
                 transcript: msg.transcript,
                 words: msg.words,
-                confidence: typeof msg.end_of_turn_confidence === 'number' ? msg.end_of_turn_confidence : 1,
+                // Flux TurnInfo.end_of_turn_confidence measures turn completion, NOT word recognition accuracy
+                confidence: 1,
               });
 
               if (sessionObj.dgWaitSpokenWords.length > 0) {
@@ -11464,58 +11494,6 @@ export class ErrorOverlay {}
         });
       };
 
-      const triggerAiNoticeIfNeeded = () => {
-        if (
-          sessionObj.closed ||
-          sessionObj.aiNoticePlaying ||
-          sessionObj.aiNoticeCompleted
-        ) {
-          return;
-        }
-        if (sessionObj.mode === 'pstn' && !twilioLiveStreams.has(sessionObj.callSid)) {
-          return;
-        }
-        sessionObj.aiNoticePlaying = true;
-        safeSend({
-          type: 'ai_notice_playing',
-          message: 'Playing AI-converted voice disclosure notice before live conversation...',
-        });
-        const noticeText = 'Hello, this call is connected using a verified AI-converted voice.';
-        const runNotice = async () => {
-          try {
-            await streamTextToCallAndBrowser({
-              text: noticeText,
-              voiceProvider: sessionObj.voiceProvider,
-              voiceId: sessionObj.voiceId,
-              stylePrompt: sessionObj.stylePrompt,
-              baseVoiceName: sessionObj.baseVoiceName,
-              callSid: sessionObj.callSid,
-              baseUrl: sessionObj.baseUrl,
-              browserWs: ws,
-              sendPreviewToBrowser: sessionObj.mode === 'local-preview' || sessionObj.monitorSelf,
-              cartesiaBridge: sessionObj.cartesiaBridge,
-              elevenLabsBridge: sessionObj.elevenLabsBridge,
-              deepgramAuraBridge: sessionObj.deepgramAuraBridge,
-            });
-            const pacerRemainingMs = twilioLiveStreams.get(sessionObj.callSid)?.pacer.getRemainingMs() || 0;
-            if (sessionObj.mode === 'pstn') {
-              markOutboundEchoGuard(sessionObj.callSid, Math.max(250, pacerRemainingMs + 250));
-            }
-          } catch (err) {
-            console.warn('AI voice notice synthesis error:', err instanceof Error ? err.message : err);
-          } finally {
-            sessionObj.aiNoticePlaying = false;
-            sessionObj.aiNoticeCompleted = true;
-            safeSend({
-              type: 'ai_notice_done',
-              text: noticeText,
-            });
-          }
-        };
-        sessionObj.ttsChain = sessionObj.ttsChain.then(runNotice, runNotice);
-      };
-      sessionObj.triggerAiNoticeIfNeeded = triggerAiNoticeIfNeeded;
-
       const ensureRvcStream = async () => {
         if (
           sessionObj.closed ||
@@ -11772,12 +11750,8 @@ export class ErrorOverlay {}
         void ensureRvcStream();
       }
 
-      if (sessionObj.mode === 'local-preview' || twilioLiveStreams.has(callSid)) {
-        triggerAiNoticeIfNeeded();
-      }
-
       const handlePcm16Frame = (pcmBuf: Buffer, kind: 'mic_pcm16' | 'rvc_pcm16') => {
-        if (sessionObj.aiNoticePlaying || pcmBuf.length === 0) return;
+        if (pcmBuf.length === 0) return;
         const frameRms = computePcm16Rms(pcmBuf);
         const isKeepClockSilence = frameRms < 0.0005;
         if (!isKeepClockSilence) {
@@ -11930,6 +11904,8 @@ export class ErrorOverlay {}
             echoGuardEnabled?: boolean;
             pitchShift?: number;
             f0Condition?: boolean;
+            keyterms?: string[];
+            sttLanguage?: string;
             active?: boolean;
             pcm16Base64?: string;
             wavBase64?: string;
@@ -11988,6 +11964,44 @@ export class ErrorOverlay {}
             }
             if (typeof msg.f0Condition === 'boolean') {
               sessionObj.rvcF0Condition = msg.f0Condition;
+            }
+            let sttLangChanged = false;
+            if (typeof msg.sttLanguage === 'string' && msg.sttLanguage.trim()) {
+              const nextLang = msg.sttLanguage.trim().slice(0, 16);
+              if (nextLang !== sessionObj.dgLanguage) {
+                sessionObj.dgLanguage = nextLang;
+                sttLangChanged = true;
+              }
+            }
+            if (Array.isArray(msg.keyterms)) {
+              const sanitizedTerms = msg.keyterms
+                .filter((t): t is string => typeof t === 'string')
+                .map((t) => t.replace(/[^\p{L}\p{N}\s'-]/gu, ' ').replace(/\s+/g, ' ').trim())
+                .filter((t) => t.length >= 2 && t.length <= 42)
+                .slice(0, 30);
+              const changed =
+                sanitizedTerms.length !== sessionObj.dgKeyterms.length ||
+                sanitizedTerms.some((t, idx) => t !== sessionObj.dgKeyterms[idx]);
+              sessionObj.dgKeyterms = sanitizedTerms;
+              if (
+                changed &&
+                !sttLangChanged &&
+                sessionObj.engine === 'streaming-stt-tts' &&
+                sessionObj.dgWs?.readyState === WebSocket.OPEN &&
+                sessionObj.dgTier === 'flux'
+              ) {
+                try {
+                  sessionObj.dgWs.send(
+                    JSON.stringify({ type: 'Configure', keyterms: sessionObj.dgKeyterms }),
+                  );
+                } catch {
+                  // ignore dynamic configure error
+                }
+              }
+            }
+            if (sttLangChanged && sessionObj.engine === 'streaming-stt-tts' && !sessionObj.dgDisabled) {
+              closeDeepgramLiveStt();
+              ensureDeepgramLiveStt();
             }
             if (sessionObj.voiceProvider === 'cartesia' && sessionObj.cartesiaBridge) {
               sessionObj.cartesiaBridge.warmUp();
@@ -12335,7 +12349,6 @@ export class ErrorOverlay {}
           }
 
           if (msg.type === 's2s_utterance' && msg.wavBase64) {
-            if (sessionObj.aiNoticePlaying) return;
             sessionObj.lastMicAudioAt = Date.now();
             const wavBuf = Buffer.from(msg.wavBase64, 'base64');
             if (wavBuf.length < 400) return;
