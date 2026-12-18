@@ -23,6 +23,8 @@ export function decodeMulawBytesToFloat32(bytes: Uint8Array): Float32Array {
 export interface MicHighPassState {
   prevX: number;
   prevY: number;
+  aafZ1?: number;
+  aafZ2?: number;
 }
 
 export function applyVoiceHighPassInPlace(
@@ -34,19 +36,50 @@ export function applyVoiceHighPassInPlace(
   const rc = 1 / (2 * Math.PI * 85);
   const dt = 1 / Math.max(8000, sampleRate);
   const alpha = rc / (rc + dt);
+
+  const useAaf = sampleRate > 16500;
+  let b0 = 1;
+  let b1 = 0;
+  let b2 = 0;
+  let a1 = 0;
+  let a2 = 0;
+  if (useAaf) {
+    const fc = Math.min(7200, sampleRate * 0.43);
+    const K = Math.tan((Math.PI * fc) / sampleRate);
+    const Q = Math.SQRT1_2;
+    const norm = 1 / (1 + K / Q + K * K);
+    b0 = K * K * norm;
+    b1 = 2 * b0;
+    b2 = b0;
+    a1 = 2 * (K * K - 1) * norm;
+    a2 = (1 - K / Q + K * K) * norm;
+  }
+
   let prevX = state.prevX;
   let prevY = state.prevY;
+  let z1 = state.aafZ1 ?? 0;
+  let z2 = state.aafZ2 ?? 0;
   let sumSq = 0;
+
   for (let i = 0; i < samples.length; i++) {
     const x = samples[i];
-    const y = alpha * (prevY + x - prevX);
+    const hp = alpha * (prevY + x - prevX);
     prevX = x;
-    prevY = y;
-    samples[i] = y;
-    sumSq += y * y;
+    prevY = hp;
+
+    let out = hp;
+    if (useAaf) {
+      out = b0 * hp + z1;
+      z1 = b1 * hp - a1 * out + z2;
+      z2 = b2 * hp - a2 * out;
+    }
+    samples[i] = out;
+    sumSq += out * out;
   }
   state.prevX = prevX;
   state.prevY = prevY;
+  state.aafZ1 = z1;
+  state.aafZ2 = z2;
   return Math.sqrt(sumSq / samples.length);
 }
 
@@ -65,28 +98,21 @@ export function downsampleFloat32ToPcm16Bytes(input: Float32Array, fromRate: num
   const outLen = Math.max(1, Math.floor(input.length / ratio));
   const buf = new ArrayBuffer(outLen * 2);
   const view = new DataView(buf);
-  if (ratio > 1) {
-    // Anti-aliased box-averaging across each target sample window preserves crisp consonants (s, t, k, f)
-    for (let i = 0; i < outLen; i++) {
-      const start = Math.floor(i * ratio);
-      const end = Math.min(input.length, Math.max(start + 1, Math.floor((i + 1) * ratio)));
-      let sum = 0;
-      for (let j = start; j < end; j++) {
-        sum += input[j];
-      }
-      const sample = Math.max(-1, Math.min(1, sum / (end - start)));
-      view.setInt16(i * 2, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+  for (let i = 0; i < outLen; i++) {
+    const pos = i * ratio;
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    const s0 = input[idx] ?? 0;
+    const s1 = input[Math.min(input.length - 1, idx + 1)] ?? s0;
+    let limited = s0 + (s1 - s0) * frac;
+    const absS = limited < 0 ? -limited : limited;
+    if (absS > 0.92) {
+      const excess = absS - 0.92;
+      const compressed = 0.92 + excess / (1 + excess * 12);
+      limited = limited < 0 ? -compressed : compressed;
     }
-  } else {
-    for (let i = 0; i < outLen; i++) {
-      const pos = i * ratio;
-      const idx = Math.floor(pos);
-      const frac = pos - idx;
-      const s0 = input[idx] ?? 0;
-      const s1 = input[Math.min(input.length - 1, idx + 1)] ?? s0;
-      const sample = Math.max(-1, Math.min(1, s0 + (s1 - s0) * frac));
-      view.setInt16(i * 2, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
-    }
+    const sample = Math.max(-1, Math.min(1, limited));
+    view.setInt16(i * 2, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
   }
   return new Uint8Array(buf);
 }
