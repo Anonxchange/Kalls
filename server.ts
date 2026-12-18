@@ -2246,6 +2246,12 @@ interface BrowserLiveSession {
   dgTier: 'flux' | 'nova-3' | 'nova-2';
   dgModelIndex: number;
   dgFluxTurnActive: boolean;
+  dgFluxTurnIndex: number | null;
+  dgSpokenTurnIndices: Set<number>;
+  dgEagerWarmSent: boolean;
+  dgReconnectAttempts: number;
+  dgReconnectTimer: ReturnType<typeof setTimeout> | null;
+  dgFatalError: boolean;
   dgTurnConsumedNorm: string;
   dgTurnLastTranscript: string;
   dgPendingPcmQueue: Buffer[];
@@ -2265,8 +2271,14 @@ interface BrowserLiveSession {
   rvcWs: WebSocket | null;
   rvcConnecting: boolean;
   rvcReady: boolean;
+  rvcWorkerReady: boolean;
   rvcConversionFailed: boolean;
   rvcWatchdogTimer: ReturnType<typeof setTimeout> | null;
+  rvcInitWatchdogTimer: ReturnType<typeof setTimeout> | null;
+  rvcReconnectAttempts: number;
+  rvcReconnectTimer: ReturnType<typeof setTimeout> | null;
+  rvcPitchShift: number;
+  rvcF0Condition: boolean;
   rvcPendingChunks: Buffer[];
   rvcActiveBurst: boolean;
   rvcBurstTimer: ReturnType<typeof setTimeout> | null;
@@ -3085,13 +3097,7 @@ interface DeepgramAuraLiveBridge {
 }
 
 function createDeepgramAuraLiveBridge(): DeepgramAuraLiveBridge {
-  let ws: WebSocket | null = null;
-  let activeModel = '';
-  let connectPromise: Promise<WebSocket | null> | null = null;
-  let pingTimer: ReturnType<typeof setInterval> | null = null;
-  let closed = false;
-  let ignoreUntilCleared = false;
-  let activeTurn: {
+  interface AuraTurn {
     onChunk: (mulawChunk: Buffer) => void;
     onEndTurn?: () => void;
     bytesSent: number;
@@ -3099,7 +3105,16 @@ function createDeepgramAuraLiveBridge(): DeepgramAuraLiveBridge {
     settled: boolean;
     safetyTimer: ReturnType<typeof setTimeout> | null;
     resolve: (res: { ok: boolean; bytesSent: number }) => void;
-  } | null = null;
+  }
+
+  let ws: WebSocket | null = null;
+  let activeModel = '';
+  let connectPromise: Promise<WebSocket | null> | null = null;
+  let pingTimer: ReturnType<typeof setInterval> | null = null;
+  let clearResetTimer: ReturnType<typeof setTimeout> | null = null;
+  let closed = false;
+  let clearingPending = 0;
+  const turnQueue: AuraTurn[] = [];
 
   const clearPingTimer = () => {
     if (pingTimer) {
@@ -3108,21 +3123,35 @@ function createDeepgramAuraLiveBridge(): DeepgramAuraLiveBridge {
     }
   };
 
-  const settleTurn = (ok: boolean, triggerEnd = false) => {
-    const turn = activeTurn;
+  const clearBarrierResetTimer = () => {
+    if (clearResetTimer) {
+      clearTimeout(clearResetTimer);
+      clearResetTimer = null;
+    }
+  };
+
+  const settleTurn = (turn: AuraTurn | undefined, ok: boolean, triggerEnd = false) => {
     if (!turn || turn.settled) return;
     turn.settled = true;
     if (turn.safetyTimer) clearTimeout(turn.safetyTimer);
     turn.safetyTimer = null;
-    activeTurn = null;
+    const idx = turnQueue.indexOf(turn);
+    if (idx !== -1) turnQueue.splice(idx, 1);
     if (triggerEnd) turn.onEndTurn?.();
     turn.resolve({ ok, bytesSent: turn.bytesSent });
   };
 
+  const settleAllTurns = (ok: boolean, triggerEnd = false) => {
+    while (turnQueue.length > 0) {
+      settleTurn(turnQueue[0], ok, triggerEnd);
+    }
+  };
+
   const closeSocketOnly = () => {
     clearPingTimer();
+    clearBarrierResetTimer();
     connectPromise = null;
-    ignoreUntilCleared = false;
+    clearingPending = 0;
     if (ws) {
       const s = ws;
       ws = null;
@@ -3144,7 +3173,7 @@ function createDeepgramAuraLiveBridge(): DeepgramAuraLiveBridge {
       return Promise.resolve(ws);
     }
     if (activeModel && activeModel !== model) {
-      settleTurn(false, false);
+      settleAllTurns(false, false);
       closeSocketOnly();
     }
     if (connectPromise && activeModel === model) return connectPromise;
@@ -3188,19 +3217,23 @@ function createDeepgramAuraLiveBridge(): DeepgramAuraLiveBridge {
         pingTimer = setInterval(() => {
           if (socket.readyState === WebSocket.OPEN) {
             try {
-              socket.ping();
+              if (turnQueue.length === 0) {
+                socket.send(JSON.stringify({ type: 'KeepAlive' }));
+              } else {
+                socket.ping();
+              }
             } catch {
               // ignore
             }
           }
-        }, 5000);
+        }, 5500);
         resolve(socket);
       });
 
       socket.on('message', (data, isBinary) => {
         if (isBinary) {
-          if (ignoreUntilCleared) return;
-          const turn = activeTurn;
+          if (clearingPending > 0) return;
+          const turn = turnQueue[0];
           if (!turn || turn.settled) return;
           let chunk: Buffer = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
           if (!turn.checkedHeader) {
@@ -3224,21 +3257,19 @@ function createDeepgramAuraLiveBridge(): DeepgramAuraLiveBridge {
         try {
           const msg = JSON.parse(data.toString()) as { type?: string; description?: string; err_msg?: string };
           if (msg.type === 'Cleared') {
-            ignoreUntilCleared = false;
+            clearingPending = Math.max(0, clearingPending - 1);
+            if (clearingPending === 0) clearBarrierResetTimer();
             return;
           }
           if (msg.type === 'Flushed') {
-            ignoreUntilCleared = false;
-            const turn = activeTurn;
+            if (clearingPending > 0) return;
+            const turn = turnQueue[0];
             if (turn && !turn.settled) {
-              settleTurn(turn.bytesSent > 0, true);
+              settleTurn(turn, turn.bytesSent > 0, true);
             }
           } else if (msg.type === 'Error') {
             console.warn('Deepgram Aura WS error:', msg.description || msg.err_msg || 'unknown');
-            const turn = activeTurn;
-            if (turn && !turn.settled) {
-              settleTurn(false, false);
-            }
+            settleAllTurns(false, false);
             closeSocketOnly();
           }
         } catch {
@@ -3258,10 +3289,15 @@ function createDeepgramAuraLiveBridge(): DeepgramAuraLiveBridge {
         clearTimeout(handshakeTimer);
         if (ws === socket) {
           clearPingTimer();
+          clearBarrierResetTimer();
+          clearingPending = 0;
           ws = null;
           connectPromise = null;
         }
-        settleTurn(Boolean(activeTurn && activeTurn.bytesSent > 0), true);
+        while (turnQueue.length > 0) {
+          const t = turnQueue[0];
+          settleTurn(t, t.bytesSent > 0, t.bytesSent > 0);
+        }
       });
     });
 
@@ -3276,18 +3312,36 @@ function createDeepgramAuraLiveBridge(): DeepgramAuraLiveBridge {
     },
     sendClause: async ({ text, model, signal, onChunk, onEndTurn }) => {
       if (closed || signal?.aborted || !model) return { ok: false, bytesSent: 0 };
-      const socket = await ensureConnected(model);
+      let socket = await ensureConnected(model);
+      if ((!socket || socket.readyState !== WebSocket.OPEN) && !closed && !signal?.aborted) {
+        closeSocketOnly();
+        socket = await ensureConnected(model);
+      }
       if (!socket || socket.readyState !== WebSocket.OPEN || signal?.aborted) {
         return { ok: false, bytesSent: 0 };
       }
-      if (activeTurn) {
-        settleTurn(activeTurn.bytesSent > 0, false);
-      }
-      ignoreUntilCleared = false;
+
       return new Promise<{ ok: boolean; bytesSent: number }>((resolve) => {
+        const turn: AuraTurn = {
+          onChunk,
+          onEndTurn,
+          bytesSent: 0,
+          checkedHeader: false,
+          settled: false,
+          safetyTimer: null,
+          resolve: (res) => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve(res);
+          },
+        };
+
         const onAbort = () => {
-          ignoreUntilCleared = true;
-          settleTurn(false, false);
+          clearingPending += 1;
+          clearBarrierResetTimer();
+          clearResetTimer = setTimeout(() => {
+            clearingPending = 0;
+          }, 600);
+          settleTurn(turn, false, false);
           if (ws && ws.readyState === WebSocket.OPEN) {
             try {
               ws.send(JSON.stringify({ type: 'Clear' }));
@@ -3298,38 +3352,28 @@ function createDeepgramAuraLiveBridge(): DeepgramAuraLiveBridge {
         };
         signal?.addEventListener('abort', onAbort, { once: true });
 
-        const safetyTimer = setTimeout(() => {
-          const produced = Boolean(activeTurn && activeTurn.bytesSent > 0);
-          settleTurn(produced, produced);
+        turn.safetyTimer = setTimeout(() => {
+          settleTurn(turn, turn.bytesSent > 0, turn.bytesSent > 0);
         }, 10_000);
 
-        activeTurn = {
-          onChunk,
-          onEndTurn,
-          bytesSent: 0,
-          checkedHeader: false,
-          settled: false,
-          safetyTimer,
-          resolve: (res) => {
-            signal?.removeEventListener('abort', onAbort);
-            resolve(res);
-          },
-        };
+        turnQueue.push(turn);
 
         try {
           socket.send(JSON.stringify({ type: 'Speak', text: text.trim() }));
           socket.send(JSON.stringify({ type: 'Flush' }));
         } catch {
-          settleTurn(false, false);
+          settleTurn(turn, false, false);
           closeSocketOnly();
         }
       });
     },
     cancelActive: () => {
-      ignoreUntilCleared = true;
-      if (activeTurn) {
-        settleTurn(false, false);
-      }
+      clearingPending += 1;
+      clearBarrierResetTimer();
+      clearResetTimer = setTimeout(() => {
+        clearingPending = 0;
+      }, 600);
+      settleAllTurns(false, false);
       if (ws && ws.readyState === WebSocket.OPEN) {
         try {
           ws.send(JSON.stringify({ type: 'Clear' }));
@@ -3340,7 +3384,7 @@ function createDeepgramAuraLiveBridge(): DeepgramAuraLiveBridge {
     },
     close: () => {
       closed = true;
-      settleTurn(false, false);
+      settleAllTurns(false, false);
       closeSocketOnly();
     },
   };
@@ -10266,6 +10310,12 @@ export class ErrorOverlay {}
         dgTier: 'flux',
         dgModelIndex: 0,
         dgFluxTurnActive: false,
+        dgFluxTurnIndex: null,
+        dgSpokenTurnIndices: new Set<number>(),
+        dgEagerWarmSent: false,
+        dgReconnectAttempts: 0,
+        dgReconnectTimer: null,
+        dgFatalError: false,
         dgTurnConsumedNorm: '',
         dgTurnLastTranscript: '',
         dgPendingPcmQueue: [],
@@ -10288,8 +10338,14 @@ export class ErrorOverlay {}
         rvcWs: null,
         rvcConnecting: false,
         rvcReady: false,
+        rvcWorkerReady: false,
         rvcConversionFailed: false,
         rvcWatchdogTimer: null,
+        rvcInitWatchdogTimer: null,
+        rvcReconnectAttempts: 0,
+        rvcReconnectTimer: null,
+        rvcPitchShift: Number.parseInt(process.env.SEED_VC_PITCH_SHIFT || '0', 10) || 0,
+        rvcF0Condition: (process.env.SEED_VC_F0_CONDITION || 'false').toLowerCase() === 'true',
         rvcPendingChunks: [],
         rvcActiveBurst: false,
         rvcBurstTimer: null,
@@ -10747,6 +10803,10 @@ export class ErrorOverlay {}
       };
 
       const closeDeepgramLiveStt = () => {
+        if (sessionObj.dgReconnectTimer) {
+          clearTimeout(sessionObj.dgReconnectTimer);
+          sessionObj.dgReconnectTimer = null;
+        }
         if (sessionObj.dgKeepAliveTimer) {
           clearInterval(sessionObj.dgKeepAliveTimer);
           sessionObj.dgKeepAliveTimer = null;
@@ -10763,6 +10823,8 @@ export class ErrorOverlay {}
         sessionObj.dgConnecting = false;
         sessionObj.dgReady = false;
         sessionObj.dgFluxTurnActive = false;
+        sessionObj.dgFluxTurnIndex = null;
+        sessionObj.dgEagerWarmSent = false;
         sessionObj.dgPendingPcmQueue = [];
         sessionObj.dgFinalBuffer = '';
         sessionObj.dgTurnConsumedNorm = '';
@@ -10786,6 +10848,32 @@ export class ErrorOverlay {}
         }
       };
 
+      const markFluxTurnSpoken = (turnIndex: number | null) => {
+        if (typeof turnIndex !== 'number') return;
+        sessionObj.dgSpokenTurnIndices.add(turnIndex);
+        if (sessionObj.dgSpokenTurnIndices.size > 50) {
+          const oldest = sessionObj.dgSpokenTurnIndices.values().next().value;
+          if (typeof oldest === 'number') sessionObj.dgSpokenTurnIndices.delete(oldest);
+        }
+      };
+
+      const warmActiveTtsBridge = () => {
+        if (sessionObj.voiceProvider === 'cartesia' && sessionObj.cartesiaBridge) {
+          sessionObj.cartesiaBridge.warmUp();
+        } else if (
+          sessionObj.voiceProvider === 'elevenlabs' &&
+          sessionObj.voiceId &&
+          sessionObj.elevenLabsBridge
+        ) {
+          sessionObj.elevenLabsBridge.warmUp(sessionObj.voiceId);
+        } else if (
+          sessionObj.deepgramAuraBridge &&
+          (Date.now() < geminiTtsCooldownUntil || !process.env.GEMINI_API_KEY)
+        ) {
+          sessionObj.deepgramAuraBridge.warmUp(mapBaseVoiceToDeepgramAura(sessionObj.baseVoiceName).primary);
+        }
+      };
+
       const flushDeepgramBuffer = (continueTurn = false) => {
         if (sessionObj.dgFlushTimer) {
           clearTimeout(sessionObj.dgFlushTimer);
@@ -10801,6 +10889,8 @@ export class ErrorOverlay {}
         sessionObj.dgFinalBuffer = '';
         if (!continueTurn) {
           sessionObj.latestInterimText = '';
+          sessionObj.dgEagerWarmSent = false;
+          markFluxTurnSpoken(sessionObj.dgFluxTurnIndex);
         }
         clearRawPcmBuffer();
         if (!phraseToSpeak) {
@@ -10859,6 +10949,7 @@ export class ErrorOverlay {}
         if (
           !dgKey ||
           sessionObj.dgDisabled ||
+          sessionObj.dgFatalError ||
           sessionObj.closed ||
           sessionObj.engine !== 'streaming-stt-tts' ||
           sessionObj.dgWs ||
@@ -10866,14 +10957,19 @@ export class ErrorOverlay {}
         ) {
           return;
         }
+        if (sessionObj.dgReconnectTimer) {
+          clearTimeout(sessionObj.dgReconnectTimer);
+          sessionObj.dgReconnectTimer = null;
+        }
         const tiers = ['flux', 'nova-3', 'nova-2'] as const;
         const activeTier = tiers[Math.min(sessionObj.dgModelIndex, tiers.length - 1)];
         sessionObj.dgTier = activeTier;
+        const mipOptOut = (process.env.DEEPGRAM_MIP_OPT_OUT || '').toLowerCase() === 'true' ? '&mip_opt_out=true' : '';
         const dgUrl =
           activeTier === 'flux'
-            ? 'wss://api.deepgram.com/v2/listen?model=flux-general-en&encoding=linear16&sample_rate=16000&eot_threshold=0.66&eot_timeout_ms=1350'
+            ? `wss://api.deepgram.com/v2/listen?model=flux-general-en&encoding=linear16&sample_rate=16000&eot_threshold=0.72&eager_eot_threshold=0.50&eot_timeout_ms=1800${mipOptOut}`
             : `wss://api.deepgram.com/v1/listen?model=${activeTier}&language=en-US&encoding=linear16&sample_rate=16000&channels=1` +
-              `&interim_results=true&smart_format=true&endpointing=260&utterance_end_ms=1000&vad_events=true&punctuate=true`;
+              `&interim_results=true&smart_format=true&endpointing=450&utterance_end_ms=1200&vad_events=true&punctuate=true&filler_words=true${mipOptOut}`;
 
         sessionObj.dgConnecting = true;
         const dgSocket = new WebSocket(dgUrl, {
@@ -10882,6 +10978,7 @@ export class ErrorOverlay {}
         sessionObj.dgWs = dgSocket;
         let openedOnce = false;
         let receivedApiError = false;
+        let fatalAuthError = false;
 
         dgSocket.on('open', () => {
           if (sessionObj.closed || sessionObj.engine !== 'streaming-stt-tts' || sessionObj.dgWs !== dgSocket) {
@@ -10895,7 +10992,10 @@ export class ErrorOverlay {}
           openedOnce = true;
           sessionObj.dgConnecting = false;
           sessionObj.dgReady = true;
+          sessionObj.dgReconnectAttempts = 0;
           sessionObj.dgFluxTurnActive = false;
+          sessionObj.dgFluxTurnIndex = null;
+          sessionObj.dgEagerWarmSent = false;
           if (sessionObj.dgKeepAliveTimer) clearInterval(sessionObj.dgKeepAliveTimer);
           sessionObj.dgKeepAliveTimer = setInterval(() => {
             if (dgSocket.readyState === WebSocket.OPEN) {
@@ -10933,6 +11033,7 @@ export class ErrorOverlay {}
             const msg = JSON.parse(raw.toString()) as {
               type?: string;
               event?: string;
+              turn_index?: number;
               transcript?: string;
               words?: DeepgramWordInfo[];
               end_of_turn_confidence?: number;
@@ -10952,8 +11053,12 @@ export class ErrorOverlay {}
             }
 
             if (msg.type === 'Error' || msg.error || msg.err_msg) {
+              const errDesc = String(msg.description || msg.err_msg || msg.error || '');
               receivedApiError = true;
-              console.warn(`Deepgram (${activeTier}) error frame:`, msg.description || msg.err_msg || msg.error);
+              if (/\b(401|403|unauthorized|forbidden|invalid.*key)\b/i.test(errDesc)) {
+                fatalAuthError = true;
+              }
+              console.warn(`Deepgram (${activeTier}) error frame:`, errDesc);
               try {
                 dgSocket.close();
               } catch {
@@ -10963,6 +11068,17 @@ export class ErrorOverlay {}
             }
 
             if (activeTier === 'flux' && msg.type === 'TurnInfo') {
+              const msgTurnIdx = typeof msg.turn_index === 'number' ? msg.turn_index : null;
+              if (msgTurnIdx !== null && sessionObj.dgSpokenTurnIndices.has(msgTurnIdx)) {
+                return;
+              }
+              if (msgTurnIdx !== null && msgTurnIdx !== sessionObj.dgFluxTurnIndex) {
+                sessionObj.dgFluxTurnIndex = msgTurnIdx;
+                sessionObj.dgTurnConsumedNorm = '';
+                sessionObj.dgTurnLastTranscript = '';
+                sessionObj.dgEagerWarmSent = false;
+              }
+
               let cleanTurnText = cleanDeepgramAlternative({
                 transcript: msg.transcript,
                 words: msg.words,
@@ -10991,12 +11107,28 @@ export class ErrorOverlay {}
                   ? mergeTranscriptChunk(sessionObj.dgFinalBuffer, cleanTurnText)
                   : sessionObj.dgFinalBuffer || cleanTurnText;
 
-              if (
-                msg.event === 'StartOfTurn' ||
-                msg.event === 'Update' ||
-                msg.event === 'TurnResumed' ||
-                msg.event === 'EagerEndOfTurn'
-              ) {
+              if (msg.event === 'EagerEndOfTurn') {
+                sessionObj.dgFluxTurnActive = true;
+                if (!sessionObj.dgEagerWarmSent) {
+                  sessionObj.dgEagerWarmSent = true;
+                  warmActiveTtsBridge();
+                }
+                sessionObj.latestInterimText = combinedTurnText;
+                sessionObj.dgTurnLastTranscript = combinedTurnText;
+                safeSend({ type: 'interim_transcript', text: combinedTurnText });
+                return;
+              }
+
+              if (msg.event === 'TurnResumed') {
+                sessionObj.dgFluxTurnActive = true;
+                sessionObj.dgEagerWarmSent = false;
+                sessionObj.latestInterimText = combinedTurnText;
+                sessionObj.dgTurnLastTranscript = combinedTurnText;
+                safeSend({ type: 'interim_transcript', text: combinedTurnText });
+                return;
+              }
+
+              if (msg.event === 'StartOfTurn' || msg.event === 'Update') {
                 sessionObj.dgFluxTurnActive = true;
                 if (sessionObj.dgFlushTimer) {
                   clearTimeout(sessionObj.dgFlushTimer);
@@ -11031,6 +11163,7 @@ export class ErrorOverlay {}
                 sessionObj.dgTurnConsumedNorm = '';
                 sessionObj.dgTurnLastTranscript = '';
                 sessionObj.latestInterimText = '';
+                sessionObj.dgEagerWarmSent = false;
                 if (sessionObj.dgFinalWaitTimer) {
                   clearTimeout(sessionObj.dgFinalWaitTimer);
                   sessionObj.dgFinalWaitTimer = null;
@@ -11039,6 +11172,7 @@ export class ErrorOverlay {}
                 sessionObj.dgFinalBuffer = combinedTurnText.trim();
 
                 if (!sessionObj.dgFinalBuffer) {
+                  markFluxTurnSpoken(msgTurnIdx ?? sessionObj.dgFluxTurnIndex);
                   sessionObj.cartesiaBridge?.finishActiveContext();
                   safeSend({ type: 'interim_transcript', text: '' });
                   return;
@@ -11130,7 +11264,6 @@ export class ErrorOverlay {}
                 flushDeepgramBuffer(false);
               } else {
                 if (sessionObj.dgFlushTimer) clearTimeout(sessionObj.dgFlushTimer);
-                // Hold briefly after a standalone laugh so immediate follow-up words merge into one smooth turn
                 const flushWaitMs = isLaughOnly ? 780 : /[.!?]$/.test(buf) ? 110 : 340;
                 sessionObj.dgFlushTimer = setTimeout(() => {
                   flushDeepgramBuffer(false);
@@ -11150,6 +11283,9 @@ export class ErrorOverlay {}
 
         dgSocket.on('error', (err) => {
           console.warn(`Deepgram Live STT (${activeTier}) error:`, err.message);
+          if (/\b(401|403)\b/.test(err.message)) {
+            fatalAuthError = true;
+          }
         });
 
         dgSocket.on('close', () => {
@@ -11163,21 +11299,43 @@ export class ErrorOverlay {}
           sessionObj.dgReady = false;
           if (sessionObj.closed || sessionObj.engine !== 'streaming-stt-tts') return;
 
+          if (fatalAuthError) {
+            sessionObj.dgFatalError = true;
+            sessionObj.dgDisabled = true;
+            if (process.env.GEMINI_API_KEY) {
+              safeSend({
+                type: 'engine_notice',
+                message: 'Deepgram authentication failed (check DEEPGRAM_API_KEY). Switching to Gemini Live STT.',
+              });
+              void ensureGeminiLiveStt();
+            }
+            return;
+          }
+
           if ((!openedOnce || receivedApiError) && sessionObj.dgModelIndex < tiers.length - 1) {
             sessionObj.dgModelIndex += 1;
             ensureDeepgramLiveStt();
             return;
           }
-          if (!openedOnce || receivedApiError) {
-            sessionObj.dgDisabled = true;
-            if (process.env.GEMINI_API_KEY) {
-              safeSend({
-                type: 'engine_notice',
-                message:
-                  'Could not open Deepgram streaming WS (check DEEPGRAM_API_KEY). Falling back to Gemini Live STT automatically.',
-              });
-              void ensureGeminiLiveStt();
-            }
+
+          if (openedOnce && !receivedApiError && sessionObj.dgReconnectAttempts < 3) {
+            const delayMs = 250 * Math.pow(2, sessionObj.dgReconnectAttempts);
+            sessionObj.dgReconnectAttempts += 1;
+            sessionObj.dgReconnectTimer = setTimeout(() => {
+              sessionObj.dgReconnectTimer = null;
+              ensureDeepgramLiveStt();
+            }, delayMs);
+            return;
+          }
+
+          sessionObj.dgDisabled = true;
+          if (process.env.GEMINI_API_KEY) {
+            safeSend({
+              type: 'engine_notice',
+              message:
+                'Could not sustain Deepgram streaming WS (check DEEPGRAM_API_KEY). Falling back to Gemini Live STT automatically.',
+            });
+            void ensureGeminiLiveStt();
           }
         });
       };
@@ -11259,6 +11417,10 @@ export class ErrorOverlay {}
       };
 
       const closeRvcStream = () => {
+        if (sessionObj.rvcReconnectTimer) {
+          clearTimeout(sessionObj.rvcReconnectTimer);
+          sessionObj.rvcReconnectTimer = null;
+        }
         if (sessionObj.rvcBurstTimer) {
           clearTimeout(sessionObj.rvcBurstTimer);
           sessionObj.rvcBurstTimer = null;
@@ -11267,9 +11429,14 @@ export class ErrorOverlay {}
           clearTimeout(sessionObj.rvcWatchdogTimer);
           sessionObj.rvcWatchdogTimer = null;
         }
+        if (sessionObj.rvcInitWatchdogTimer) {
+          clearTimeout(sessionObj.rvcInitWatchdogTimer);
+          sessionObj.rvcInitWatchdogTimer = null;
+        }
         sessionObj.rvcActiveBurst = false;
         sessionObj.rvcConnecting = false;
         sessionObj.rvcReady = false;
+        sessionObj.rvcWorkerReady = false;
         sessionObj.rvcPendingChunks = [];
         if (sessionObj.rvcWs) {
           const oldWs = sessionObj.rvcWs;
@@ -11359,6 +11526,7 @@ export class ErrorOverlay {}
           return;
         }
         sessionObj.rvcConversionFailed = false;
+        sessionObj.rvcWorkerReady = false;
 
         const rvc = getRvcConfig();
         if (!rvc.configured) {
@@ -11383,6 +11551,7 @@ export class ErrorOverlay {}
           rvc.apiKey ? { headers: { Authorization: `Bearer ${rvc.apiKey}` } } : undefined,
         );
         sessionObj.rvcWs = rvcSocket;
+        let workerConfirmedReady = false;
 
         const finishBurst = () => {
           if (sessionObj.rvcBurstTimer) {
@@ -11417,6 +11586,21 @@ export class ErrorOverlay {}
           }
           sessionObj.rvcConnecting = false;
           sessionObj.rvcReady = true;
+          sessionObj.rvcReconnectAttempts = 0;
+          if (sessionObj.rvcInitWatchdogTimer) clearTimeout(sessionObj.rvcInitWatchdogTimer);
+          sessionObj.rvcInitWatchdogTimer = setTimeout(() => {
+            sessionObj.rvcInitWatchdogTimer = null;
+            if (
+              !sessionObj.closed &&
+              sessionObj.engine === 'rvc-stream' &&
+              !sessionObj.rvcWorkerReady &&
+              !sessionObj.rvcConversionFailed
+            ) {
+              triggerRvcFailClosed(
+                'Seed-VC worker model warm-up timed out (15s). Microphone muted so raw voice is never sent.',
+              );
+            }
+          }, 15_000);
           try {
             rvcSocket.send(
               JSON.stringify({
@@ -11426,18 +11610,15 @@ export class ErrorOverlay {}
                 inputSampleRate: 16000,
                 outputFormat: 'mulaw_8000',
                 chunkMs: 40,
+                binaryAudio: true,
+                pitchShift: sessionObj.rvcPitchShift,
+                f0Condition: sessionObj.rvcF0Condition,
               }),
             );
           } catch {
             // ignore
           }
-          while (sessionObj.rvcPendingChunks.length > 0 && rvcSocket.readyState === WebSocket.OPEN) {
-            const buf = sessionObj.rvcPendingChunks.shift();
-            if (buf && buf.length > 0) {
-              rvcSocket.send(buf);
-            }
-          }
-          safeSend({ type: 'rvc_ready', engine: 'rvc-stream' });
+          safeSend({ type: 'rvc_connecting', engine: 'rvc-stream' });
         });
 
         rvcSocket.on('message', (data, isBinary) => {
@@ -11473,8 +11654,20 @@ export class ErrorOverlay {}
           };
 
           if (isBinary) {
-            const mulawBuf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
-            emitConvertedMulaw(mulawBuf);
+            const binBuf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+            // Protocol v2 binary frame: "SVC2" (4B) + Float32LE delayMs (4B) + G.711 mulaw payload
+            if (
+              binBuf.length > 8 &&
+              binBuf[0] === 0x53 &&
+              binBuf[1] === 0x56 &&
+              binBuf[2] === 0x43 &&
+              binBuf[3] === 0x32
+            ) {
+              const delayMs = Number(binBuf.readFloatLE(4).toFixed(1));
+              emitConvertedMulaw(binBuf.subarray(8), delayMs);
+            } else {
+              emitConvertedMulaw(binBuf);
+            }
             return;
           }
 
@@ -11489,6 +11682,18 @@ export class ErrorOverlay {}
             if (parsed.type === 'audio_mulaw' && parsed.mulawBase64) {
               emitConvertedMulaw(Buffer.from(parsed.mulawBase64, 'base64'), parsed.delayMs);
             } else if (parsed.type === 'ready') {
+              workerConfirmedReady = true;
+              sessionObj.rvcWorkerReady = true;
+              if (sessionObj.rvcInitWatchdogTimer) {
+                clearTimeout(sessionObj.rvcInitWatchdogTimer);
+                sessionObj.rvcInitWatchdogTimer = null;
+              }
+              while (sessionObj.rvcPendingChunks.length > 0 && rvcSocket.readyState === WebSocket.OPEN) {
+                const buf = sessionObj.rvcPendingChunks.shift();
+                if (buf && buf.length > 0) {
+                  rvcSocket.send(buf);
+                }
+              }
               safeSend({ type: 'rvc_ready', engine: 'rvc-stream', model: parsed.model });
             } else if (parsed.type === 'flushed' || parsed.type === 'turn_done') {
               finishBurst();
@@ -11507,7 +11712,8 @@ export class ErrorOverlay {}
           if (sessionObj.rvcWs === rvcSocket) {
             sessionObj.rvcConnecting = false;
             sessionObj.rvcReady = false;
-            if (!sessionObj.closed && sessionObj.engine === 'rvc-stream') {
+            sessionObj.rvcWorkerReady = false;
+            if (!sessionObj.closed && sessionObj.engine === 'rvc-stream' && !workerConfirmedReady) {
               triggerRvcFailClosed(
                 `Seed-VC worker connection failed (${err.message}). Microphone muted so your raw voice is never sent.`,
               );
@@ -11520,8 +11726,25 @@ export class ErrorOverlay {}
             sessionObj.rvcWs = null;
             sessionObj.rvcConnecting = false;
             sessionObj.rvcReady = false;
+            sessionObj.rvcWorkerReady = false;
+            if (sessionObj.rvcInitWatchdogTimer) {
+              clearTimeout(sessionObj.rvcInitWatchdogTimer);
+              sessionObj.rvcInitWatchdogTimer = null;
+            }
             finishBurst();
             if (!sessionObj.closed && sessionObj.engine === 'rvc-stream' && !sessionObj.rvcConversionFailed) {
+              if (workerConfirmedReady && sessionObj.rvcReconnectAttempts < 1) {
+                sessionObj.rvcReconnectAttempts += 1;
+                safeSend({
+                  type: 'engine_notice',
+                  message: 'Seed-VC worker socket dropped; reconnecting (mic buffered, raw voice blocked)...',
+                });
+                sessionObj.rvcReconnectTimer = setTimeout(() => {
+                  sessionObj.rvcReconnectTimer = null;
+                  void ensureRvcStream();
+                }, 300);
+                return;
+              }
               triggerRvcFailClosed(
                 'Seed-VC conversion worker disconnected mid-call. Microphone muted so your raw voice is never sent.',
               );
@@ -11537,6 +11760,7 @@ export class ErrorOverlay {}
         speechToSpeechAvailable: Boolean(process.env.ELEVENLABS_API_KEY),
         rvcConfigured: getRvcConfig().configured,
         seedVcConfigured: getRvcConfig().configured,
+        binaryPcmSupported: true,
         twilioStreamConnected: Boolean(
           twilioLiveStreams.get(callSid) || liveCallStore.get(callSid)?.twimlStarted,
         ),
@@ -11552,8 +11776,149 @@ export class ErrorOverlay {}
         triggerAiNoticeIfNeeded();
       }
 
-      ws.on('message', async (rawData) => {
+      const handlePcm16Frame = (pcmBuf: Buffer, kind: 'mic_pcm16' | 'rvc_pcm16') => {
+        if (sessionObj.aiNoticePlaying || pcmBuf.length === 0) return;
+        const frameRms = computePcm16Rms(pcmBuf);
+        const isKeepClockSilence = frameRms < 0.0005;
+        if (!isKeepClockSilence) {
+          sessionObj.lastMicAudioAt = Date.now();
+        }
+
+        if (kind === 'rvc_pcm16' && sessionObj.engine === 'rvc-stream') {
+          if (sessionObj.rvcConversionFailed) return;
+          if (!sessionObj.rvcWs && !sessionObj.rvcConnecting) {
+            void ensureRvcStream();
+          }
+          if (sessionObj.rvcConversionFailed) return;
+          if (
+            sessionObj.rvcWorkerReady &&
+            !sessionObj.rvcWatchdogTimer &&
+            frameRms >= 0.015
+          ) {
+            sessionObj.rvcWatchdogTimer = setTimeout(() => {
+              sessionObj.rvcWatchdogTimer = null;
+              if (
+                !sessionObj.closed &&
+                sessionObj.engine === 'rvc-stream' &&
+                !sessionObj.rvcConversionFailed
+              ) {
+                triggerRvcFailClosed(
+                  'Seed-VC worker timed out before returning converted audio. Microphone muted so raw voice is never sent.',
+                );
+              }
+            }, 4500);
+          }
+          if (sessionObj.rvcWs && sessionObj.rvcWs.readyState === WebSocket.OPEN && sessionObj.rvcWorkerReady) {
+            sessionObj.rvcWs.send(pcmBuf);
+          } else if (getRvcConfig().configured) {
+            sessionObj.rvcPendingChunks.push(pcmBuf);
+            if (sessionObj.rvcPendingChunks.length > 60) {
+              sessionObj.rvcPendingChunks.shift();
+            }
+          }
+          return;
+        }
+
+        if (kind === 'mic_pcm16' && sessionObj.engine === 'streaming-stt-tts') {
+          if (getDeepgramApiKey() && !sessionObj.dgDisabled) {
+            if (!isKeepClockSilence && (sessionObj.dgFinalizePending || sessionObj.dgFinalWaitTimer)) {
+              const pendingCombined =
+                sessionObj.dgFinalBuffer.trim() && sanitizeTranscriptPhrase(sessionObj.latestInterimText)
+                  ? mergeTranscriptChunk(
+                      sessionObj.dgFinalBuffer.trim(),
+                      sanitizeTranscriptPhrase(sessionObj.latestInterimText),
+                    )
+                  : sessionObj.dgFinalBuffer.trim() || sanitizeTranscriptPhrase(sessionObj.latestInterimText);
+              if (sessionObj.dgFinalWaitTimer) {
+                clearTimeout(sessionObj.dgFinalWaitTimer);
+                sessionObj.dgFinalWaitTimer = null;
+              }
+              sessionObj.dgFinalizePending = false;
+              sessionObj.dgTurnConsumedNorm = '';
+              sessionObj.dgTurnLastTranscript = '';
+              sessionObj.dgFluxTurnActive = false;
+              if (pendingCombined) {
+                sessionObj.dgFinalBuffer = pendingCombined;
+                flushDeepgramBuffer(false);
+              }
+            }
+            if (!isKeepClockSilence && !sessionObj.dgWs && !sessionObj.dgConnecting && !sessionObj.dgReconnectTimer) {
+              ensureDeepgramLiveStt();
+            }
+            if (!isKeepClockSilence) {
+              sessionObj.dgAudioSinceFlush = true;
+            }
+            if (sessionObj.dgWs && sessionObj.dgWs.readyState === WebSocket.OPEN) {
+              sessionObj.dgWs.send(pcmBuf);
+            } else if (!isKeepClockSilence) {
+              sessionObj.dgPendingPcmQueue.push(pcmBuf);
+              if (sessionObj.dgPendingPcmQueue.length > 120) {
+                sessionObj.dgPendingPcmQueue.shift();
+              }
+            }
+            return;
+          }
+
+          if (sessionObj.pendingTurnReset || sessionObj.turnSpokenLocked) {
+            if (
+              sessionObj.turnSpokenLocked ||
+              sessionObj.turnSpokenNorm ||
+              Date.now() - sessionObj.turnEndedAt >= 200
+            ) {
+              if (sessionObj.pendingTextBuffer.trim() || sessionObj.latestInterimText.trim()) {
+                void flushTranscriptToVoice();
+              }
+              rotateGeminiLiveStt();
+            } else {
+              sessionObj.pendingTurnReset = false;
+              if (sessionObj.turnResetTimer) {
+                clearTimeout(sessionObj.turnResetTimer);
+                sessionObj.turnResetTimer = null;
+              }
+            }
+          }
+
+          sessionObj.pendingRawPcmChunks.push(pcmBuf);
+          sessionObj.pendingRawPcmBytes += pcmBuf.length;
+          while (sessionObj.pendingRawPcmBytes > 384_000 && sessionObj.pendingRawPcmChunks.length > 1) {
+            const dropped = sessionObj.pendingRawPcmChunks.shift();
+            if (dropped) sessionObj.pendingRawPcmBytes -= dropped.length;
+          }
+          if (!sessionObj.geminiSession && sessionObj.connectingGeneration !== sessionObj.sttGeneration) {
+            void ensureGeminiLiveStt();
+          }
+          const pcm16Base64 = pcmBuf.toString('base64');
+          if (sessionObj.geminiSession) {
+            sessionObj.turnAudioSent = true;
+            sessionObj.seenTurnCompleteSinceAudio = false;
+            sessionObj.geminiSession.sendRealtimeInput({
+              audio: { data: pcm16Base64, mimeType: 'audio/pcm;rate=16000' },
+            });
+          } else {
+            sessionObj.pendingPcmQueue.push(pcm16Base64);
+            if (sessionObj.pendingPcmQueue.length > 120) {
+              sessionObj.pendingPcmQueue.shift();
+            }
+          }
+        }
+      };
+
+      ws.on('message', async (rawData, isBinary) => {
         try {
+          if (isBinary) {
+            const binBuf = Buffer.isBuffer(rawData) ? rawData : Buffer.from(rawData as ArrayBuffer);
+            if (binBuf.length > 1) {
+              const tag = binBuf[0];
+              const pcmPayload = binBuf.subarray(1);
+              if (tag === 0x01) {
+                handlePcm16Frame(pcmPayload, 'mic_pcm16');
+              } else if (tag === 0x02) {
+                handlePcm16Frame(pcmPayload, 'rvc_pcm16');
+              }
+            }
+            return;
+          }
+
           const msg = JSON.parse(rawData.toString()) as {
             type?: string;
             engine?: 'streaming-stt-tts' | 'speech-to-speech' | 'rvc-stream';
@@ -11563,6 +11928,8 @@ export class ErrorOverlay {}
             baseVoiceName?: string;
             monitorSelf?: boolean;
             echoGuardEnabled?: boolean;
+            pitchShift?: number;
+            f0Condition?: boolean;
             active?: boolean;
             pcm16Base64?: string;
             wavBase64?: string;
@@ -11616,6 +11983,12 @@ export class ErrorOverlay {}
             if (msg.baseVoiceName) sessionObj.baseVoiceName = msg.baseVoiceName;
             if (typeof msg.monitorSelf === 'boolean') sessionObj.monitorSelf = msg.monitorSelf;
             if (typeof msg.echoGuardEnabled === 'boolean') sessionObj.echoGuardEnabled = msg.echoGuardEnabled;
+            if (typeof msg.pitchShift === 'number' && Number.isFinite(msg.pitchShift)) {
+              sessionObj.rvcPitchShift = Math.max(-12, Math.min(12, Math.round(msg.pitchShift)));
+            }
+            if (typeof msg.f0Condition === 'boolean') {
+              sessionObj.rvcF0Condition = msg.f0Condition;
+            }
             if (sessionObj.voiceProvider === 'cartesia' && sessionObj.cartesiaBridge) {
               sessionObj.cartesiaBridge.warmUp();
             } else if (
@@ -11645,7 +12018,7 @@ export class ErrorOverlay {}
                 closeRvcStream();
               }
             } else if (
-              voiceIdChanged &&
+              (voiceIdChanged || typeof msg.pitchShift === 'number' || typeof msg.f0Condition === 'boolean') &&
               sessionObj.engine === 'rvc-stream'
             ) {
               const voiceCheck = await resolveVerifiedVoiceForSession();
@@ -11654,6 +12027,7 @@ export class ErrorOverlay {}
                 return;
               }
               if (sessionObj.rvcWs?.readyState === WebSocket.OPEN) {
+                sessionObj.rvcWorkerReady = false;
                 sessionObj.rvcWs.send(
                   JSON.stringify({
                     type: 'config',
@@ -11662,6 +12036,9 @@ export class ErrorOverlay {}
                     inputSampleRate: 16000,
                     outputFormat: 'mulaw_8000',
                     chunkMs: 40,
+                    binaryAudio: true,
+                    pitchShift: sessionObj.rvcPitchShift,
+                    f0Condition: sessionObj.rvcF0Condition,
                   }),
                 );
               } else {
@@ -11823,6 +12200,8 @@ export class ErrorOverlay {}
                 sessionObj.dgTurnConsumedNorm = '';
                 sessionObj.dgTurnLastTranscript = '';
                 sessionObj.dgFluxTurnActive = false;
+                sessionObj.dgEagerWarmSent = false;
+                markFluxTurnSpoken(sessionObj.dgFluxTurnIndex);
                 clearRawPcmBuffer();
                 if (fallbackText) {
                   const norm = normalizeTranscriptWords(fallbackText);
@@ -11848,7 +12227,7 @@ export class ErrorOverlay {}
                   flushTwilioStreamTail(sessionObj.callSid);
                   safeSend({ type: 'interim_transcript', text: '' });
                 }
-              }, 190);
+              }, 380);
               return;
             }
 
@@ -11929,131 +12308,12 @@ export class ErrorOverlay {}
           }
 
           if (msg.type === 'mic_pcm16' && msg.pcm16Base64 && sessionObj.engine === 'streaming-stt-tts') {
-            if (sessionObj.aiNoticePlaying) return;
-            sessionObj.lastMicAudioAt = Date.now();
-            const pcmBuf = Buffer.from(msg.pcm16Base64, 'base64');
-            if (getDeepgramApiKey() && !sessionObj.dgDisabled) {
-              if (sessionObj.dgFinalizePending || sessionObj.dgFinalWaitTimer) {
-                const pendingCombined =
-                  sessionObj.dgFinalBuffer.trim() && sanitizeTranscriptPhrase(sessionObj.latestInterimText)
-                    ? mergeTranscriptChunk(
-                        sessionObj.dgFinalBuffer.trim(),
-                        sanitizeTranscriptPhrase(sessionObj.latestInterimText),
-                      )
-                    : sessionObj.dgFinalBuffer.trim() || sanitizeTranscriptPhrase(sessionObj.latestInterimText);
-                if (sessionObj.dgFinalWaitTimer) {
-                  clearTimeout(sessionObj.dgFinalWaitTimer);
-                  sessionObj.dgFinalWaitTimer = null;
-                }
-                sessionObj.dgFinalizePending = false;
-                sessionObj.dgTurnConsumedNorm = '';
-                sessionObj.dgTurnLastTranscript = '';
-                sessionObj.dgFluxTurnActive = false;
-                if (pendingCombined) {
-                  sessionObj.dgFinalBuffer = pendingCombined;
-                  flushDeepgramBuffer(false);
-                }
-              }
-              if (!sessionObj.dgWs && !sessionObj.dgConnecting) {
-                ensureDeepgramLiveStt();
-              }
-              if (pcmBuf.length > 0) {
-                sessionObj.dgAudioSinceFlush = true;
-                if (sessionObj.dgWs && sessionObj.dgWs.readyState === WebSocket.OPEN) {
-                  sessionObj.dgWs.send(pcmBuf);
-                } else {
-                  sessionObj.dgPendingPcmQueue.push(pcmBuf);
-                  if (sessionObj.dgPendingPcmQueue.length > 120) {
-                    sessionObj.dgPendingPcmQueue.shift();
-                  }
-                }
-              }
-              return;
-            }
-
-            if (sessionObj.pendingTurnReset || sessionObj.turnSpokenLocked) {
-              // User began a fresh phrase right after laughing or pausing — flush any waiting transcript first
-              // and rotate the Gemini Live stream so turnSpokenLocked never freezes subsequent speech.
-              if (
-                sessionObj.turnSpokenLocked ||
-                sessionObj.turnSpokenNorm ||
-                Date.now() - sessionObj.turnEndedAt >= 200
-              ) {
-                if (sessionObj.pendingTextBuffer.trim() || sessionObj.latestInterimText.trim()) {
-                  void flushTranscriptToVoice();
-                }
-                rotateGeminiLiveStt();
-              } else {
-                sessionObj.pendingTurnReset = false;
-                if (sessionObj.turnResetTimer) {
-                  clearTimeout(sessionObj.turnResetTimer);
-                  sessionObj.turnResetTimer = null;
-                }
-              }
-            }
-
-            if (pcmBuf.length > 0) {
-              sessionObj.pendingRawPcmChunks.push(pcmBuf);
-              sessionObj.pendingRawPcmBytes += pcmBuf.length;
-              while (sessionObj.pendingRawPcmBytes > 384_000 && sessionObj.pendingRawPcmChunks.length > 1) {
-                const dropped = sessionObj.pendingRawPcmChunks.shift();
-                if (dropped) sessionObj.pendingRawPcmBytes -= dropped.length;
-              }
-            }
-            if (!sessionObj.geminiSession && sessionObj.connectingGeneration !== sessionObj.sttGeneration) {
-              void ensureGeminiLiveStt();
-            }
-            if (sessionObj.geminiSession) {
-              sessionObj.turnAudioSent = true;
-              sessionObj.seenTurnCompleteSinceAudio = false;
-              sessionObj.geminiSession.sendRealtimeInput({
-                audio: { data: msg.pcm16Base64, mimeType: 'audio/pcm;rate=16000' },
-              });
-            } else {
-              sessionObj.pendingPcmQueue.push(msg.pcm16Base64);
-              if (sessionObj.pendingPcmQueue.length > 120) {
-                sessionObj.pendingPcmQueue.shift();
-              }
-            }
+            handlePcm16Frame(Buffer.from(msg.pcm16Base64, 'base64'), 'mic_pcm16');
             return;
           }
 
           if (msg.type === 'rvc_pcm16' && msg.pcm16Base64 && sessionObj.engine === 'rvc-stream') {
-            if (sessionObj.rvcConversionFailed || sessionObj.aiNoticePlaying) {
-              return;
-            }
-            sessionObj.lastMicAudioAt = Date.now();
-            if (!sessionObj.rvcWs && !sessionObj.rvcConnecting) {
-              void ensureRvcStream();
-            }
-            if (sessionObj.rvcConversionFailed) {
-              return;
-            }
-            const pcmBuf = Buffer.from(msg.pcm16Base64, 'base64');
-            if (pcmBuf.length > 0) {
-              if (!sessionObj.rvcWatchdogTimer && computePcm16Rms(pcmBuf) >= 0.015) {
-                sessionObj.rvcWatchdogTimer = setTimeout(() => {
-                  sessionObj.rvcWatchdogTimer = null;
-                  if (
-                    !sessionObj.closed &&
-                    sessionObj.engine === 'rvc-stream' &&
-                    !sessionObj.rvcConversionFailed
-                  ) {
-                    triggerRvcFailClosed(
-                      'Seed-VC worker timed out before returning converted audio. Microphone muted so raw voice is never sent.',
-                    );
-                  }
-                }, 4500);
-              }
-              if (sessionObj.rvcWs && sessionObj.rvcWs.readyState === WebSocket.OPEN) {
-                sessionObj.rvcWs.send(pcmBuf);
-              } else if (getRvcConfig().configured) {
-                sessionObj.rvcPendingChunks.push(pcmBuf);
-                if (sessionObj.rvcPendingChunks.length > 60) {
-                  sessionObj.rvcPendingChunks.shift();
-                }
-              }
-            }
+            handlePcm16Frame(Buffer.from(msg.pcm16Base64, 'base64'), 'rvc_pcm16');
             return;
           }
 
@@ -12063,6 +12323,14 @@ export class ErrorOverlay {}
               sessionObj.rvcWs.send(JSON.stringify({ type: 'flush' }));
             }
             flushTwilioStreamTail(sessionObj.callSid);
+            return;
+          }
+
+          if (msg.type === 'rvc_soft_flush' && sessionObj.engine === 'rvc-stream') {
+            if (sessionObj.rvcConversionFailed) return;
+            if (sessionObj.rvcWs && sessionObj.rvcWs.readyState === WebSocket.OPEN) {
+              sessionObj.rvcWs.send(JSON.stringify({ type: 'soft_flush' }));
+            }
             return;
           }
 
