@@ -1,0 +1,20 @@
+  const setVadAssetHeaders = (res: Response, filePath: string) => {
+    if (filePath.endsWith('.wasm')) {
+      res.setHeader('Content-Type', 'application/wasm');
+    } else if (filePath.endsWith('.mjs') || filePath.endsWith('.js')) {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    } else if (filePath.endsWith('.onnx')) {
+      res.setHeader('Content-Type', 'application/octet-stream');
+    }
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+  };
+  const vadDirs = [
+    path.resolve(__dirname, 'dist/vad'),
+    path.resolve(__dirname, 'node_modules/@ricky0123/vad-web/dist'),
+    path.resolve(__dirname, 'node_modules/onnxruntime-web/dist'),
+  ];
+  for (const dir of vadDirs) {
+    if (fs.existsSync(dir)) {
+      app.use('/vad', express.static(dir, { setHeaders: setVadAssetHeaders }));
+    }
+  }
