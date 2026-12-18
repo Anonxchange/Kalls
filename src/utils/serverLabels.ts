@@ -5,7 +5,7 @@ export function formatCallServerLabel(provider?: string | null): string {
     case 'twilio':
       return 'Call Server 2';
     case 'signalwire':
-      return 'Call Server 3';
+      return 'SignalWire';
     case 'browser-audio':
     case 'local-preview':
       return 'Audio Test';

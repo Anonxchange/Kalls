@@ -148,46 +148,14 @@ export function StackCostPanel({
         <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs font-medium text-slate-500">Routing Server</p>
-            <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg">
-              {(['telnyx', 'twilio', 'signalwire'] as const).map((p) => {
-                const selected =
-                  (providerStatus?.selectedTelephonyProvider ||
-                    providerStatus?.activeTelephonyProvider ||
-                    'telnyx') === p;
-                const ready =
-                  p === 'telnyx'
-                    ? Boolean(providerStatus?.telnyxConfigured)
-                    : p === 'signalwire'
-                      ? Boolean(providerStatus?.signalwireConfigured)
-                      : Boolean(providerStatus?.twilioConfigured);
-                const label = formatCallServerLabel(p);
-                return (
-                  <button
-                    key={p}
-                    type="button"
-                    disabled={Boolean(switchingTelephony)}
-                    onClick={() => void onSelectTelephonyProvider?.(p)}
-                    title={ready ? `${label} connected` : `${label} setup pending`}
-                    className={`px-2 py-0.5 text-[11px] font-medium rounded-md transition-colors inline-flex items-center gap-1 whitespace-nowrap shrink-0 ${
-                      selected
-                        ? 'bg-white text-slate-900 shadow-sm'
-                        : ready
-                          ? 'text-slate-700 hover:text-slate-900'
-                          : 'text-slate-400 hover:text-slate-700'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
+            <span className="px-2 py-0.5 text-[11px] font-medium rounded-md bg-slate-100 text-slate-800">
+              SignalWire Only
+            </span>
           </div>
           <p className="text-lg font-semibold text-slate-900">
-            {providerStatus?.activeTelephonyProvider
-              ? `${formatCallServerLabel(providerStatus.activeTelephonyProvider)} (${providerStatus.fromNumber})`
-              : providerStatus?.selectedTelephonyProvider
-                ? `${formatCallServerLabel(providerStatus.selectedTelephonyProvider)} (setup required)`
-                : 'Not configured'}
+            {providerStatus?.signalwireConfigured
+              ? `SignalWire (${providerStatus.signalwireFromNumber || providerStatus.fromNumber || 'Ready'})`
+              : 'SignalWire (setup required)'}
           </p>
           <p className="text-xs text-slate-500 leading-relaxed">
             Call Server 1:{' '}

@@ -7,12 +7,12 @@
     "dev": "tsx server.ts",
     "build": "vite build",
     "preview": "vite preview",
-    "start": "tsx server.ts",
+    "start": "node server.ts",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"
   },
   "dependencies": {
-    "@google/genai": "^3.8.0",
+    "@google/genai": "^2.4.0",
     "@ricky0123/vad-web": "^0.0.31",
     "@supabase/supabase-js": "^2.120.1",
     "@tailwindcss/vite": "^4.3.3",

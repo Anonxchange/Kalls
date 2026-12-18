@@ -14,6 +14,14 @@ import {
   verifySpeakerMatch,
   VOICE_CONSENT_STATEMENT,
 } from './serverVoiceVerify.ts';
+import {
+  computeSignalWireNumberPriceCents,
+  ensureAndLoadUserWallet,
+  getBillingRateCard,
+  mapLedgerRow,
+  mapNotificationRow,
+  mapWalletRow,
+} from './serverBilling.ts';
 
 export function mapWorkspaceRow(w: Record<string, unknown>) {
   return {
@@ -109,6 +117,7 @@ export function mapNumberRow(n: Record<string, unknown>) {
   return {
     id: String(n.id || ''),
     workspaceId: String(n.workspace_id || ''),
+    ownerUserId: String(n.owner_user_id || n.purchased_by || ''),
     phoneNumber: String(n.phone_number || ''),
     friendlyName: String(n.friendly_name || ''),
     telephonyProvider: String(n.telephony_provider || 'signalwire'),
@@ -222,23 +231,36 @@ export function registerSupabaseDataRoutes(
           smsRes,
           callsRes,
           invitesRes,
+          wallet,
+          ledgerRes,
+          notificationsRes,
+          allWalletsRes,
         ] = await Promise.all([
-          admin
-            .from('workspace_members')
-            .select('*')
-            .eq('workspace_id', wsId)
-            .order('created_at', { ascending: true })
-            .limit(100),
+          isAdminOrOwner
+            ? admin
+                .from('workspace_members')
+                .select('*')
+                .eq('workspace_id', wsId)
+                .order('created_at', { ascending: true })
+                .limit(100)
+            : Promise.resolve({
+                data: [req.workspaceMember as unknown as Record<string, unknown>],
+                error: null,
+              }),
+          // Strict per-user contacts isolation
           admin
             .from('contacts')
             .select('*')
             .eq('workspace_id', wsId)
+            .eq('created_by', userId)
             .order('created_at', { ascending: false })
             .limit(200),
+          // Strict per-user scripts isolation
           admin
             .from('voice_scripts')
             .select('*')
             .eq('workspace_id', wsId)
+            .eq('created_by', userId)
             .order('created_at', { ascending: false })
             .limit(100),
           // Only owner of a voice can see/use it
@@ -249,16 +271,28 @@ export function registerSupabaseDataRoutes(
             .eq('owner_id', userId)
             .order('created_at', { ascending: false })
             .limit(50),
-          admin
-            .from('phone_numbers')
-            .select('*')
-            .eq('workspace_id', wsId)
-            .order('created_at', { ascending: false })
-            .limit(50),
+          isAdminOrOwner
+            ? admin
+                .from('phone_numbers')
+                .select('*')
+                .eq('workspace_id', wsId)
+                .eq('telephony_provider', 'signalwire')
+                .order('created_at', { ascending: false })
+                .limit(200)
+            : admin
+                .from('phone_numbers')
+                .select('*')
+                .eq('workspace_id', wsId)
+                .eq('telephony_provider', 'signalwire')
+                .eq('owner_user_id', userId)
+                .order('created_at', { ascending: false })
+                .limit(100),
+          // Strict per-user SMS isolation
           admin
             .from('sms_messages')
             .select('*')
             .eq('workspace_id', wsId)
+            .or(`owner_user_id.eq.${userId},and(owner_user_id.is.null,handled_by_uid.eq.${userId})`)
             .order('created_at', { ascending: false })
             .limit(150),
           // Users only access their own calls
@@ -277,17 +311,111 @@ export function registerSupabaseDataRoutes(
                 .order('created_at', { ascending: false })
                 .limit(50)
             : Promise.resolve({ data: [] as Record<string, unknown>[], error: null }),
+          ensureAndLoadUserWallet(wsId, userId),
+          admin
+            .from('usage_ledger')
+            .select('*')
+            .eq('workspace_id', wsId)
+            .eq('user_id', userId)
+            .order('created_at', { ascending: false })
+            .limit(60),
+          admin
+            .from('user_notifications')
+            .select('*')
+            .eq('workspace_id', wsId)
+            .eq('user_id', userId)
+            .order('created_at', { ascending: false })
+            .limit(30),
+          isAdminOrOwner
+            ? admin
+                .from('user_wallets')
+                .select('*')
+                .eq('workspace_id', wsId)
+                .order('created_at', { ascending: true })
+                .limit(100)
+            : Promise.resolve({ data: [] as Record<string, unknown>[], error: null }),
         ]);
 
+        const allWorkspaceNumbers = (numbersRes.data || []).map((n) =>
+          mapNumberRow(n as Record<string, unknown>),
+        );
+        const myOwnedNumbers = allWorkspaceNumbers.filter(
+          (n) => n.ownerUserId === userId && n.telephonyProvider === 'signalwire',
+        );
+        const myActiveNumberSet = new Set(
+          myOwnedNumbers.filter((n) => n.status === 'active').map((n) => n.phoneNumber),
+        );
+
+        const scopedSms = (smsRes.data || [])
+          .filter((row) => {
+            const r = row as Record<string, unknown>;
+            const rowOwner = String(r.owner_user_id || '');
+            const handledBy = String(r.handled_by_uid || '');
+            if (rowOwner) return rowOwner === userId;
+            return handledBy === userId;
+          })
+          .map((m) => mapSmsRow(m as Record<string, unknown>));
+
+        const myVoices = (voicesRes.data || []).map((v) =>
+          mapVoiceRow(v as Record<string, unknown>),
+        );
+        const selectedVoice =
+          (wallet?.activeVoiceDocId
+            ? myVoices.find((v) => v.id === wallet.activeVoiceDocId)
+            : undefined) ||
+          myVoices.find((v) => v.id === req.workspace?.active_voice_doc_id) ||
+          myVoices.find((v) => v.verificationStatus === 'verified') ||
+          undefined;
+
+        const mappedWorkspace = mapWorkspaceRow(
+          req.workspace as unknown as Record<string, unknown>,
+        );
+        // Surface THIS USER's own active SignalWire phone line, personal voice, & personal wallet balance
+        const userActiveLine =
+          (wallet?.activePhoneNumber && myActiveNumberSet.has(wallet.activePhoneNumber)
+            ? wallet.activePhoneNumber
+            : myOwnedNumbers.find((n) => n.status === 'active')?.phoneNumber) || '';
+
+        mappedWorkspace.phoneNumber = userActiveLine;
+        mappedWorkspace.telephonyProvider = 'signalwire';
+        if (selectedVoice) {
+          mappedWorkspace.activeVoiceDocId = selectedVoice.id;
+          mappedWorkspace.voiceProvider = selectedVoice.voiceProvider;
+          mappedWorkspace.voiceId = selectedVoice.voiceId || selectedVoice.id;
+          mappedWorkspace.voiceName = selectedVoice.name;
+          mappedWorkspace.voiceStylePrompt = selectedVoice.stylePrompt || mappedWorkspace.voiceStylePrompt;
+          mappedWorkspace.voiceTranscript = selectedVoice.transcript || '';
+          mappedWorkspace.baseVoiceName = selectedVoice.baseVoiceName || mappedWorkspace.baseVoiceName;
+        } else {
+          mappedWorkspace.activeVoiceDocId = undefined;
+          mappedWorkspace.voiceId = '';
+          mappedWorkspace.voiceName = 'My Voice';
+        }
+        if (wallet) {
+          mappedWorkspace.balanceCents = wallet.balanceCents;
+        }
+
         res.json({
-          workspace: mapWorkspaceRow(req.workspace as unknown as Record<string, unknown>),
+          workspace: mappedWorkspace,
           currentMember: mapMemberRow(req.workspaceMember as unknown as Record<string, unknown>),
+          wallet,
+          usageLedger: (ledgerRes.data || []).map((l) =>
+            mapLedgerRow(l as Record<string, unknown>),
+          ),
+          notifications: (notificationsRes.data || []).map((n) =>
+            mapNotificationRow(n as Record<string, unknown>),
+          ),
+          rateCard: getBillingRateCard(),
+          allWallets: isAdminOrOwner
+            ? (allWalletsRes.data || []).map((w) => mapWalletRow(w as Record<string, unknown>))
+            : [],
+          allWorkspaceNumbers: isAdminOrOwner ? allWorkspaceNumbers : [],
           members: (membersRes.data || []).map((m) => mapMemberRow(m as Record<string, unknown>)),
           contacts: (contactsRes.data || []).map((c) => mapContactRow(c as Record<string, unknown>)),
           scripts: (scriptsRes.data || []).map((s) => mapScriptRow(s as Record<string, unknown>)),
-          clonedVoices: (voicesRes.data || []).map((v) => mapVoiceRow(v as Record<string, unknown>)),
-          ownedNumbers: (numbersRes.data || []).map((n) => mapNumberRow(n as Record<string, unknown>)),
-          smsMessages: (smsRes.data || []).map((m) => mapSmsRow(m as Record<string, unknown>)),
+          clonedVoices: myVoices,
+          ownedNumbers: myOwnedNumbers,
+          smsMessages: scopedSms,
           callLogs: (callsRes.data || []).map((c) => mapCallRow(c as Record<string, unknown>)),
           invites: (invitesRes.data || []).map((i) => mapInviteRow(i as Record<string, unknown>)),
         });
@@ -314,11 +442,8 @@ export function registerSupabaseDataRoutes(
         if (typeof body.ownerName === 'string' && body.ownerName.trim()) {
           patch.owner_name = body.ownerName.trim().slice(0, 120);
         }
-        if (
-          typeof body.telephonyProvider === 'string' &&
-          ['telnyx', 'twilio', 'signalwire', 'plivo'].includes(body.telephonyProvider)
-        ) {
-          patch.telephony_provider = body.telephonyProvider;
+        if (typeof body.telephonyProvider === 'string') {
+          patch.telephony_provider = 'signalwire';
         }
         if (
           typeof body.voiceProvider === 'string' &&
@@ -417,7 +542,8 @@ export function registerSupabaseDataRoutes(
           .from('contacts')
           .delete()
           .eq('id', req.params.id)
-          .eq('workspace_id', req.workspace!.id);
+          .eq('workspace_id', req.workspace!.id)
+          .eq('created_by', req.user!.uid);
         if (error) {
           res.status(400).json({ error: error.message });
           return;
@@ -483,7 +609,8 @@ export function registerSupabaseDataRoutes(
           .from('voice_scripts')
           .delete()
           .eq('id', req.params.id)
-          .eq('workspace_id', req.workspace!.id);
+          .eq('workspace_id', req.workspace!.id)
+          .eq('created_by', req.user!.uid);
         if (error) {
           res.status(400).json({ error: error.message });
           return;
@@ -597,11 +724,11 @@ export function registerSupabaseDataRoutes(
     },
   );
 
-  // Number selection & release (owner/admin + approved workspace, server-written)
+  // Per-user active number selection & release (each user manages their own bought numbers)
   app.post(
     '/api/numbers/select',
     requireAuth,
-    requireWorkspaceAccess({ roles: ['owner', 'admin'], requireApproved: true }),
+    requireWorkspaceAccess({ requireApproved: true }),
     async (req: AuthedWorkspaceRequest, res: Response) => {
       try {
         const body = req.body as { phoneNumber?: string; provider?: string };
@@ -610,26 +737,19 @@ export function registerSupabaseDataRoutes(
           res.status(400).json({ error: 'phoneNumber is required.' });
           return;
         }
-        const patch: Record<string, unknown> = {
-          phone_number: phoneNumber,
-          updated_at: new Date().toISOString(),
-        };
-        if (
-          body.provider &&
-          ['telnyx', 'twilio', 'signalwire', 'plivo'].includes(body.provider)
-        ) {
-          patch.telephony_provider = body.provider;
-        }
+        const safeProvider = 'signalwire';
+
         const admin = getSupabaseAdmin();
-        const { error } = await admin
-          .from('workspaces')
-          .update(patch)
-          .eq('id', req.workspace!.id);
+        const { data, error } = await admin.rpc('set_user_active_phone_number', {
+          p_workspace_id: req.workspace!.id,
+          p_phone_number: phoneNumber,
+          p_provider: safeProvider,
+        });
         if (error) {
-          res.status(400).json({ error: error.message });
+          res.status(403).json({ error: error.message });
           return;
         }
-        res.json({ ok: true });
+        res.json({ ok: true, ...(data && typeof data === 'object' ? data : {}) });
       } catch (err) {
         res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to select number.' });
       }
@@ -639,7 +759,7 @@ export function registerSupabaseDataRoutes(
   app.post(
     '/api/numbers/:id/release',
     requireAuth,
-    requireWorkspaceAccess({ roles: ['owner', 'admin'], requireApproved: true }),
+    requireWorkspaceAccess({ requireApproved: true }),
     async (req: AuthedWorkspaceRequest, res: Response) => {
       try {
         const admin = getSupabaseAdmin();
@@ -655,21 +775,41 @@ export function registerSupabaseDataRoutes(
           return;
         }
 
+        const ownerId = String(numRow.owner_user_id || numRow.purchased_by || '');
+        if (ownerId !== req.user!.uid) {
+          res.status(403).json({ error: 'You can only release phone numbers that you personally own.' });
+          return;
+        }
+
         const { error } = await admin
           .from('phone_numbers')
           .update({ status: 'released', updated_at: new Date().toISOString() })
           .eq('id', req.params.id)
-          .eq('workspace_id', req.workspace!.id);
+          .eq('workspace_id', req.workspace!.id)
+          .eq('owner_user_id', req.user!.uid);
         if (error) {
           res.status(400).json({ error: error.message });
           return;
         }
 
-        if (req.workspace!.phone_number === numRow.phone_number) {
-          await admin
-            .from('workspaces')
-            .update({ phone_number: '', updated_at: new Date().toISOString() })
-            .eq('id', req.workspace!.id);
+        // If this was the user's active line, switch to another active owned line if available
+        if (ownerId) {
+          const { data: remaining } = await admin
+            .from('phone_numbers')
+            .select('phone_number,telephony_provider')
+            .eq('workspace_id', req.workspace!.id)
+            .eq('status', 'active')
+            .or(`owner_user_id.eq.${ownerId},and(owner_user_id.is.null,purchased_by.eq.${ownerId})`)
+            .order('created_at', { ascending: false })
+            .limit(1);
+          const nextNum = remaining?.[0];
+          if (ownerId === req.user!.uid && nextNum?.phone_number) {
+            await admin.rpc('set_user_active_phone_number', {
+              p_workspace_id: req.workspace!.id,
+              p_phone_number: nextNum.phone_number,
+              p_provider: nextNum.telephony_provider || '',
+            });
+          }
         }
         res.json({ ok: true });
       } catch (err) {
@@ -1046,29 +1186,18 @@ export function registerSupabaseDataRoutes(
           return;
         }
 
-        const { data: wsUpdated, error } = await admin
-          .from('workspaces')
-          .update({
-            active_voice_doc_id: voice.id,
-            voice_provider: voice.voice_provider || 'self-hosted',
-            voice_id: voice.voice_id || voice.id,
-            voice_name: voice.name,
-            voice_style_prompt: voice.style_prompt || '',
-            voice_transcript: voice.transcript || '',
-            base_voice_name: voice.base_voice_name || 'Charon',
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', req.workspace!.id)
-          .select('*')
-          .single();
-
-        if (error) {
-          res.status(400).json({ error: error.message });
+        // Store active voice per-user so User A never alters User B's selected voice
+        const { error: voiceRpcErr } = await admin.rpc('set_user_active_voice', {
+          p_workspace_id: req.workspace!.id,
+          p_voice_id: voice.id,
+        });
+        if (voiceRpcErr) {
+          res.status(400).json({ error: voiceRpcErr.message });
           return;
         }
 
         res.json({
-          workspace: mapWorkspaceRow(wsUpdated as Record<string, unknown>),
+          ok: true,
           voice: mapVoiceRow(voice as Record<string, unknown>),
         });
       } catch (err) {
@@ -1118,16 +1247,13 @@ export function registerSupabaseDataRoutes(
           return;
         }
 
-        if (req.workspace!.active_voice_doc_id === voice.id) {
-          await admin
-            .from('workspaces')
-            .update({
-              active_voice_doc_id: null,
-              voice_id: '',
-              voice_name: 'No Voice Selected',
-              updated_at: new Date().toISOString(),
-            })
-            .eq('id', req.workspace!.id);
+        try {
+          await admin.rpc('set_user_active_voice', {
+            p_workspace_id: req.workspace!.id,
+            p_voice_id: null,
+          });
+        } catch {
+          // non-fatal active voice reset
         }
 
         res.json({ ok: true });
@@ -1155,9 +1281,12 @@ export function registerSupabaseDataRoutes(
           smsEnabled?: boolean;
         };
         const phoneNumber = (body.phoneNumber || '').trim();
-        const provider = ['telnyx', 'twilio', 'signalwire'].includes(String(body.provider || ''))
-          ? String(body.provider)
-          : 'signalwire';
+        const requestedProvider = String(body.provider || 'signalwire').trim().toLowerCase();
+        if (requestedProvider !== 'signalwire') {
+          res.status(400).json({ error: 'Only SignalWire phone numbers can be imported.' });
+          return;
+        }
+        const provider = 'signalwire';
         if (!phoneNumber) {
           res.status(400).json({ error: 'phoneNumber is required.' });
           return;
@@ -1165,11 +1294,18 @@ export function registerSupabaseDataRoutes(
         const admin = getSupabaseAdmin();
         const { data: existing } = await admin
           .from('phone_numbers')
-          .select('id')
-          .eq('workspace_id', req.workspace!.id)
+          .select('id,owner_user_id,status')
           .eq('phone_number', phoneNumber)
+          .eq('status', 'active')
           .limit(1);
 
+        const targetOwnerId = req.user!.uid;
+        if (existing?.length && existing[0].owner_user_id && existing[0].owner_user_id !== targetOwnerId) {
+          res.status(409).json({
+            error: 'This SignalWire phone number is already active and owned by another user.',
+          });
+          return;
+        }
         let numberRecord;
         if (existing?.length) {
           const { data: updated, error } = await admin
@@ -1184,6 +1320,7 @@ export function registerSupabaseDataRoutes(
               updated_at: new Date().toISOString(),
             })
             .eq('id', existing[0].id)
+            .eq('owner_user_id', targetOwnerId)
             .select('*')
             .single();
           if (error) {
@@ -1196,18 +1333,12 @@ export function registerSupabaseDataRoutes(
             .from('phone_numbers')
             .insert({
               workspace_id: req.workspace!.id,
+              owner_user_id: targetOwnerId,
               phone_number: phoneNumber,
               friendly_name: (body.friendlyName || phoneNumber).trim().slice(0, 80),
               telephony_provider: provider,
               provider_number_id: String(body.providerNumberId || ''),
-              monthly_cost_cents:
-                typeof body.monthlyCostCents === 'number' && body.monthlyCostCents >= 0
-                  ? Math.round(body.monthlyCostCents)
-                  : provider === 'signalwire'
-                    ? 85
-                    : provider === 'telnyx'
-                      ? 100
-                      : 115,
+              monthly_cost_cents: computeSignalWireNumberPriceCents(phoneNumber),
               status: 'active',
               voice_enabled: body.voiceEnabled !== false,
               sms_enabled: body.smsEnabled !== false,
@@ -1222,19 +1353,234 @@ export function registerSupabaseDataRoutes(
           numberRecord = inserted;
         }
 
-        await admin
-          .from('workspaces')
-          .update({
-            phone_number: phoneNumber,
-            telephony_provider: provider,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', req.workspace!.id);
+        await admin.rpc('set_user_active_phone_number', {
+          p_workspace_id: req.workspace!.id,
+          p_phone_number: phoneNumber,
+          p_provider: provider,
+        });
 
         res.json({ ok: true, number: mapNumberRow(numberRecord as Record<string, unknown>) });
       } catch (err) {
         res.status(500).json({
           error: err instanceof Error ? err.message : 'Failed to import carrier number.',
+        });
+      }
+    },
+  );
+
+  // Per-user wallet, top-up request, notifications, and admin balance management endpoints
+  app.get(
+    '/api/wallet',
+    requireAuth,
+    requireWorkspaceAccess({ requireApproved: false }),
+    async (req: AuthedWorkspaceRequest, res: Response) => {
+      try {
+        const admin = getSupabaseAdmin();
+        const wsId = req.workspace!.id;
+        const userId = req.user!.uid;
+        const isAdminOrOwner =
+          req.workspaceMember!.role === 'owner' || req.workspaceMember!.role === 'admin';
+
+        const [wallet, ledgerRes, notifRes, allWalletsRes] = await Promise.all([
+          ensureAndLoadUserWallet(wsId, userId),
+          admin
+            .from('usage_ledger')
+            .select('*')
+            .eq('workspace_id', wsId)
+            .eq('user_id', userId)
+            .order('created_at', { ascending: false })
+            .limit(60),
+          admin
+            .from('user_notifications')
+            .select('*')
+            .eq('workspace_id', wsId)
+            .eq('user_id', userId)
+            .order('created_at', { ascending: false })
+            .limit(30),
+          isAdminOrOwner
+            ? admin
+                .from('user_wallets')
+                .select('*')
+                .eq('workspace_id', wsId)
+                .order('created_at', { ascending: true })
+                .limit(100)
+            : Promise.resolve({ data: [] as Record<string, unknown>[], error: null }),
+        ]);
+
+        res.json({
+          wallet,
+          usageLedger: (ledgerRes.data || []).map((l) => mapLedgerRow(l as Record<string, unknown>)),
+          notifications: (notifRes.data || []).map((n) =>
+            mapNotificationRow(n as Record<string, unknown>),
+          ),
+          allWallets: isAdminOrOwner
+            ? (allWalletsRes.data || []).map((w) => mapWalletRow(w as Record<string, unknown>))
+            : [],
+          rateCard: getBillingRateCard(),
+        });
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Failed to load wallet.',
+        });
+      }
+    },
+  );
+
+  app.post(
+    '/api/wallet/request-topup',
+    requireAuth,
+    requireWorkspaceAccess({ requireApproved: false }),
+    async (req: AuthedWorkspaceRequest, res: Response) => {
+      try {
+        const body = req.body as { amountUsd?: number; amountCents?: number; note?: string };
+        const rawCents =
+          typeof body.amountCents === 'number' && Number.isFinite(body.amountCents)
+            ? Math.round(body.amountCents)
+            : typeof body.amountUsd === 'number' && Number.isFinite(body.amountUsd)
+              ? Math.round(body.amountUsd * 100)
+              : 2000;
+        if (rawCents < 100 || rawCents > 1_000_000) {
+          res.status(400).json({ error: 'Requested top-up must be between $1.00 and $10,000.00.' });
+          return;
+        }
+        const admin = getSupabaseAdmin();
+        const { data, error } = await admin.rpc('request_wallet_topup', {
+          p_workspace_id: req.workspace!.id,
+          p_requested_amount_cents: rawCents,
+          p_note: typeof body.note === 'string' ? body.note.trim().slice(0, 300) : '',
+        });
+        if (error) {
+          res.status(400).json({ error: error.message });
+          return;
+        }
+        res.json({ ok: true, ...(data && typeof data === 'object' ? data : {}) });
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Failed to submit top-up request.',
+        });
+      }
+    },
+  );
+
+  app.post(
+    '/api/notifications/read',
+    requireAuth,
+    requireWorkspaceAccess({ requireApproved: false }),
+    async (req: AuthedWorkspaceRequest, res: Response) => {
+      try {
+        const body = req.body as { notificationId?: string };
+        const admin = getSupabaseAdmin();
+        let query = admin
+          .from('user_notifications')
+          .update({ read: true })
+          .eq('workspace_id', req.workspace!.id)
+          .eq('user_id', req.user!.uid);
+        if (body.notificationId) {
+          query = query.eq('id', body.notificationId);
+        }
+        const { error } = await query;
+        if (error) {
+          res.status(400).json({ error: error.message });
+          return;
+        }
+        res.json({ ok: true });
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Failed to mark notifications read.',
+        });
+      }
+    },
+  );
+
+  app.post(
+    '/api/admin/wallets/:targetUserId/topup',
+    requireAuth,
+    requireWorkspaceAccess({ roles: ['owner', 'admin'], requireApproved: false }),
+    async (req: AuthedWorkspaceRequest, res: Response) => {
+      try {
+        const targetUserId = req.params.targetUserId;
+        const body = req.body as { amountUsd?: number; amountCents?: number; note?: string };
+        const amountCents =
+          typeof body.amountCents === 'number' && Number.isFinite(body.amountCents)
+            ? Math.round(body.amountCents)
+            : typeof body.amountUsd === 'number' && Number.isFinite(body.amountUsd)
+              ? Math.round(body.amountUsd * 100)
+              : 0;
+        if (amountCents <= 0 || amountCents > 10_000_000) {
+          res.status(400).json({ error: 'Top-up amount must be between $0.01 and $100,000.00.' });
+          return;
+        }
+        const admin = getSupabaseAdmin();
+        const { data, error } = await admin.rpc('admin_topup_user_wallet', {
+          p_workspace_id: req.workspace!.id,
+          p_target_user_id: targetUserId,
+          p_amount_cents: amountCents,
+          p_note: typeof body.note === 'string' ? body.note.trim().slice(0, 240) : '',
+        });
+        if (error) {
+          res.status(400).json({ error: error.message });
+          return;
+        }
+        res.json({ ok: true, ...(data && typeof data === 'object' ? data : {}) });
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Failed to top up user balance.',
+        });
+      }
+    },
+  );
+
+  app.patch(
+    '/api/admin/wallets/:targetUserId/balance',
+    requireAuth,
+    requireWorkspaceAccess({ roles: ['owner', 'admin'], requireApproved: false }),
+    async (req: AuthedWorkspaceRequest, res: Response) => {
+      try {
+        const targetUserId = req.params.targetUserId;
+        const body = req.body as {
+          balanceUsd?: number;
+          balanceCents?: number;
+          lowBalanceThresholdUsd?: number;
+          lowBalanceThresholdCents?: number;
+          note?: string;
+        };
+        const newBalanceCents =
+          typeof body.balanceCents === 'number' && Number.isFinite(body.balanceCents)
+            ? Math.round(body.balanceCents)
+            : typeof body.balanceUsd === 'number' && Number.isFinite(body.balanceUsd)
+              ? Math.round(body.balanceUsd * 100)
+              : -1;
+        if (newBalanceCents < 0 || newBalanceCents > 10_000_000) {
+          res.status(400).json({ error: 'Balance must be between $0.00 and $100,000.00.' });
+          return;
+        }
+        const thresholdCents =
+          typeof body.lowBalanceThresholdCents === 'number' &&
+          Number.isFinite(body.lowBalanceThresholdCents) &&
+          body.lowBalanceThresholdCents >= 0
+            ? Math.round(body.lowBalanceThresholdCents)
+            : typeof body.lowBalanceThresholdUsd === 'number' &&
+                Number.isFinite(body.lowBalanceThresholdUsd) &&
+                body.lowBalanceThresholdUsd >= 0
+              ? Math.round(body.lowBalanceThresholdUsd * 100)
+              : null;
+
+        const admin = getSupabaseAdmin();
+        const { data, error } = await admin.rpc('admin_set_user_wallet_balance', {
+          p_workspace_id: req.workspace!.id,
+          p_target_user_id: targetUserId,
+          p_new_balance_cents: newBalanceCents,
+          p_threshold_cents: thresholdCents,
+          p_note: typeof body.note === 'string' ? body.note.trim().slice(0, 240) : '',
+        });
+        if (error) {
+          res.status(400).json({ error: error.message });
+          return;
+        }
+        res.json({ ok: true, ...(data && typeof data === 'object' ? data : {}) });
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Failed to update user balance.',
         });
       }
     },
@@ -1263,12 +1609,13 @@ export function registerSupabaseDataRoutes(
           .from('sms_messages')
           .insert({
             workspace_id: req.workspace!.id,
+            owner_user_id: req.user!.uid,
             contact_phone: contactPhone,
             contact_name: (body.contactName || contactPhone).trim().slice(0, 120),
             direction: 'inbound',
             body: text,
             status: 'received',
-            provider: body.provider || 'local-sim',
+            provider: 'signalwire',
             provider_message_id: `sim_${Date.now()}`,
             cost_cents: 0,
             handled_by_uid: req.user!.uid,

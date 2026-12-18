@@ -20,6 +20,8 @@ export interface MigrationCheckResult {
   migrationFilesPresent: {
     schema001: boolean;
     additions002: boolean;
+    rls003: boolean;
+    wallets004: boolean;
   };
   schemaReady: boolean;
   missingItems: string[];
@@ -35,6 +37,8 @@ const tokenCache = new Map<string, CachedVerifiedToken>();
 const requestTokenStorage = new AsyncLocalStorage<string>();
 let cachedAnonClient: SupabaseClient | null = null;
 let cachedAnonKey = '';
+let cachedServiceClient: SupabaseClient | null = null;
+let cachedServiceSig = '';
 
 function stripQuotes(value?: string): string {
   const trimmed = (value || '').trim();
@@ -58,6 +62,7 @@ export function getCurrentSupabaseAccessToken(): string | undefined {
 export function getSupabaseServerConfig(): {
   url: string;
   anonKey: string;
+  serviceRoleKey: string;
 } {
   const url = stripQuotes(process.env.VITE_SUPABASE_URL);
   const anonKey = stripQuotes(
@@ -65,12 +70,37 @@ export function getSupabaseServerConfig(): {
       process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
       process.env.SUPABASE_ANON_KEY,
   );
-  return { url, anonKey };
+  const serviceRoleKey = stripQuotes(
+    process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY,
+  );
+  return { url, anonKey, serviceRoleKey };
 }
 
 export function isSupabaseServerConfigured(): boolean {
   const { url, anonKey } = getSupabaseServerConfig();
   return Boolean(url && anonKey);
+}
+
+export function isSupabaseServiceRoleConfigured(): boolean {
+  const { url, serviceRoleKey } = getSupabaseServerConfig();
+  return Boolean(url && serviceRoleKey);
+}
+
+export function getSupabaseServiceClient(): SupabaseClient | null {
+  const { url, serviceRoleKey } = getSupabaseServerConfig();
+  if (!url || !serviceRoleKey) return null;
+  const sig = `${url}::${serviceRoleKey}`;
+  if (cachedServiceClient && cachedServiceSig === sig) {
+    return cachedServiceClient;
+  }
+  cachedServiceClient = createClient(url, serviceRoleKey, {
+    auth: {
+      autoRefreshToken: false,
+      persistSession: false,
+    },
+  });
+  cachedServiceSig = sig;
+  return cachedServiceClient;
 }
 
 export function getSupabaseUserClient(accessToken: string): SupabaseClient {
@@ -95,6 +125,10 @@ export function getSupabaseAdmin(explicitAccessToken?: string): SupabaseClient {
   const token = explicitAccessToken || requestTokenStorage.getStore();
   if (token) {
     return getSupabaseUserClient(token);
+  }
+  const serviceClient = getSupabaseServiceClient();
+  if (serviceClient) {
+    return serviceClient;
   }
   const { url, anonKey } = getSupabaseServerConfig();
   if (!url || !anonKey) {
@@ -174,16 +208,21 @@ export async function checkSupabaseMigrations(): Promise<MigrationCheckResult> {
   const migrationsDir = path.resolve(__dirname, 'supabase', 'migrations');
   const schema001 = fs.existsSync(path.join(migrationsDir, '001_kall_schema.sql'));
   const additions002 = fs.existsSync(path.join(migrationsDir, '002_kall_additions.sql'));
+  const rls003 = fs.existsSync(path.join(migrationsDir, '003_user_rls_without_secret_key.sql'));
+  const wallets004 = fs.existsSync(
+    path.join(migrationsDir, '004_user_wallets_and_owned_numbers.sql'),
+  );
   const configured = isSupabaseServerConfigured();
   const missingItems: string[] = [];
 
   if (!schema001) missingItems.push('supabase/migrations/001_kall_schema.sql');
   if (!additions002) missingItems.push('supabase/migrations/002_kall_additions.sql');
+  if (!wallets004) missingItems.push('supabase/migrations/004_user_wallets_and_owned_numbers.sql');
 
   if (!configured) {
     return {
       supabaseConfigured: false,
-      migrationFilesPresent: { schema001, additions002 },
+      migrationFilesPresent: { schema001, additions002, rls003, wallets004 },
       schemaReady: false,
       missingItems: ['VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY', ...missingItems],
       message: 'Supabase credentials (VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY) are not configured yet.',
@@ -203,6 +242,9 @@ export async function checkSupabaseMigrations(): Promise<MigrationCheckResult> {
       'sms_messages',
       'call_logs',
       'voice_verification_challenges',
+      'user_wallets',
+      'usage_ledger',
+      'user_notifications',
     ];
 
     const isMissingErr = (err: { code?: string; message?: string } | null) =>
@@ -223,7 +265,11 @@ export async function checkSupabaseMigrations(): Promise<MigrationCheckResult> {
             ? 'id,approved'
             : table === 'cloned_voices'
               ? 'id,owner_id,verification_status,consent_accepted'
-              : 'id';
+              : table === 'phone_numbers'
+                ? 'id,owner_user_id'
+                : table === 'user_wallets'
+                  ? 'id,balance_usd,balance_cents,low_balance_threshold_cents,active_phone_number'
+                  : 'id';
         const { error } = await client.from(table).select(selectCols).limit(1);
         if (isMissingErr(error)) {
           missingItems.push(`table/columns: ${table}`);
@@ -234,17 +280,17 @@ export async function checkSupabaseMigrations(): Promise<MigrationCheckResult> {
     const schemaReady = missingItems.length === 0;
     return {
       supabaseConfigured: true,
-      migrationFilesPresent: { schema001, additions002 },
+      migrationFilesPresent: { schema001, additions002, rls003, wallets004 },
       schemaReady,
       missingItems,
       message: schemaReady
         ? 'Supabase database migrations verified.'
-        : 'Run supabase/migrations/001_kall_schema.sql, 002_kall_additions.sql, and 003_user_rls_without_secret_key.sql in your Supabase SQL Editor first.',
+        : 'Run supabase/migrations/001_kall_schema.sql, 002_kall_additions.sql, 003_user_rls_without_secret_key.sql, and 004_user_wallets_and_owned_numbers.sql in your Supabase SQL Editor first.',
     };
   } catch (err) {
     return {
       supabaseConfigured: true,
-      migrationFilesPresent: { schema001, additions002 },
+      migrationFilesPresent: { schema001, additions002, rls003, wallets004 },
       schemaReady: false,
       missingItems,
       message: err instanceof Error ? err.message : 'Unable to verify Supabase schema.',

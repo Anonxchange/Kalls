@@ -150,6 +150,8 @@ export async function verifyUserOwnsCall(params: {
   return data[0].user_id === userId;
 }
 
+const EPHEMERAL_MEDIA_SIGNING_SECRET = crypto.randomBytes(32).toString('hex');
+
 function getMediaSigningSecret(): string {
   return (
     process.env.MEDIA_STREAM_SECRET ||
@@ -158,7 +160,7 @@ function getMediaSigningSecret(): string {
     process.env.SIGNALWIRE_API_TOKEN ||
     process.env.TWILIO_AUTH_TOKEN ||
     process.env.TELNYX_API_KEY ||
-    'kall-media-stream-fallback-secret'
+    EPHEMERAL_MEDIA_SIGNING_SECRET
   );
 }
 

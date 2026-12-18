@@ -30,6 +30,7 @@ import {
 import type {
   ActiveTab,
   BaseVoiceName,
+  BillingRateCard,
   CallLog,
   CallStatusEvent,
   CarrierBalanceSnapshot,
@@ -41,7 +42,11 @@ import type {
   SelectableTelephonyCarrier,
   SmsMessage,
   StaffInvite,
+  UsageLedgerEntry,
+  UserNotification,
+  UserWallet,
   VoiceScript,
+  WalletAlertEvent,
   WorkspaceConfig,
   WorkspaceMember,
 } from './types';
@@ -96,6 +101,15 @@ export default function App() {
   const [scripts, setScripts] = useState<VoiceScript[]>([]);
   const [clonedVoices, setClonedVoices] = useState<ClonedVoice[]>([]);
   const [ownedNumbers, setOwnedNumbers] = useState<OwnedPhoneNumber[]>([]);
+  const [wallet, setWallet] = useState<UserWallet | null>(null);
+  const [usageLedger, setUsageLedger] = useState<UsageLedgerEntry[]>([]);
+  const [notifications, setNotifications] = useState<UserNotification[]>([]);
+  const [rateCard, setRateCard] = useState<BillingRateCard | null>(null);
+  const [allWallets, setAllWallets] = useState<UserWallet[]>([]);
+  const [allWorkspaceNumbers, setAllWorkspaceNumbers] = useState<OwnedPhoneNumber[]>([]);
+  const [liveWalletAlert, setLiveWalletAlert] = useState<WalletAlertEvent | null>(null);
+  const [quickTopupSubmitting, setQuickTopupSubmitting] = useState(false);
+  const [quickTopupMessage, setQuickTopupMessage] = useState('');
 
   const [prefillCall, setPrefillCall] = useState({ phone: '', name: '' });
   const [prefillSms, setPrefillSms] = useState({ phone: '', name: '' });
@@ -226,6 +240,13 @@ export default function App() {
       setScripts([]);
       setClonedVoices([]);
       setOwnedNumbers([]);
+      setWallet(null);
+      setUsageLedger([]);
+      setNotifications([]);
+      setRateCard(null);
+      setAllWallets([]);
+      setAllWorkspaceNumbers([]);
+      setLiveWalletAlert(null);
       setCarrierBalances(null);
       syncedInitialTelephonyRef.current = false;
       return;
@@ -384,6 +405,12 @@ export default function App() {
         smsMessages?: SmsMessage[];
         callLogs?: CallLog[];
         invites?: StaffInvite[];
+        wallet?: UserWallet | null;
+        usageLedger?: UsageLedgerEntry[];
+        notifications?: UserNotification[];
+        rateCard?: BillingRateCard | null;
+        allWallets?: UserWallet[];
+        allWorkspaceNumbers?: OwnedPhoneNumber[];
       }>(resp);
 
       if (data.workspace) setWorkspace(data.workspace);
@@ -396,6 +423,17 @@ export default function App() {
       if (data.smsMessages) setSmsMessages(data.smsMessages);
       if (data.callLogs) setCallLogs(data.callLogs);
       if (data.invites) setInvites(data.invites);
+      if (data.wallet !== undefined) {
+        setWallet(data.wallet);
+        if (data.wallet && data.wallet.balanceCents > data.wallet.lowBalanceThresholdCents) {
+          setLiveWalletAlert(null);
+        }
+      }
+      if (data.usageLedger) setUsageLedger(data.usageLedger);
+      if (data.notifications) setNotifications(data.notifications);
+      if (data.rateCard !== undefined) setRateCard(data.rateCard);
+      if (data.allWallets) setAllWallets(data.allWallets);
+      if (data.allWorkspaceNumbers) setAllWorkspaceNumbers(data.allWorkspaceNumbers);
     } catch {
       // Ignore transient fetch failure
     }
@@ -408,19 +446,19 @@ export default function App() {
     const loadStatus = async () => {
       try {
         const token = await getToken();
-        const [statusResp, balanceResp] = await Promise.all([
-          fetch('/api/config/status', {
-            headers: { Authorization: `Bearer ${token}` },
-          }),
-          fetch('/api/billing/balance', {
-            headers: { Authorization: `Bearer ${token}` },
-          }),
-        ]);
+        const statusResp = await fetch('/api/config/status', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
         if (statusResp.ok && !cancelled) {
           setProviderStatus(await readJsonResponse<ProviderStatus>(statusResp));
         }
-        if (balanceResp.ok && !cancelled) {
-          setCarrierBalances(await readJsonResponse<CarrierBalanceSnapshot>(balanceResp));
+        if (isOwner) {
+          const balanceResp = await fetch('/api/billing/balance', {
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          if (balanceResp.ok && !cancelled) {
+            setCarrierBalances(await readJsonResponse<CarrierBalanceSnapshot>(balanceResp));
+          }
         }
       } catch {
         // Ignore transient status fetch failure
@@ -528,6 +566,36 @@ export default function App() {
         },
         triggerRefresh,
       )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'user_wallets',
+          filter: `workspace_id=eq.${activeWorkspaceId}`,
+        },
+        triggerRefresh,
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'usage_ledger',
+          filter: `workspace_id=eq.${activeWorkspaceId}`,
+        },
+        triggerRefresh,
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'user_notifications',
+          filter: `workspace_id=eq.${activeWorkspaceId}`,
+        },
+        triggerRefresh,
+      )
       .subscribe();
 
     return () => {
@@ -548,12 +616,11 @@ export default function App() {
       return;
     }
     syncedInitialTelephonyRef.current = true;
-    const saved = workspace.telephonyProvider;
-    const savedConfigured =
-      (saved === 'twilio' && Boolean(providerStatus.twilioConfigured)) ||
-      (saved === 'telnyx' && Boolean(providerStatus.telnyxConfigured)) ||
-      (saved === 'signalwire' && Boolean(providerStatus.signalwireConfigured));
-    if (savedConfigured && providerStatus.selectedTelephonyProvider !== saved) {
+    if (
+      isOwner &&
+      Boolean(providerStatus.signalwireConfigured) &&
+      providerStatus.selectedTelephonyProvider !== 'signalwire'
+    ) {
       void (async () => {
         try {
           const token = await getToken();
@@ -563,7 +630,7 @@ export default function App() {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${token}`,
             },
-            body: JSON.stringify({ provider: saved }),
+            body: JSON.stringify({ provider: 'signalwire' }),
           });
           if (resp.ok) {
             setProviderStatus(await readJsonResponse<ProviderStatus>(resp));
@@ -573,7 +640,7 @@ export default function App() {
         }
       })();
     }
-  }, [authReady, user, accessState, workspace, providerStatus]);
+  }, [authReady, user, accessState, workspace, providerStatus, isOwner]);
 
   useEffect(() => {
     if (!authReady || !user || accessState !== 'granted' || !activeWorkspaceId) return;
@@ -679,6 +746,31 @@ export default function App() {
                   }
                 } catch {
                   // Ignore malformed call_status event
+                }
+                continue;
+              }
+
+              if (eventType === 'wallet') {
+                try {
+                  const payload = JSON.parse(dataLine.slice(6)) as WalletAlertEvent;
+                  if (typeof payload.balanceCents === 'number') {
+                    setWallet((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            balanceCents: payload.balanceCents,
+                            balanceUsd: payload.balanceCents / 100,
+                            lowBalanceNotified: Boolean(payload.lowBalance || prev.lowBalanceNotified),
+                          }
+                        : prev,
+                    );
+                  }
+                  if (payload.lowBalance || payload.exhausted) {
+                    setLiveWalletAlert(payload);
+                  }
+                  void fetchWorkspaceData();
+                } catch {
+                  // Ignore malformed wallet event
                 }
                 continue;
               }
@@ -883,6 +975,12 @@ export default function App() {
         }
         clearInboundRetry();
         setAnsweringIncoming(false);
+        if (resp.status === 402) {
+          setIncomingError(
+            errData.error || 'Insufficient prepaid balance to answer this live call. Please top up.',
+          );
+          return;
+        }
         playHangupTone();
         setIncomingCall(null);
         setIncomingError('');
@@ -1251,6 +1349,104 @@ export default function App() {
     }
   }, [user, getToken]);
 
+  const handleRequestTopup = useCallback(
+    async (amountCents: number, note?: string) => {
+      if (!activeWorkspaceId) return;
+      const token = await getToken();
+      const resp = await fetch('/api/wallet/request-topup', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ amountCents, note }),
+      });
+      const data = await readJsonResponse<{ error?: string }>(resp);
+      if (!resp.ok) {
+        throw new Error(data.error || 'Could not submit top-up request.');
+      }
+      await fetchWorkspaceData();
+    },
+    [activeWorkspaceId, getToken, fetchWorkspaceData],
+  );
+
+  const handleMarkNotificationsRead = useCallback(
+    async (notificationIds?: string[]) => {
+      if (!activeWorkspaceId) return;
+      const token = await getToken();
+      await fetch('/api/notifications/read', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ notificationIds }),
+      }).catch(() => {});
+      await fetchWorkspaceData();
+    },
+    [activeWorkspaceId, getToken, fetchWorkspaceData],
+  );
+
+  const handleAdminTopup = useCallback(
+    async (targetUserId: string, amountCents: number, note?: string) => {
+      if (!activeWorkspaceId) return;
+      const token = await getToken();
+      const resp = await fetch(`/api/admin/wallets/${encodeURIComponent(targetUserId)}/topup`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ amountCents, note }),
+      });
+      const data = await readJsonResponse<{ error?: string }>(resp);
+      if (!resp.ok) {
+        throw new Error(data.error || 'Could not top up user wallet.');
+      }
+      await fetchWorkspaceData();
+    },
+    [activeWorkspaceId, getToken, fetchWorkspaceData],
+  );
+
+  const handleAdminSetBalance = useCallback(
+    async (
+      targetUserId: string,
+      balanceCents: number,
+      lowBalanceThresholdCents?: number,
+      note?: string,
+    ) => {
+      if (!activeWorkspaceId) return;
+      const token = await getToken();
+      const resp = await fetch(`/api/admin/wallets/${encodeURIComponent(targetUserId)}/balance`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ balanceCents, lowBalanceThresholdCents, note }),
+      });
+      const data = await readJsonResponse<{ error?: string }>(resp);
+      if (!resp.ok) {
+        throw new Error(data.error || 'Could not update user balance.');
+      }
+      await fetchWorkspaceData();
+    },
+    [activeWorkspaceId, getToken, fetchWorkspaceData],
+  );
+
+  const handleQuickRequestTopup = async () => {
+    setQuickTopupSubmitting(true);
+    setQuickTopupMessage('');
+    try {
+      await handleRequestTopup(2000, 'Quick $20 top-up request from low-balance alert banner');
+      setQuickTopupMessage('Top-up request for $20.00 sent to admin.');
+    } catch (err) {
+      setQuickTopupMessage(err instanceof Error ? err.message : 'Could not send top-up request.');
+    } finally {
+      setQuickTopupSubmitting(false);
+    }
+  };
+
   const handleLoadSamples = async () => {
     if (!user || !activeWorkspaceId) return;
     setSeedingSamples(true);
@@ -1430,6 +1626,10 @@ export default function App() {
                   <li key={item}>{item}</li>
                 ))}
               </ul>
+              <p className="pt-2 text-slate-600">
+                Run SQL migrations <span className="font-mono">001</span> through{' '}
+                <span className="font-mono">005_strict_user_isolation_and_signalwire.sql</span> in your Supabase SQL Editor.
+              </p>
             </div>
           )}
           <div className="flex items-center gap-3">
@@ -1574,27 +1774,13 @@ export default function App() {
   ];
 
   const activeLabel = navItems.find((n) => n.id === activeTab)?.label || 'Dialer & Calls';
-  const activeLineDisplay = workspace?.phoneNumber || providerStatus?.fromNumber || 'No number yet';
-  const preferredServer =
-    providerStatus?.activeTelephonyProvider || providerStatus?.selectedTelephonyProvider;
-  const preferredServerBal = preferredServer
-    ? carrierBalances?.carriers?.[preferredServer]
-    : undefined;
-  const firstNumericBal = (['telnyx', 'twilio', 'signalwire'] as const)
-    .map((k) => carrierBalances?.carriers?.[k])
-    .find((entry) => entry?.balance !== undefined && Number.isFinite(Number(entry.balance)));
-  const liveBalEntry =
-    preferredServerBal?.balance !== undefined && Number.isFinite(Number(preferredServerBal.balance))
-      ? preferredServerBal
-      : firstNumericBal;
-  const trackedSpendCents =
-    callLogs.reduce((acc, c) => acc + (Number(c.estimatedCostCents) || 0), 0) +
-    smsMessages.reduce((acc, m) => acc + (Number(m.costCents) || 0), 0);
-  const balanceDisplay = liveBalEntry
-    ? `${liveBalEntry.currency === 'USD' || !liveBalEntry.currency ? '$' : `${liveBalEntry.currency} `}${Number(liveBalEntry.balance).toFixed(2)}`
-    : trackedSpendCents > 0
-      ? `$${(trackedSpendCents / 100).toFixed(2)} spent`
-      : 'Live Billing';
+  const activeLineDisplay = workspace?.phoneNumber || 'No number bought';
+  const walletBalanceCents = wallet ? wallet.balanceCents : (workspace?.balanceCents ?? 0);
+  const lowBalanceThresholdCents = wallet?.lowBalanceThresholdCents ?? 400;
+  const isZeroBalance = Boolean(wallet && wallet.balanceCents <= 0);
+  const isLowBalance = Boolean(wallet && wallet.balanceCents <= lowBalanceThresholdCents);
+  const unreadAlertCount = notifications.filter((n) => !n.read).length;
+  const balanceDisplay = `$${(walletBalanceCents / 100).toFixed(2)}`;
 
   return (
     <div className="min-h-screen bg-slate-50 flex">
@@ -1636,7 +1822,12 @@ export default function App() {
                 }`}
               >
                 <Icon className="w-4 h-4 shrink-0" />
-                <span>{item.label}</span>
+                <span className="flex-1 text-left">{item.label}</span>
+                {item.id === 'numbers' && unreadAlertCount > 0 && (
+                  <span className="text-[11px] font-mono tabular-nums font-semibold text-amber-700">
+                    {unreadAlertCount}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -1653,7 +1844,13 @@ export default function App() {
                 setActiveTab('numbers');
                 setMobileNavOpen(false);
               }}
-              className="font-mono tabular-nums font-semibold text-teal-800 hover:underline shrink-0"
+              className={`font-mono tabular-nums font-semibold hover:underline shrink-0 ${
+                isZeroBalance
+                  ? 'text-red-700'
+                  : isLowBalance
+                    ? 'text-amber-700'
+                    : 'text-teal-800'
+              }`}
             >
               {balanceDisplay}
             </button>
@@ -1702,11 +1899,29 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveTab('numbers')}
-              className="h-9 px-3 inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              title="View balance and phone numbers"
+              className={`h-9 px-3 inline-flex items-center gap-1.5 text-xs font-medium border rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                isZeroBalance
+                  ? 'text-red-800 bg-red-50 hover:bg-red-100 border-red-200'
+                  : isLowBalance
+                    ? 'text-amber-900 bg-amber-50 hover:bg-amber-100 border-amber-200'
+                    : 'text-slate-700 bg-slate-50 hover:bg-slate-100 border-slate-200'
+              }`}
+              title="View prepaid wallet balance and owned phone numbers"
             >
-              <CreditCard className="w-3.5 h-3.5 text-teal-700" />
-              <span className="font-mono tabular-nums font-semibold text-slate-900">{balanceDisplay}</span>
+              <CreditCard
+                className={`w-3.5 h-3.5 ${
+                  isZeroBalance
+                    ? 'text-red-700'
+                    : isLowBalance
+                      ? 'text-amber-700'
+                      : 'text-teal-700'
+                }`}
+              />
+              <span className="font-mono tabular-nums font-semibold">{balanceDisplay}</span>
+              {isZeroBalance && <span className="text-[11px] font-semibold">· Empty</span>}
+              {!isZeroBalance && isLowBalance && (
+                <span className="text-[11px] font-semibold">· Low</span>
+              )}
             </button>
 
             <button
@@ -1760,6 +1975,71 @@ export default function App() {
               >
                 Re-check Approval
               </button>
+            </div>
+          )}
+
+          {(isLowBalance || liveWalletAlert?.exhausted) && wallet && (
+            <div
+              className={`rounded-xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                isZeroBalance || liveWalletAlert?.exhausted
+                  ? 'bg-red-50 border-red-200 text-red-950'
+                  : 'bg-amber-50 border-amber-200 text-amber-950'
+              }`}
+            >
+              <div className="flex items-start gap-3">
+                <AlertTriangle
+                  className={`w-5 h-5 shrink-0 mt-0.5 ${
+                    isZeroBalance || liveWalletAlert?.exhausted ? 'text-red-700' : 'text-amber-700'
+                  }`}
+                />
+                <div className="space-y-0.5 text-xs">
+                  <p className="font-semibold text-sm">
+                    {liveWalletAlert?.exhausted && liveWalletAlert?.providerCallId
+                      ? 'Call Ended Automatically — Prepaid Balance Reached $0.00'
+                      : isZeroBalance
+                        ? 'Prepaid Balance Exhausted ($0.00) — Calling, SMS & Number Purchases Paused'
+                        : `Low Prepaid Balance Alert (${balanceDisplay} remaining)`}
+                  </p>
+                  <p>
+                    {isZeroBalance
+                      ? 'Your account cannot spend more than its prepaid credit. Request a top-up so the administrator can add funds to your balance.'
+                      : `Your balance has reached or dropped below the $${(lowBalanceThresholdCents / 100).toFixed(2)} alert threshold. Request a top-up soon to avoid mid-call cutoffs.`}
+                  </p>
+                  {wallet.topupRequested && (
+                    <p className="font-medium pt-0.5">
+                      Top-up request active for{' '}
+                      <span className="font-mono tabular-nums">
+                        ${((wallet.topupRequestedAmountCents || 2000) / 100).toFixed(2)}
+                      </span>{' '}
+                      — waiting for balance update.
+                    </p>
+                  )}
+                  {quickTopupMessage && <p className="font-medium pt-0.5">{quickTopupMessage}</p>}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {!wallet.topupRequested && (
+                  <button
+                    type="button"
+                    disabled={quickTopupSubmitting}
+                    onClick={() => void handleQuickRequestTopup()}
+                    className={`h-8 px-3 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                      isZeroBalance || liveWalletAlert?.exhausted
+                        ? 'bg-red-700 hover:bg-red-800 text-white'
+                        : 'bg-amber-700 hover:bg-amber-800 text-white'
+                    }`}
+                  >
+                    {quickTopupSubmitting ? 'Sending...' : 'Request $20 Top-Up'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('numbers')}
+                  className="h-8 px-3 text-xs font-semibold bg-white border border-slate-300 text-slate-800 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  Open Wallet
+                </button>
+              </div>
             </div>
           )}
 
@@ -1880,17 +2160,28 @@ export default function App() {
           {activeTab === 'numbers' && (
             <NumbersBalancePanel
               isOwner={isOwner}
+              currentUserId={user.uid}
               workspace={workspace}
               providerStatus={providerStatus}
               ownedNumbers={ownedNumbers}
               callLogs={callLogs}
               smsMessages={smsMessages}
               carrierBalances={carrierBalances}
+              wallet={wallet}
+              usageLedger={usageLedger}
+              notifications={notifications}
+              rateCard={rateCard}
+              allWallets={allWallets}
+              allWorkspaceNumbers={allWorkspaceNumbers}
               onRefreshBalances={refreshCarrierBalances}
               onRefreshWorkspace={fetchWorkspaceData}
               getToken={getToken}
               onSelectActiveNumber={handleSelectActiveNumber}
               onReleaseNumber={handleReleaseNumber}
+              onRequestTopup={handleRequestTopup}
+              onMarkNotificationsRead={handleMarkNotificationsRead}
+              onAdminTopup={handleAdminTopup}
+              onAdminSetBalance={handleAdminSetBalance}
             />
           )}
 

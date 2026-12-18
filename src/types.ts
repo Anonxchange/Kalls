@@ -81,6 +81,7 @@ export interface ClonedVoice {
 export interface OwnedPhoneNumber {
   id: string;
   workspaceId: string;
+  ownerUserId: string;
   phoneNumber: string;
   friendlyName: string;
   telephonyProvider: SelectableTelephonyCarrier;
@@ -92,6 +93,72 @@ export interface OwnedPhoneNumber {
   purchasedBy: string;
   createdAt?: string;
   updatedAt?: string;
+}
+
+export interface UserWallet {
+  id: string;
+  workspaceId: string;
+  userId: string;
+  email: string;
+  displayName: string;
+  balanceUsd: number;
+  balanceCents: number;
+  totalToppedUpCents: number;
+  totalSpentCents: number;
+  lowBalanceThresholdCents: number;
+  lowBalanceNotified: boolean;
+  lowBalanceNotifiedAt?: string;
+  topupRequested: boolean;
+  topupRequestedAmountCents: number;
+  topupRequestedAt?: string;
+  topupRequestNote: string;
+  activePhoneNumber: string;
+  activeTelephonyProvider: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface UsageLedgerEntry {
+  id: string;
+  workspaceId: string;
+  userId: string;
+  eventType: 'topup' | 'call' | 'sms' | 'number_purchase' | 'voice_tts' | 'refund' | 'adjustment';
+  amountCents: number;
+  balanceAfterCents: number;
+  provider: string;
+  referenceId: string;
+  description: string;
+  createdAt?: string;
+}
+
+export interface UserNotification {
+  id: string;
+  workspaceId: string;
+  userId: string;
+  kind: 'low_balance' | 'zero_balance' | 'topup_completed' | 'topup_request' | 'number_purchased';
+  title: string;
+  message: string;
+  read: boolean;
+  createdAt?: string;
+}
+
+export interface BillingRateCard {
+  lowBalanceThresholdCents: number;
+  liveCallCentsPerMin: number;
+  standardCallCentsPerMin: number;
+  smsCentsPerSegment: number;
+  markupMultiplier: number;
+}
+
+export interface WalletAlertEvent {
+  kind: 'low_balance' | 'zero_balance' | 'topup_completed' | 'wallet_update';
+  balanceCents: number;
+  balanceUsd: number;
+  lowBalanceThresholdCents: number;
+  lowBalance: boolean;
+  exhausted: boolean;
+  message?: string;
+  providerCallId?: string;
 }
 
 export interface AvailablePhoneNumber {

@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from 'react';
 import { MessageSquare, Send, Sparkles, Search, Phone, Plus, AlertCircle } from 'lucide-react';
 import type { Contact, ProviderStatus, SmsMessage, WorkspaceConfig } from '../types';
 import { readJsonResponse } from '../utils/http';
-import { formatCallServerLabel } from '../utils/serverLabels';
 
 interface SmsInboxPanelProps {
   workspace: WorkspaceConfig | null;
@@ -165,12 +164,7 @@ export function SmsInboxPanel({
           toPhone: targetPhone,
           fromNumber: workspace?.phoneNumber || undefined,
           body: replyText.trim(),
-          telephonyProvider:
-            providerStatus?.selectedTelephonyProvider ||
-            providerStatus?.activeTelephonyProvider ||
-            (workspace?.telephonyProvider === 'twilio' || workspace?.telephonyProvider === 'signalwire'
-              ? workspace.telephonyProvider
-              : 'telnyx'),
+          telephonyProvider: 'signalwire',
         }),
       });
       const data = await readJsonResponse<{
@@ -232,13 +226,11 @@ export function SmsInboxPanel({
         <div className="p-4 border-b border-slate-200 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div>
-              <h2 className="text-base font-semibold text-slate-900">Shared SMS Inbox</h2>
+              <h2 className="text-base font-semibold text-slate-900">My SMS Inbox</h2>
               <p className="text-xs text-slate-500">
-                {providerStatus?.activeTelephonyProvider
-                  ? `Active: ${formatCallServerLabel(providerStatus.activeTelephonyProvider)} (${workspace?.phoneNumber || providerStatus.fromNumber})`
-                  : providerStatus?.selectedTelephonyProvider
-                    ? `${formatCallServerLabel(providerStatus.selectedTelephonyProvider)} selected (setup required)`
-                    : 'Local log ready'}
+                {workspace?.phoneNumber
+                  ? `SignalWire · ${workspace.phoneNumber}`
+                  : 'Buy a personal SignalWire number in Numbers & Balance to text'}
               </p>
             </div>
             <button
@@ -255,44 +247,10 @@ export function SmsInboxPanel({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[11px] font-medium text-slate-500">Call server</span>
-            <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg">
-              {(['telnyx', 'twilio', 'signalwire'] as const).map((p) => {
-                const fallbackCarrier =
-                  workspace?.telephonyProvider === 'twilio' || workspace?.telephonyProvider === 'signalwire'
-                    ? workspace.telephonyProvider
-                    : 'telnyx';
-                const active =
-                  (providerStatus?.selectedTelephonyProvider ||
-                    providerStatus?.activeTelephonyProvider ||
-                    fallbackCarrier) === p;
-                const ready =
-                  p === 'telnyx'
-                    ? Boolean(providerStatus?.telnyxSmsConfigured ?? providerStatus?.telnyxConfigured)
-                    : p === 'signalwire'
-                      ? Boolean(providerStatus?.signalwireConfigured)
-                      : Boolean(providerStatus?.twilioConfigured);
-                const label = formatCallServerLabel(p);
-                return (
-                  <button
-                    key={p}
-                    type="button"
-                    disabled={Boolean(switchingTelephony)}
-                    onClick={() => void onSelectTelephonyProvider?.(p)}
-                    title={ready ? `${label} connected` : `${label} setup pending`}
-                    className={`px-2 py-0.5 text-[11px] font-medium rounded-md transition-colors inline-flex items-center gap-1 whitespace-nowrap shrink-0 ${
-                      active
-                        ? 'bg-white text-slate-900 shadow-sm'
-                        : ready
-                          ? 'text-slate-700 hover:text-slate-900'
-                          : 'text-slate-400 hover:text-slate-700'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
+            <span className="text-[11px] font-medium text-slate-500">Carrier</span>
+            <span className="px-2 py-0.5 text-[11px] font-medium rounded-md bg-slate-100 text-slate-800">
+              SignalWire · {providerStatus?.signalwireConfigured ? 'Connected' : 'Setup Pending'}
+            </span>
           </div>
 
           <div className="relative">

@@ -39,6 +39,21 @@ import {
 } from './serverSecurity.ts';
 import { registerSupabaseDataRoutes } from './serverDataRoutes.ts';
 import { createSignedVoiceUrl } from './serverVoiceVerify.ts';
+import {
+  calculateCallIncrementalCostCents,
+  calculateSmsCostCents,
+  computeMaxCallSecondsForBalance,
+  computeSignalWireNumberPriceCents,
+  debitUserWallet,
+  ensureAndLoadUserWallet,
+  fetchCarrierCallBillingSnapshot,
+  findNumberOwnerByPhone,
+  formatCentsUsd,
+  getCallRateCentsPerMin,
+  refundUserWallet,
+  resolveUserOwnedNumber,
+  type WalletDebitResult,
+} from './serverBilling.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -161,6 +176,13 @@ interface LiveCallRecord {
   lastRawStatus?: string;
   lastFailureDetail?: string;
   declined?: boolean;
+  voiceMode?: 'cloned-live' | 'scripted-tts';
+  billingAccessToken?: string;
+  billingStartedAt?: number;
+  lastBilledAt?: number;
+  totalBilledCents?: number;
+  billingFinalized?: boolean;
+  billingTimer?: ReturnType<typeof setInterval> | null;
   updatedAt: number;
 }
 
@@ -204,6 +226,10 @@ function clearPendingRetry(rec?: LiveCallRecord) {
     clearTimeout(rec.retryTimer);
     rec.retryTimer = null;
   }
+  if (rec.billingTimer) {
+    clearInterval(rec.billingTimer);
+    rec.billingTimer = null;
+  }
   rec.retryCount = 0;
   rec.notFoundRetryCount = 0;
 }
@@ -222,10 +248,11 @@ function pruneLiveCalls() {
 
 const sseClients = new Set<{ res: Response; workspaceId: string; userId: string }>();
 
-function broadcastInboundSms(event: InboundSmsEvent, workspaceId?: string) {
+function broadcastInboundSms(event: InboundSmsEvent, workspaceId?: string, ownerUserId?: string) {
+  if (!workspaceId || !ownerUserId) return;
   const payload = `event: sms\ndata: ${JSON.stringify(event)}\n\n`;
   for (const client of sseClients) {
-    if (workspaceId && client.workspaceId !== workspaceId) continue;
+    if (client.workspaceId !== workspaceId || client.userId !== ownerUserId) continue;
     try {
       client.res.write(payload);
     } catch {
@@ -234,10 +261,11 @@ function broadcastInboundSms(event: InboundSmsEvent, workspaceId?: string) {
   }
 }
 
-function broadcastIncomingCall(event: IncomingCallEvent, workspaceId?: string) {
+function broadcastIncomingCall(event: IncomingCallEvent, workspaceId?: string, ownerUserId?: string) {
+  if (!workspaceId || !ownerUserId) return;
   const payload = `event: incoming_call\ndata: ${JSON.stringify(event)}\n\n`;
   for (const client of sseClients) {
-    if (workspaceId && client.workspaceId !== workspaceId) continue;
+    if (client.workspaceId !== workspaceId || client.userId !== ownerUserId) continue;
     try {
       client.res.write(payload);
     } catch {
@@ -246,60 +274,319 @@ function broadcastIncomingCall(event: IncomingCallEvent, workspaceId?: string) {
   }
 }
 
-function broadcastCallStatus(event: CallStatusEvent, workspaceId?: string) {
+function broadcastCallStatus(event: CallStatusEvent, workspaceId?: string, ownerUserId?: string) {
+  if (!workspaceId || !ownerUserId) return;
   const payload = `event: call_status\ndata: ${JSON.stringify(event)}\n\n`;
   for (const client of sseClients) {
-    if (workspaceId && client.workspaceId !== workspaceId) continue;
+    if (client.workspaceId !== workspaceId || client.userId !== ownerUserId) continue;
     try {
       client.res.write(payload);
     } catch {
       sseClients.delete(client);
     }
   }
+}
+
+function broadcastWalletEvent(
+  event: {
+    kind: 'low_balance' | 'zero_balance' | 'topup_completed' | 'wallet_update';
+    balanceCents: number;
+    balanceUsd: number;
+    lowBalanceThresholdCents: number;
+    lowBalance: boolean;
+    exhausted: boolean;
+    message?: string;
+    providerCallId?: string;
+  },
+  workspaceId?: string,
+  userId?: string,
+) {
+  if (!workspaceId || !userId) return;
+  const payload = `event: wallet\ndata: ${JSON.stringify(event)}\n\n`;
+  for (const client of sseClients) {
+    if (client.workspaceId !== workspaceId || client.userId !== userId) continue;
+    try {
+      client.res.write(payload);
+    } catch {
+      sseClients.delete(client);
+    }
+  }
+}
+
+function emitWalletDebitAlert(
+  debit: WalletDebitResult,
+  workspaceId?: string,
+  userId?: string,
+  providerCallId?: string,
+) {
+  const kind = debit.exhausted
+    ? 'zero_balance'
+    : debit.justTriggeredLowAlert || debit.lowBalance
+      ? 'low_balance'
+      : 'wallet_update';
+  const message = debit.exhausted
+    ? 'Your balance reached $0.00. Active calls and outbound usage have been paused until you top up.'
+    : debit.lowBalance
+      ? `Low balance alert: ${formatCentsUsd(debit.balanceCents)} remaining (threshold ${formatCentsUsd(debit.lowBalanceThresholdCents)}). Please request a top-up soon.`
+      : undefined;
+  broadcastWalletEvent(
+    {
+      kind,
+      balanceCents: debit.balanceCents,
+      balanceUsd: debit.balanceUsd,
+      lowBalanceThresholdCents: debit.lowBalanceThresholdCents,
+      lowBalance: debit.lowBalance,
+      exhausted: debit.exhausted,
+      message,
+      providerCallId,
+    },
+    workspaceId,
+    userId,
+  );
+}
+
+async function forceTerminateProviderCall(providerCallId: string, rec?: LiveCallRecord) {
+  if (!providerCallId || providerCallId === 'local') return;
+  try {
+    const activeStream = twilioLiveStreams.get(providerCallId);
+    if (activeStream) {
+      twilioLiveStreams.delete(providerCallId);
+      try {
+        activeStream.ws.close();
+      } catch {
+        // ignore
+      }
+    }
+    const laml = getLamlCallConfig(providerCallId);
+    if (
+      (rec?.provider === 'twilio' || rec?.provider === 'signalwire' || providerCallId.startsWith('CA')) &&
+      laml
+    ) {
+      await fetch(`${laml.accountsBaseUrl}/Calls/${encodeURIComponent(providerCallId)}.json`, {
+        method: 'POST',
+        headers: {
+          Authorization: laml.authHeader,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: new URLSearchParams({ Status: 'completed' }),
+      }).catch(() => {});
+    } else if ((rec?.provider === 'telnyx' || (!rec && !laml)) && process.env.TELNYX_API_KEY) {
+      await fetch(
+        `https://api.telnyx.com/v2/calls/${encodeURIComponent(providerCallId)}/actions/hangup`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${process.env.TELNYX_API_KEY}`,
+            'Content-Type': 'application/json',
+          },
+        },
+      ).catch(() => {});
+    }
+  } catch {
+    // non-fatal forced hangup
+  }
+}
+
+function startCallBillingMeter(providerCallId: string) {
+  const rec = liveCallStore.get(providerCallId);
+  if (!rec || !rec.workspaceId || !rec.ownerUserId || rec.provider === 'local-preview') return;
+  if (rec.billingTimer || rec.billingFinalized) return;
+
+  const now = Date.now();
+  rec.billingStartedAt = rec.billingStartedAt || now;
+  rec.lastBilledAt = rec.lastBilledAt || now;
+  rec.totalBilledCents = rec.totalBilledCents || 0;
+
+  rec.billingTimer = setInterval(() => {
+    void (async () => {
+      const current = liveCallStore.get(providerCallId);
+      if (!current || current.billingFinalized || current.status === 'completed' || current.status === 'failed') {
+        if (current?.billingTimer) {
+          clearInterval(current.billingTimer);
+          current.billingTimer = null;
+        }
+        return;
+      }
+
+      const tickNow = Date.now();
+      const deltaSec = Math.max(1, Math.round((tickNow - (current.lastBilledAt || tickNow)) / 1000));
+      current.lastBilledAt = tickNow;
+      const incCost = calculateCallIncrementalCostCents(
+        deltaSec,
+        current.voiceMode || 'cloned-live',
+      );
+      if (incCost <= 0) return;
+
+      const debit = await debitUserWallet({
+        workspaceId: current.workspaceId!,
+        userId: current.ownerUserId!,
+        amountCents: incCost,
+        eventType: 'call',
+        provider: current.provider,
+        referenceId: providerCallId,
+        description: `Live call usage (${deltaSec}s) with ${current.toPhone || current.fromPhone}`,
+        metadata: { durationDeltaSec: deltaSec, voiceMode: current.voiceMode || 'cloned-live' },
+        allowPartialClamp: true,
+        explicitAccessToken: current.billingAccessToken,
+      });
+
+      if (debit.ok) {
+        current.totalBilledCents = (current.totalBilledCents || 0) + debit.debitedCents;
+        const totalElapsedSec = Math.max(
+          1,
+          Math.round((tickNow - (current.billingStartedAt || tickNow)) / 1000),
+        );
+        void persistCallStatusToDb(
+          providerCallId,
+          'active',
+          totalElapsedSec,
+          current.totalBilledCents,
+          current.billingAccessToken,
+        );
+        emitWalletDebitAlert(debit, current.workspaceId, current.ownerUserId, providerCallId);
+
+        if (debit.exhausted) {
+          console.info(
+            `[Billing Cutoff] User ${current.ownerUserId} reached $0.00 during call ${providerCallId}; hanging up immediately.`,
+          );
+          current.status = 'completed';
+          current.lastRawStatus = 'balance_exhausted';
+          current.billingFinalized = true;
+          if (current.billingTimer) {
+            clearInterval(current.billingTimer);
+            current.billingTimer = null;
+          }
+          await forceTerminateProviderCall(providerCallId, current);
+          void persistCallStatusToDb(
+            providerCallId,
+            'completed',
+            totalElapsedSec,
+            current.totalBilledCents,
+            current.billingAccessToken,
+          );
+          broadcastCallStatus(
+            {
+              providerCallId,
+              status: 'completed',
+              rawStatus: 'Balance exhausted ($0.00) — call ended automatically',
+              provider: current.provider,
+            },
+            current.workspaceId,
+            current.ownerUserId,
+          );
+        }
+      }
+    })();
+  }, 10_000);
+}
+
+async function finalizeCallBilling(providerCallId: string, reportedDurationSec?: number) {
+  const rec = liveCallStore.get(providerCallId);
+  if (!rec || rec.billingFinalized || !rec.workspaceId || !rec.ownerUserId || rec.provider === 'local-preview') {
+    return;
+  }
+  rec.billingFinalized = true;
+  if (rec.billingTimer) {
+    clearInterval(rec.billingTimer);
+    rec.billingTimer = null;
+  }
+
+  const now = Date.now();
+  const startedAt = rec.billingStartedAt;
+  const elapsedSinceStart = startedAt ? Math.max(0, Math.round((now - startedAt) / 1000)) : 0;
+  let totalDur = Math.max(
+    elapsedSinceStart,
+    typeof reportedDurationSec === 'number' && Number.isFinite(reportedDurationSec)
+      ? Math.max(0, Math.round(reportedDurationSec))
+      : 0,
+  );
+
+  // Query carrier API for actual call price & duration when available
+  let carrierPriceUsd: number | undefined;
+  if (rec.provider === 'twilio' || rec.provider === 'signalwire') {
+    const laml = getLamlCallConfig(providerCallId);
+    const snap = await fetchCarrierCallBillingSnapshot({
+      provider: rec.provider,
+      providerCallId,
+      lamlAccountsBaseUrl: laml?.accountsBaseUrl,
+      lamlAuthHeader: laml?.authHeader,
+    });
+    if (snap?.durationSec && snap.durationSec > totalDur) {
+      totalDur = snap.durationSec;
+    }
+    if (snap?.priceUsd && snap.priceUsd > 0) {
+      carrierPriceUsd = snap.priceUsd;
+    }
+  }
+
+  if (totalDur <= 0 && !rec.billingStartedAt) {
+    return;
+  }
+
+  const finalExpectedTotalCents = calculateCallIncrementalCostCents(
+    Math.max(1, totalDur),
+    rec.voiceMode || 'cloned-live',
+    carrierPriceUsd,
+  );
+  const alreadyBilled = rec.totalBilledCents || 0;
+  const remainingDeltaCents = Math.max(0, finalExpectedTotalCents - alreadyBilled);
+
+  if (remainingDeltaCents > 0) {
+    const debit = await debitUserWallet({
+      workspaceId: rec.workspaceId,
+      userId: rec.ownerUserId,
+      amountCents: remainingDeltaCents,
+      eventType: 'call',
+      provider: rec.provider,
+      referenceId: providerCallId,
+      description: `Call completed (${totalDur}s) with ${rec.toPhone || rec.fromPhone}`,
+      metadata: {
+        totalDurationSec: totalDur,
+        carrierPriceUsd: carrierPriceUsd ?? null,
+        voiceMode: rec.voiceMode || 'cloned-live',
+      },
+      allowPartialClamp: true,
+      explicitAccessToken: rec.billingAccessToken,
+    });
+    if (debit.ok) {
+      rec.totalBilledCents = alreadyBilled + debit.debitedCents;
+      emitWalletDebitAlert(debit, rec.workspaceId, rec.ownerUserId, providerCallId);
+    }
+  }
+
+  void persistCallStatusToDb(
+    providerCallId,
+    rec.status === 'failed' ? 'failed' : 'completed',
+    totalDur,
+    rec.totalBilledCents,
+    rec.billingAccessToken,
+  );
 }
 
 async function findWorkspaceIdByPhone(phone: string): Promise<string | undefined> {
-  if (!phone || !isSupabaseServerConfigured()) return undefined;
-  const normalized = toE164Phone(phone) || phone.trim();
-  try {
-    const admin = getSupabaseAdmin();
-    const { data: numRows } = await admin
-      .from('phone_numbers')
-      .select('workspace_id')
-      .eq('status', 'active')
-      .in('phone_number', [phone.trim(), normalized])
-      .limit(1);
-    if (numRows?.[0]?.workspace_id) {
-      return String(numRows[0].workspace_id);
-    }
-    const { data: wsRows } = await admin
-      .from('workspaces')
-      .select('id')
-      .in('phone_number', [phone.trim(), normalized])
-      .limit(1);
-    if (wsRows?.[0]?.id) {
-      return String(wsRows[0].id);
-    }
-  } catch {
-    // non-fatal lookup
-  }
-  return undefined;
+  const owner = await findNumberOwnerByPhone(phone);
+  return owner.workspaceId;
 }
 
 async function persistCallStatusToDb(
   providerCallId: string,
   status: string,
   durationSec?: number,
+  estimatedCostCents?: number,
+  explicitAccessToken?: string,
 ): Promise<void> {
   if (!providerCallId || !isSupabaseServerConfigured()) return;
   try {
-    const admin = getSupabaseAdmin();
+    const admin = getSupabaseAdmin(explicitAccessToken);
     const patch: Record<string, unknown> = {
       status,
       updated_at: new Date().toISOString(),
     };
     if (typeof durationSec === 'number' && durationSec >= 0) {
       patch.duration_sec = Math.round(durationSec);
+    }
+    if (typeof estimatedCostCents === 'number' && estimatedCostCents >= 0) {
+      patch.estimated_cost_cents = Number(estimatedCostCents.toFixed(3));
     }
     await admin.from('call_logs').update(patch).eq('provider_call_id', providerCallId);
   } catch {
@@ -309,19 +596,30 @@ async function persistCallStatusToDb(
 
 async function persistInboundSmsToDb(params: {
   workspaceId?: string;
+  ownerUserId?: string;
   fromPhone: string;
   toPhone: string;
   body: string;
   provider: string;
   providerMessageId: string;
-}): Promise<string | undefined> {
-  if (!isSupabaseServerConfigured()) return params.workspaceId;
+}): Promise<{ workspaceId?: string; ownerUserId?: string }> {
+  if (!isSupabaseServerConfigured()) {
+    return { workspaceId: params.workspaceId, ownerUserId: params.ownerUserId };
+  }
   try {
-    const wsId = params.workspaceId || (await findWorkspaceIdByPhone(params.toPhone));
-    if (!wsId) return undefined;
+    const resolved =
+      params.workspaceId && params.ownerUserId
+        ? { workspaceId: params.workspaceId, ownerUserId: params.ownerUserId }
+        : await findNumberOwnerByPhone(params.toPhone);
+    const wsId = params.workspaceId || resolved.workspaceId;
+    const ownerUserId = params.ownerUserId || resolved.ownerUserId;
+    if (!wsId) return {};
     const admin = getSupabaseAdmin();
     await admin.from('sms_messages').insert({
       workspace_id: wsId,
+      owner_user_id: ownerUserId || null,
+      from_phone: params.fromPhone,
+      to_phone: params.toPhone,
       contact_phone: params.fromPhone,
       contact_name: params.fromPhone,
       direction: 'inbound',
@@ -330,12 +628,12 @@ async function persistInboundSmsToDb(params: {
       provider: params.provider,
       provider_message_id: params.providerMessageId,
       cost_cents: 0,
-      handled_by_uid: '',
+      handled_by_uid: ownerUserId || null,
       handled_by_name: 'Inbound Webhook',
     });
-    return wsId;
+    return { workspaceId: wsId, ownerUserId };
   } catch {
-    return params.workspaceId;
+    return { workspaceId: params.workspaceId, ownerUserId: params.ownerUserId };
   }
 }
 
@@ -4499,7 +4797,11 @@ function notifyBrowserCallEnded(
     rec.status = status;
     rec.updatedAt = Date.now();
   }
-  broadcastCallStatus({ providerCallId: callSid, status, rawStatus, provider });
+  broadcastCallStatus(
+    { providerCallId: callSid, status, rawStatus, provider },
+    rec?.workspaceId,
+    rec?.ownerUserId,
+  );
   const browserSession = browserLiveSessions.get(callSid);
   if (browserSession && !browserSession.closed && browserSession.ws.readyState === browserSession.ws.OPEN) {
     browserSession.ws.send(
@@ -5271,11 +5573,12 @@ async function startServer() {
     requireAuth,
     requireWorkspaceAccess({ roles: ['owner', 'admin'], requireApproved: true }),
     async (req: AuthedWorkspaceRequest, res) => {
-      const provider = normalizeTelephonyProviderChoice((req.body as { provider?: unknown })?.provider);
-      if (!provider) {
-        res.status(400).json({ error: 'Invalid Call Server selection.' });
+      const requested = normalizeTelephonyProviderChoice((req.body as { provider?: unknown })?.provider);
+      if (requested && requested !== 'signalwire') {
+        res.status(400).json({ error: 'Only SignalWire is supported for phone numbers and calling.' });
         return;
       }
+      const provider: TelephonyCarrier = 'signalwire';
       selectedTelephonyOverride = provider;
       if (req.workspace?.id && isSupabaseServerConfigured()) {
         await getSupabaseAdmin()
@@ -5804,6 +6107,7 @@ async function startServer() {
         liveCallStore.set(callSid, rec);
       }
       void persistCallStatusToDb(callSid, 'active');
+      startCallBillingMeter(callSid);
       broadcastCallStatus(
         {
           providerCallId: callSid,
@@ -5812,6 +6116,7 @@ async function startServer() {
           provider: lamlCarrier,
         },
         rec?.workspaceId,
+        rec?.ownerUserId,
       );
       notifyTwilioLinked(callSid);
       notifyEngineNotice(callSid, '');
@@ -6309,19 +6614,69 @@ async function startServer() {
         };
 
         if (telephonyProvider !== undefined && !normalizeTelephonyProviderChoice(telephonyProvider)) {
-          res.status(400).json({ error: 'Invalid telephonyProvider. Expected "telnyx", "twilio", or "signalwire".' });
+          res.status(400).json({ error: 'Invalid telephonyProvider. SignalWire is required.' });
           return;
         }
         const requestedTelephony = normalizeTelephonyProviderChoice(telephonyProvider);
+        if (!previewOnly && requestedTelephony && requestedTelephony !== 'signalwire') {
+          res.status(400).json({ error: 'All phone numbers and calls must use SignalWire.' });
+          return;
+        }
         const baseUrl = getBaseUrl(req);
-        await resolveTelnyxConnectionId(baseUrl);
-        const status = getProviderStatus(baseUrl, requestedTelephony);
-        const targetProvider = status.selectedTelephonyProvider;
-
-        const requestedFromRaw =
+        let effectiveRequestedTelephony: TelephonyCarrier = 'signalwire';
+        let requestedFromRaw =
           typeof fromNumber === 'string' && fromNumber.trim()
             ? fromNumber.trim()
-            : req.workspace?.phone_number || '';
+            : '';
+
+        // Enforce per-user owned SignalWire phone numbers AND prepaid balance for real PSTN calls
+        const safeVoiceModeEarly = voiceMode === 'scripted-tts' ? 'scripted-tts' : 'cloned-live';
+        let preCallWalletBalanceCents = 0;
+        let maxAllowedCallSeconds = 0;
+        if (!previewOnly && isSupabaseServerConfigured() && req.workspace?.id && req.user?.uid) {
+          const ownedRes = await resolveUserOwnedNumber({
+            workspaceId: req.workspace.id,
+            userId: req.user.uid,
+            requestedFromNumber: requestedFromRaw || undefined,
+            preferredProvider: 'signalwire',
+            explicitAccessToken: req.accessToken,
+          });
+          if (!ownedRes.ok || !ownedRes.phoneNumber) {
+            res.status(ownedRes.statusCode || 422).json({
+              error:
+                ownedRes.error ||
+                'Purchase your own SignalWire phone number under Numbers & Balance before placing calls.',
+              requiresOwnedNumber: true,
+            });
+            return;
+          }
+          requestedFromRaw = ownedRes.phoneNumber;
+          effectiveRequestedTelephony = 'signalwire';
+
+          const wallet = await ensureAndLoadUserWallet(
+            req.workspace.id,
+            req.user.uid,
+            req.accessToken,
+          );
+          const minRequiredCents = getCallRateCentsPerMin(safeVoiceModeEarly);
+          preCallWalletBalanceCents = wallet?.balanceCents ?? 0;
+          if (preCallWalletBalanceCents < minRequiredCents) {
+            res.status(402).json({
+              error: `Insufficient balance (${formatCentsUsd(preCallWalletBalanceCents)}). You need at least ${formatCentsUsd(minRequiredCents)} to start a call. Request a top-up in Numbers & Balance.`,
+              insufficientBalance: true,
+              balanceCents: preCallWalletBalanceCents,
+              requiredCents: minRequiredCents,
+            });
+            return;
+          }
+          maxAllowedCallSeconds = computeMaxCallSecondsForBalance(
+            preCallWalletBalanceCents,
+            safeVoiceModeEarly,
+          );
+        }
+
+        const status = getProviderStatus(baseUrl, effectiveRequestedTelephony);
+        const targetProvider = 'signalwire' as TelephonyCarrier;
         const requestedFromE164 = requestedFromRaw ? toE164Phone(requestedFromRaw) : '';
         const hasValidCustomFrom = Boolean(requestedFromE164 && isValidPhone(requestedFromE164));
 
@@ -6441,6 +6796,7 @@ async function startServer() {
               .insert({
                 workspace_id: req.workspace.id,
                 user_id: req.user.uid,
+                from_phone: requestedFromE164 || '',
                 contact_phone: cleanedPhone || (toPhone || 'Browser Audio Test'),
                 contact_name: (contactName || cleanedPhone || toPhone || 'Audio Test').trim().slice(0, 120),
                 direction: 'outbound',
@@ -6555,6 +6911,9 @@ async function startServer() {
             workspaceId: req.workspace!.id,
             ownerUserId: req.user!.uid,
             callLogId: logId || undefined,
+            voiceMode: safeVoiceMode,
+            billingAccessToken: req.accessToken,
+            totalBilledCents: 0,
             pendingClipIds: [],
             pendingOpeningAudioUrl: audioUrl || undefined,
             pendingOpeningClipId: clipId || undefined,
@@ -6576,6 +6935,8 @@ async function startServer() {
           audioBase64: clip ? clip.buffer.toString('base64') : '',
           mimeType: clip ? clip.mimeType : '',
           estimatedCostCents: telnyxCost,
+          walletBalanceCents: preCallWalletBalanceCents,
+          maxAllowedCallSeconds,
         });
         return;
       }
@@ -6649,6 +7010,9 @@ async function startServer() {
             workspaceId: req.workspace!.id,
             ownerUserId: req.user!.uid,
             callLogId: logId || undefined,
+            voiceMode: safeVoiceMode,
+            billingAccessToken: req.accessToken,
+            totalBilledCents: 0,
             pendingClipIds: [],
             initiatedAt: Date.now(),
             notFoundPollCount: 0,
@@ -6667,6 +7031,8 @@ async function startServer() {
           audioBase64: clip ? clip.buffer.toString('base64') : '',
           mimeType: clip ? clip.mimeType : '',
           estimatedCostCents: twilioCost,
+          walletBalanceCents: preCallWalletBalanceCents,
+          maxAllowedCallSeconds,
         });
         return;
       }
@@ -6746,6 +7112,9 @@ async function startServer() {
               workspaceId: req.workspace!.id,
               ownerUserId: req.user!.uid,
               callLogId: logId || undefined,
+              voiceMode: safeVoiceMode,
+              billingAccessToken: req.accessToken,
+              totalBilledCents: 0,
               pendingClipIds: [],
               initiatedAt: Date.now(),
               notFoundPollCount: 0,
@@ -6764,6 +7133,8 @@ async function startServer() {
             audioBase64: clip ? clip.buffer.toString('base64') : '',
             mimeType: clip ? clip.mimeType : '',
             estimatedCostCents: swCost,
+            walletBalanceCents: preCallWalletBalanceCents,
+            maxAllowedCallSeconds,
           });
           return;
         }
@@ -7207,17 +7578,17 @@ async function startServer() {
       try {
         pruneLiveCalls();
         const wsId = req.workspace!.id;
+        const userId = req.user!.uid;
         const ownedNumberSet = new Set<string>();
-        if (req.workspace?.phone_number) {
-          ownedNumberSet.add(toE164Phone(req.workspace.phone_number) || req.workspace.phone_number);
-        }
         if (isSupabaseServerConfigured()) {
-          const { data: wsNums } = await getSupabaseAdmin()
+          const { data: userNums } = await getSupabaseAdmin()
             .from('phone_numbers')
             .select('phone_number')
             .eq('workspace_id', wsId)
+            .eq('owner_user_id', userId)
+            .eq('telephony_provider', 'signalwire')
             .eq('status', 'active');
-          for (const row of wsNums || []) {
+          for (const row of userNums || []) {
             if (row.phone_number) {
               ownedNumberSet.add(toE164Phone(String(row.phone_number)) || String(row.phone_number));
             }
@@ -7226,11 +7597,7 @@ async function startServer() {
         const pending: IncomingCallEvent[] = [];
         for (const [id, rec] of liveCallStore.entries()) {
           if (rec.direction === 'inbound' && rec.status === 'ringing' && !rec.declined) {
-            if (rec.workspaceId && rec.workspaceId !== wsId) continue;
-            const normTo = toE164Phone(rec.toPhone || '') || rec.toPhone || '';
-            if (!rec.workspaceId && ownedNumberSet.size > 0 && normTo && !ownedNumberSet.has(normTo)) {
-              continue;
-            }
+            if (rec.workspaceId !== wsId || rec.ownerUserId !== userId) continue;
             pending.push({
               id,
               providerCallId: id,
@@ -7241,80 +7608,67 @@ async function startServer() {
             });
           }
         }
-      if (pending.length === 0) {
-        const lamlCarriers: Array<{
-          provider: 'twilio' | 'signalwire';
-          accountsBaseUrl: string;
-          authHeader: string;
-        }> = [];
-        if (process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN) {
-          const sid = process.env.TWILIO_ACCOUNT_SID;
-          const authToken = process.env.TWILIO_AUTH_TOKEN;
-          lamlCarriers.push({
-            provider: 'twilio',
-            accountsBaseUrl: `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}`,
-            authHeader: `Basic ${Buffer.from(`${sid}:${authToken}`).toString('base64')}`,
-          });
-        }
-        const sw = getSignalWireConfig();
-        if (sw.projectId && sw.apiToken && sw.spaceHost) {
-          lamlCarriers.push({
-            provider: 'signalwire',
-            accountsBaseUrl: `https://${sw.spaceHost}/api/laml/2010-04-01/Accounts/${encodeURIComponent(sw.projectId)}`,
-            authHeader: `Basic ${Buffer.from(`${sw.projectId}:${sw.apiToken}`).toString('base64')}`,
-          });
-        }
-
-        const nowMs = Date.now();
-        for (const carrier of lamlCarriers) {
-          const [ringRes, activeRes] = await Promise.all([
-            fetch(`${carrier.accountsBaseUrl}/Calls.json?Status=ringing&PageSize=5`, {
-              headers: { Authorization: carrier.authHeader },
-            }).catch(() => null),
-            fetch(`${carrier.accountsBaseUrl}/Calls.json?Status=in-progress&PageSize=5`, {
-              headers: { Authorization: carrier.authHeader },
-            }).catch(() => null),
-          ]);
-          const combinedCalls: Array<{
-            sid?: string;
-            from?: string;
-            to?: string;
-            direction?: string;
-            status?: string;
-            start_time?: string;
-            date_created?: string;
-          }> = [];
-          if (ringRes?.ok) {
-            const d = (await ringRes.json()) as { calls?: typeof combinedCalls };
-            if (d.calls) combinedCalls.push(...d.calls);
-          }
-          if (activeRes?.ok) {
-            const d = (await activeRes.json()) as { calls?: typeof combinedCalls };
-            if (d.calls) {
-              for (const c of d.calls) {
-                const createdMs = c.date_created ? Date.parse(c.date_created) : 0;
-                if (createdMs && nowMs - createdMs <= 35_000) {
-                  combinedCalls.push(c);
+        if (pending.length === 0 && ownedNumberSet.size > 0) {
+          const sw = getSignalWireConfig();
+          if (sw.projectId && sw.apiToken && sw.spaceHost) {
+            const accountsBaseUrl = `https://${sw.spaceHost}/api/laml/2010-04-01/Accounts/${encodeURIComponent(sw.projectId)}`;
+            const authHeader = `Basic ${Buffer.from(`${sw.projectId}:${sw.apiToken}`).toString('base64')}`;
+            const nowMs = Date.now();
+            const [ringRes, activeRes] = await Promise.all([
+              fetch(`${accountsBaseUrl}/Calls.json?Status=ringing&PageSize=10`, {
+                headers: { Authorization: authHeader },
+              }).catch(() => null),
+              fetch(`${accountsBaseUrl}/Calls.json?Status=in-progress&PageSize=10`, {
+                headers: { Authorization: authHeader },
+              }).catch(() => null),
+            ]);
+            const combinedCalls: Array<{
+              sid?: string;
+              from?: string;
+              to?: string;
+              direction?: string;
+              status?: string;
+              start_time?: string;
+              date_created?: string;
+            }> = [];
+            if (ringRes?.ok) {
+              const d = (await ringRes.json()) as { calls?: typeof combinedCalls };
+              if (d.calls) combinedCalls.push(...d.calls);
+            }
+            if (activeRes?.ok) {
+              const d = (await activeRes.json()) as { calls?: typeof combinedCalls };
+              if (d.calls) {
+                for (const c of d.calls) {
+                  const createdMs = c.date_created ? Date.parse(c.date_created) : 0;
+                  if (createdMs && nowMs - createdMs <= 35_000) {
+                    combinedCalls.push(c);
+                  }
                 }
               }
             }
-          }
-          const seen = new Set<string>();
-          for (const c of combinedCalls) {
-            if (!c.sid || seen.has(c.sid)) continue;
-            seen.add(c.sid);
-            if (c.direction?.includes('inbound')) {
+            const seen = new Set<string>();
+            for (const c of combinedCalls) {
+              if (!c.sid || seen.has(c.sid)) continue;
+              seen.add(c.sid);
+              if (!c.direction?.includes('inbound')) continue;
+              const normTo = toE164Phone(c.to || '') || (c.to || '').trim();
+              if (!normTo || !ownedNumberSet.has(normTo)) continue;
               const existing = liveCallStore.get(c.sid);
               if (existing?.declined || existing?.status === 'active' || existing?.status === 'completed') {
+                continue;
+              }
+              if (existing && (existing.ownerUserId !== userId || existing.workspaceId !== wsId)) {
                 continue;
               }
               if (!existing) {
                 liveCallStore.set(c.sid, {
                   status: 'ringing',
-                  provider: carrier.provider,
+                  provider: 'signalwire',
                   direction: 'inbound',
                   fromPhone: c.from || 'Unknown caller',
-                  toPhone: c.to || '',
+                  toPhone: normTo,
+                  workspaceId: wsId,
+                  ownerUserId: userId,
                   pendingClipIds: [],
                   updatedAt: Date.now(),
                 });
@@ -7323,19 +7677,19 @@ async function startServer() {
                 id: c.sid,
                 providerCallId: c.sid,
                 fromPhone: c.from || 'Unknown caller',
-                toPhone: c.to || '',
-                provider: carrier.provider,
+                toPhone: normTo,
+                provider: 'signalwire',
                 receivedAt: new Date().toISOString(),
               });
             }
           }
         }
+        res.json({ pending });
+      } catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : 'Pending call lookup failed.' });
       }
-      res.json({ pending });
-    } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Pending call lookup failed.' });
-    }
-  });
+    },
+  );
 
   app.post(
     '/api/calls/inbound/:providerCallId/answer',
@@ -7346,50 +7700,35 @@ async function startServer() {
         const providerCallId = req.params.providerCallId;
         const baseUrl = getBaseUrl(req);
         let rec = liveCallStore.get(providerCallId);
-        if (rec?.workspaceId && rec.workspaceId !== req.workspace!.id) {
-          res.status(403).json({ error: 'This incoming call belongs to another workspace.' });
+        if (!rec || rec.workspaceId !== req.workspace!.id || rec.ownerUserId !== req.user!.uid) {
+          res.status(403).json({ error: 'This incoming call does not belong to your account.' });
           return;
         }
-        const swCfg = getSignalWireConfig();
-        if (rec) {
-          rec.status = 'active';
-          rec.workspaceId = rec.workspaceId || req.workspace!.id;
-          rec.ownerUserId = req.user!.uid;
-          rec.updatedAt = Date.now();
-        } else if (providerCallId.startsWith('CA')) {
-          pruneLiveCalls();
-          rec = {
-            status: 'active',
-            provider: 'twilio',
-            direction: 'inbound',
-            fromPhone: '',
-            toPhone: req.workspace?.phone_number || process.env.TWILIO_FROM_NUMBER || '',
-            workspaceId: req.workspace!.id,
-            ownerUserId: req.user!.uid,
-            pendingClipIds: [],
-            updatedAt: Date.now(),
-          };
-          liveCallStore.set(providerCallId, rec);
-        } else if (
-          /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(providerCallId) &&
-          swCfg.projectId &&
-          swCfg.apiToken &&
-          swCfg.spaceHost
-        ) {
-          pruneLiveCalls();
-          rec = {
-            status: 'active',
-            provider: 'signalwire',
-            direction: 'inbound',
-            fromPhone: '',
-            toPhone: req.workspace?.phone_number || swCfg.fromNumber,
-            workspaceId: req.workspace!.id,
-            ownerUserId: req.user!.uid,
-            pendingClipIds: [],
-            updatedAt: Date.now(),
-          };
-          liveCallStore.set(providerCallId, rec);
+
+        const isPstnInbound = rec.provider !== 'local-preview';
+        if (isPstnInbound && isSupabaseServerConfigured() && req.workspace?.id && req.user?.uid) {
+          const minInboundCents = getCallRateCentsPerMin('cloned-live');
+          const wallet = await ensureAndLoadUserWallet(
+            req.workspace.id,
+            req.user.uid,
+            req.accessToken,
+          );
+          const currentBalCents = wallet?.balanceCents ?? 0;
+          if (currentBalCents < minInboundCents) {
+            res.status(402).json({
+              error: `Insufficient prepaid balance ($${(currentBalCents / 100).toFixed(2)}). Top up your wallet before answering live calls.`,
+              insufficientBalance: true,
+              balanceCents: currentBalCents,
+              requiredCents: minInboundCents,
+            });
+            return;
+          }
         }
+
+        rec.status = 'active';
+        rec.billingAccessToken = req.accessToken;
+        rec.voiceMode = 'cloned-live';
+        rec.updatedAt = Date.now();
 
       const laml = getLamlCallConfig(providerCallId);
       if (
@@ -7445,7 +7784,11 @@ async function startServer() {
               rec.status = 'completed';
               rec.updatedAt = Date.now();
             }
-            broadcastCallStatus({ providerCallId, status: 'completed', rawStatus: 'caller-hung-up', provider: laml.provider });
+            broadcastCallStatus(
+              { providerCallId, status: 'completed', rawStatus: 'caller-hung-up', provider: laml.provider },
+              rec.workspaceId,
+              rec.ownerUserId,
+            );
             res.status(410).json({ error: 'Caller hung up before the call could be answered.' });
             return;
           }
@@ -7488,6 +7831,7 @@ async function startServer() {
             .insert({
               workspace_id: req.workspace.id,
               user_id: req.user.uid,
+              from_phone: rec?.toPhone || '',
               contact_phone: rec?.fromPhone || 'Unknown caller',
               contact_name: rec?.fromPhone || 'Incoming Caller',
               direction: 'inbound',
@@ -7510,6 +7854,9 @@ async function startServer() {
           // non-fatal log insert
         }
       }
+      if (rec && rec.provider !== 'local-preview') {
+        startCallBillingMeter(providerCallId);
+      }
       broadcastCallStatus(
         {
           providerCallId,
@@ -7517,6 +7864,7 @@ async function startServer() {
           provider: rec?.provider || 'local-preview',
         },
         req.workspace!.id,
+        rec.ownerUserId,
       );
       res.json({ ok: true, status: 'active', logId: inboundLogId });
     } catch (err) {
@@ -7532,18 +7880,16 @@ async function startServer() {
       try {
         const providerCallId = req.params.providerCallId;
         const rec = liveCallStore.get(providerCallId);
-        if (rec?.workspaceId && rec.workspaceId !== req.workspace!.id) {
-          res.status(403).json({ error: 'This incoming call belongs to another workspace.' });
+        if (!rec || rec.workspaceId !== req.workspace!.id || rec.ownerUserId !== req.user!.uid) {
+          res.status(403).json({ error: 'This incoming call does not belong to your account.' });
           return;
         }
-        if (rec) {
-          clearPendingRetry(rec);
-          rec.declined = true;
-          rec.status = 'completed';
-          rec.updatedAt = Date.now();
-        }
+        clearPendingRetry(rec);
+        rec.declined = true;
+        rec.status = 'completed';
+        rec.updatedAt = Date.now();
         const laml = getLamlCallConfig(providerCallId);
-        if ((rec?.provider === 'twilio' || rec?.provider === 'signalwire' || providerCallId.startsWith('CA')) && laml) {
+        if ((rec.provider === 'twilio' || rec.provider === 'signalwire' || providerCallId.startsWith('CA')) && laml) {
           await fetch(
             `${laml.accountsBaseUrl}/Calls/${encodeURIComponent(providerCallId)}.json`,
             {
@@ -7555,7 +7901,7 @@ async function startServer() {
               body: new URLSearchParams({ Status: 'completed' }),
             },
           ).catch(() => {});
-        } else if (rec?.provider === 'telnyx' && process.env.TELNYX_API_KEY) {
+        } else if (rec.provider === 'telnyx' && process.env.TELNYX_API_KEY) {
           await fetch(
             `https://api.telnyx.com/v2/calls/${encodeURIComponent(providerCallId)}/actions/reject`,
             {
@@ -7572,9 +7918,10 @@ async function startServer() {
           {
             providerCallId,
             status: 'completed',
-            provider: rec?.provider || 'local-preview',
+            provider: rec.provider || 'local-preview',
           },
           req.workspace!.id,
+          rec.ownerUserId,
         );
         res.json({ ok: true });
       } catch (err) {
@@ -7594,7 +7941,7 @@ async function startServer() {
         id,
         providerCallId: id,
         fromPhone: fromPhone || '+15552104821',
-        toPhone: toPhone || req.workspace?.phone_number || getProviderStatus().fromNumber || 'Workspace Line',
+        toPhone: toPhone || getProviderStatus().fromNumber || 'Personal Line',
         provider: 'local-preview',
         receivedAt: new Date().toISOString(),
       };
@@ -7610,7 +7957,7 @@ async function startServer() {
         pendingClipIds: [],
         updatedAt: Date.now(),
       });
-      broadcastIncomingCall(event, req.workspace!.id);
+      broadcastIncomingCall(event, req.workspace!.id, req.user!.uid);
       res.json({ ok: true, event });
     },
   );
@@ -7641,6 +7988,7 @@ async function startServer() {
           rec.updatedAt = Date.now();
         }
         if (providerCallId && providerCallId !== 'local') {
+          await finalizeCallBilling(providerCallId);
           void persistCallStatusToDb(providerCallId, 'completed');
         }
       const activeStream = twilioLiveStreams.get(providerCallId);
@@ -7696,16 +8044,41 @@ async function startServer() {
           telephonyProvider?: string;
         };
         if (telephonyProvider !== undefined && !normalizeTelephonyProviderChoice(telephonyProvider)) {
-          res.status(400).json({ error: 'Invalid telephonyProvider. Expected "telnyx", "twilio", or "signalwire".' });
+          res.status(400).json({ error: 'Invalid telephonyProvider. SignalWire is required.' });
           return;
         }
         const requestedTelephony = normalizeTelephonyProviderChoice(telephonyProvider);
-        const status = getProviderStatus(undefined, requestedTelephony);
-        const targetProvider = status.selectedTelephonyProvider;
-        const requestedFromRaw =
-          typeof fromNumber === 'string' && fromNumber.trim()
-            ? fromNumber.trim()
-            : req.workspace?.phone_number || '';
+        if (requestedTelephony && requestedTelephony !== 'signalwire') {
+          res.status(400).json({ error: 'All phone numbers and SMS must use SignalWire.' });
+          return;
+        }
+        const effectiveRequestedTelephony: TelephonyCarrier = 'signalwire';
+        let requestedFromRaw =
+          typeof fromNumber === 'string' && fromNumber.trim() ? fromNumber.trim() : '';
+
+        // Enforce per-user owned SignalWire phone numbers for outbound SMS
+        if (isSupabaseServerConfigured() && req.workspace?.id && req.user?.uid) {
+          const ownedRes = await resolveUserOwnedNumber({
+            workspaceId: req.workspace.id,
+            userId: req.user.uid,
+            requestedFromNumber: requestedFromRaw || undefined,
+            preferredProvider: 'signalwire',
+            explicitAccessToken: req.accessToken,
+          });
+          if (!ownedRes.ok || !ownedRes.phoneNumber) {
+            res.status(ownedRes.statusCode || 422).json({
+              error:
+                ownedRes.error ||
+                'Purchase your own SignalWire phone number under Numbers & Balance before sending SMS.',
+              requiresOwnedNumber: true,
+            });
+            return;
+          }
+          requestedFromRaw = ownedRes.phoneNumber;
+        }
+
+        const status = getProviderStatus(undefined, effectiveRequestedTelephony);
+        const targetProvider = 'signalwire' as TelephonyCarrier;
         const requestedFromE164 = requestedFromRaw ? toE164Phone(requestedFromRaw) : '';
         const hasValidCustomFrom = Boolean(requestedFromE164 && isValidPhone(requestedFromE164));
 
@@ -7728,11 +8101,14 @@ async function startServer() {
 
         const staffName =
           req.workspaceMember?.display_name || req.user?.displayName || req.user?.email || 'Member';
+        const { costCents: smsChargeCents, segments: smsSegments } = calculateSmsCostCents(body);
+
         const persistOutboundSms = async (params: {
           provider: string;
           providerMessageId: string;
           statusValue: string;
           costCents: number;
+          fromLine?: string;
         }): Promise<string> => {
           if (!isSupabaseServerConfigured() || !req.workspace?.id || !req.user?.uid) return '';
           try {
@@ -7740,6 +8116,9 @@ async function startServer() {
               .from('sms_messages')
               .insert({
                 workspace_id: req.workspace.id,
+                owner_user_id: req.user.uid,
+                from_phone: params.fromLine || requestedFromE164 || '',
+                to_phone: cleanedPhone,
                 contact_phone: cleanedPhone,
                 contact_name: (contactName || cleanedPhone).trim().slice(0, 120),
                 direction: 'outbound',
@@ -7795,11 +8174,57 @@ async function startServer() {
           });
           return;
         }
+
+        // Atomic prepaid balance reservation BEFORE calling any carrier SMS API
+        const smsDebitState: { current: WalletDebitResult | null } = { current: null };
+        const reserveSmsBalance = async (carrierName: string): Promise<boolean> => {
+          if (!isSupabaseServerConfigured() || !req.workspace?.id || !req.user?.uid) return true;
+          const debit = await debitUserWallet({
+            workspaceId: req.workspace.id,
+            userId: req.user.uid,
+            amountCents: smsChargeCents,
+            eventType: 'sms',
+            provider: carrierName,
+            description: `Outbound SMS (${smsSegments} seg) to ${cleanedPhone}`,
+            metadata: { segments: smsSegments, toPhone: cleanedPhone, fromPhone: requestedFromE164 },
+            allowPartialClamp: false,
+            explicitAccessToken: req.accessToken,
+          });
+          smsDebitState.current = debit;
+          if (!debit.ok) {
+            res.status(debit.insufficientBalance ? 402 : 500).json({
+              error: debit.insufficientBalance
+                ? `Insufficient balance (${formatCentsUsd(debit.balanceCents)}). You need ${formatCentsUsd(debit.requiredCents)} to send this SMS. Request a top-up in Numbers & Balance.`
+                : debit.error || 'Could not verify prepaid balance.',
+              insufficientBalance: debit.insufficientBalance,
+              balanceCents: debit.balanceCents,
+              requiredCents: debit.requiredCents,
+            });
+            return false;
+          }
+          return true;
+        };
+
+        const refundReservedSms = async (carrierName: string) => {
+          const debit = smsDebitState.current;
+          if (debit?.ok && debit.debitedCents > 0 && req.workspace?.id && req.user?.uid) {
+            await refundUserWallet({
+              workspaceId: req.workspace.id,
+              userId: req.user.uid,
+              amountCents: debit.debitedCents,
+              provider: carrierName,
+              description: `Refund for failed SMS to ${cleanedPhone}`,
+              explicitAccessToken: req.accessToken,
+            });
+          }
+        };
+
         if (
           (status.activeTelephonyProvider === 'telnyx' ||
             (targetProvider === 'telnyx' && (status.telnyxSmsConfigured || hasValidCustomFrom))) &&
           process.env.TELNYX_API_KEY
         ) {
+          if (!(await reserveSmsBalance('telnyx'))) return;
           const telnyxFromE164 =
             (hasValidCustomFrom ? requestedFromE164 : '') ||
             toE164Phone(process.env.TELNYX_FROM_NUMBER || '') ||
@@ -7817,6 +8242,7 @@ async function startServer() {
             }),
           });
           if (!smsResp.ok) {
+            await refundReservedSms('telnyx');
             const errText = await smsResp.text();
             res.status(422).json({ error: `Call Server 1 SMS error: ${errText}` });
             return;
@@ -7827,15 +8253,19 @@ async function startServer() {
             provider: 'telnyx',
             providerMessageId,
             statusValue: 'sent',
-            costCents: 0.4,
+            costCents: smsChargeCents,
+            fromLine: telnyxFromE164,
           });
+          if (smsDebitState.current) emitWalletDebitAlert(smsDebitState.current, req.workspace?.id, req.user?.uid);
           res.json({
             mode: 'pstn',
             provider: 'telnyx',
             providerMessageId,
             smsId,
             status: 'sent',
-            costCents: 0.4,
+            costCents: smsChargeCents,
+            walletBalanceCents: smsDebitState.current?.balanceCents,
+            lowBalance: smsDebitState.current?.lowBalance,
           });
           return;
         }
@@ -7845,6 +8275,7 @@ async function startServer() {
           process.env.TWILIO_ACCOUNT_SID &&
           process.env.TWILIO_AUTH_TOKEN
         ) {
+          if (!(await reserveSmsBalance('twilio'))) return;
           const sid = process.env.TWILIO_ACCOUNT_SID;
           const authToken = process.env.TWILIO_AUTH_TOKEN;
           const twilioFromE164 =
@@ -7865,6 +8296,7 @@ async function startServer() {
             body: form,
           });
           if (!smsResp.ok) {
+            await refundReservedSms('twilio');
             const errText = await smsResp.text();
             res.status(422).json({ error: `Call Server 2 SMS error: ${errText}` });
             return;
@@ -7875,15 +8307,19 @@ async function startServer() {
             provider: 'twilio',
             providerMessageId,
             statusValue: 'sent',
-            costCents: 0.79,
+            costCents: smsChargeCents,
+            fromLine: twilioFromE164,
           });
+          if (smsDebitState.current) emitWalletDebitAlert(smsDebitState.current, req.workspace?.id, req.user?.uid);
           res.json({
             mode: 'pstn',
             provider: 'twilio',
             providerMessageId,
             smsId,
             status: 'sent',
-            costCents: 0.79,
+            costCents: smsChargeCents,
+            walletBalanceCents: smsDebitState.current?.balanceCents,
+            lowBalance: smsDebitState.current?.lowBalance,
           });
           return;
         }
@@ -7895,6 +8331,7 @@ async function startServer() {
             toE164Phone(sw.fromNumber) ||
             sw.fromNumber;
           if (sw.projectId && sw.apiToken && sw.spaceHost && swFromE164) {
+            if (!(await reserveSmsBalance('signalwire'))) return;
             const form = new URLSearchParams({
               To: cleanedPhone,
               From: swFromE164,
@@ -7912,6 +8349,7 @@ async function startServer() {
               },
             );
             if (!smsResp.ok) {
+              await refundReservedSms('signalwire');
               const errText = await smsResp.text();
               const isAuthErr =
                 smsResp.status === 401 ||
@@ -7929,15 +8367,19 @@ async function startServer() {
               provider: 'signalwire',
               providerMessageId,
               statusValue: 'sent',
-              costCents: 0.45,
+              costCents: smsChargeCents,
+              fromLine: swFromE164,
             });
+            if (smsDebitState.current) emitWalletDebitAlert(smsDebitState.current, req.workspace?.id, req.user?.uid);
             res.json({
               mode: 'pstn',
               provider: 'signalwire',
               providerMessageId,
               smsId,
               status: 'sent',
-              costCents: 0.45,
+              costCents: smsChargeCents,
+              walletBalanceCents: smsDebitState.current?.balanceCents,
+              lowBalance: smsDebitState.current?.lowBalance,
             });
             return;
           }
@@ -7964,7 +8406,11 @@ async function startServer() {
     },
   );
 
-  app.get('/api/billing/balance', requireAuth, async (_req, res) => {
+  app.get(
+    '/api/billing/balance',
+    requireAuth,
+    requireWorkspaceAccess({ roles: ['owner', 'admin'], requireApproved: false }),
+    async (_req, res) => {
     try {
       const carriers: Record<
         string,
@@ -8146,12 +8592,15 @@ async function startServer() {
   app.get(
     '/api/numbers/search',
     requireAuth,
-    requireWorkspaceAccess({ roles: ['owner', 'admin'], requireApproved: false }),
+    requireWorkspaceAccess({ requireApproved: false }),
     async (req, res) => {
     try {
       const requestedProvider = normalizeTelephonyProviderChoice(req.query.provider);
-      const status = getProviderStatus(getBaseUrl(req), requestedProvider);
-      const carrier = requestedProvider || status.activeTelephonyProvider || status.selectedTelephonyProvider;
+      if (req.query.provider && requestedProvider !== 'signalwire') {
+        res.status(400).json({ error: 'Only SignalWire phone numbers are supported.' });
+        return;
+      }
+      const carrier = 'signalwire' as TelephonyCarrier;
       const countryRaw = typeof req.query.country === 'string' ? req.query.country.trim().toUpperCase() : 'US';
       const country = /^[A-Z]{2}$/.test(countryRaw) ? countryRaw : 'US';
       const areaCode = typeof req.query.areaCode === 'string' ? req.query.areaCode.replace(/\D/g, '').slice(0, 6) : '';
@@ -8160,11 +8609,6 @@ async function startServer() {
       const numberTypeRaw = typeof req.query.numberType === 'string' ? req.query.numberType.trim().toLowerCase() : 'local';
       const numberType: 'local' | 'tollfree' = numberTypeRaw === 'tollfree' || numberTypeRaw === 'toll_free' ? 'tollfree' : 'local';
       const contains = typeof req.query.contains === 'string' ? req.query.contains.replace(/[^A-Za-z0-9*]/g, '').slice(0, 12) : '';
-
-      if (!carrier) {
-        res.status(422).json({ error: 'Configure Call Server 1, Call Server 2, or Call Server 3 credentials first to search live phone numbers.' });
-        return;
-      }
 
       const formatRegionLabel = (city?: string, stateOrRegion?: string) => {
         const parts = [city?.trim(), stateOrRegion?.trim()].filter(Boolean) as string[];
@@ -8337,7 +8781,6 @@ async function startServer() {
           return;
         }
         const authHeader = `Basic ${Buffer.from(`${sw.projectId}:${sw.apiToken}`).toString('base64')}`;
-        const monthlyCents = numberType === 'tollfree' ? 200 : country === 'US' || country === 'CA' ? 85 : 150;
         const lamlKind = numberType === 'tollfree' ? 'TollFree' : 'Local';
 
         const fetchSignalWireLaml = async (inRegion?: string, pageSize = '24') => {
@@ -8377,7 +8820,7 @@ async function startServer() {
               phoneNumber: item.phone_number!,
               region: formatRegionLabel(item.locality, item.region),
               provider: 'signalwire' as const,
-              monthlyCostCents: monthlyCents,
+              monthlyCostCents: computeSignalWireNumberPriceCents(item.phone_number!, numberType),
               upfrontCostCents: 0,
               voiceEnabled: item.capabilities?.voice !== false,
               smsEnabled: item.capabilities?.SMS !== false && item.capabilities?.sms !== false,
@@ -8460,11 +8903,12 @@ async function startServer() {
             .filter((item) => item.e164 || item.phone_number)
             .map((item) => {
               const caps = Array.isArray(item.capabilities) ? new Set(item.capabilities) : null;
+              const phone = (item.e164 || item.phone_number)!;
               return {
-                phoneNumber: (item.e164 || item.phone_number)!,
+                phoneNumber: phone,
                 region: formatRegionLabel(item.city || item.rate_center, item.state || item.region),
                 provider: 'signalwire' as const,
-                monthlyCostCents: monthlyCents,
+                monthlyCostCents: computeSignalWireNumberPriceCents(phone, numberType),
                 upfrontCostCents: 0,
                 voiceEnabled: !caps || caps.has('voice'),
                 smsEnabled: !caps || caps.has('sms'),
@@ -8537,25 +8981,24 @@ async function startServer() {
   app.post(
     '/api/numbers/buy',
     requireAuth,
-    requireWorkspaceAccess({ roles: ['owner', 'admin'], requireApproved: true }),
+    requireWorkspaceAccess({ requireApproved: true }),
     async (req: AuthedWorkspaceRequest, res) => {
       try {
-        const { phoneNumber, provider, friendlyName, monthlyCostCents } = req.body as {
+        const { phoneNumber, provider, friendlyName } = req.body as {
           phoneNumber?: string;
           provider?: string;
           friendlyName?: string;
-          monthlyCostCents?: number;
         };
         const cleanedPhone = toE164Phone(phoneNumber || '');
         if (!isValidPhone(cleanedPhone)) {
           res.status(400).json({ error: 'Enter a valid E.164 phone number to purchase.' });
           return;
         }
-        const chosenProvider = normalizeTelephonyProviderChoice(provider) || getProviderStatus(getBaseUrl(req)).activeTelephonyProvider;
-        if (!chosenProvider) {
-          res.status(422).json({ error: 'No Call Server is configured yet.' });
+        if (provider !== undefined && normalizeTelephonyProviderChoice(provider) !== 'signalwire') {
+          res.status(400).json({ error: 'All phone numbers must be purchased through SignalWire.' });
           return;
         }
+        const chosenProvider = 'signalwire' as TelephonyCarrier;
         const baseUrl = getBaseUrl(req);
         const safeLabel = typeof friendlyName === 'string' && friendlyName.trim()
           ? friendlyName.trim().slice(0, 80)
@@ -8565,6 +9008,82 @@ async function startServer() {
           !baseUrl.includes('localhost') &&
           !baseUrl.includes('127.') &&
           !baseUrl.includes('ais-dev-');
+
+        // Prevent purchasing or claiming a number already active for another user
+        if (isSupabaseServerConfigured()) {
+          const { data: existingActive } = await getSupabaseAdmin()
+            .from('phone_numbers')
+            .select('id, owner_user_id')
+            .eq('phone_number', cleanedPhone)
+            .eq('status', 'active')
+            .maybeSingle();
+          if (existingActive) {
+            res.status(409).json({ error: 'That phone number is already owned by an active account.' });
+            return;
+          }
+        }
+
+        // Compute purchase price strictly on the server ($2.99 for <$1 carrier cost, $4.99 for >=$1 carrier cost)
+        const purchaseCostCents = computeSignalWireNumberPriceCents(cleanedPhone);
+
+        // Enforce that user has topped up their account before allowing any number purchase
+        let numberDebit: WalletDebitResult | null = null;
+        if (isSupabaseServerConfigured() && req.workspace?.id && req.user?.uid) {
+          const wallet = await ensureAndLoadUserWallet(
+            req.workspace.id,
+            req.user.uid,
+            req.accessToken,
+          );
+          if (!wallet || wallet.totalToppedUpCents <= 0) {
+            res.status(402).json({
+              error: `You must top up your account before buying a phone number (${formatCentsUsd(purchaseCostCents)}). Request a top-up in Numbers & Balance first.`,
+              requiresTopup: true,
+              insufficientBalance: true,
+              balanceCents: wallet?.balanceCents ?? 0,
+              requiredCents: purchaseCostCents,
+            });
+            return;
+          }
+
+          // Atomically reserve/debit purchase cost from user's prepaid balance BEFORE calling SignalWire buy API
+          numberDebit = await debitUserWallet({
+            workspaceId: req.workspace.id,
+            userId: req.user.uid,
+            amountCents: purchaseCostCents,
+            eventType: 'number_purchase',
+            provider: chosenProvider,
+            referenceId: cleanedPhone,
+            description: `Purchased SignalWire number ${cleanedPhone}`,
+            metadata: { phoneNumber: cleanedPhone, provider: chosenProvider },
+            allowPartialClamp: false,
+            explicitAccessToken: req.accessToken,
+          });
+          if (!numberDebit.ok) {
+            res.status(numberDebit.insufficientBalance ? 402 : 500).json({
+              error: numberDebit.insufficientBalance
+                ? `Insufficient balance (${formatCentsUsd(numberDebit.balanceCents)}). You need ${formatCentsUsd(numberDebit.requiredCents)} to buy ${cleanedPhone}. Request a top-up first.`
+                : numberDebit.error || 'Could not verify prepaid balance for number purchase.',
+              insufficientBalance: numberDebit.insufficientBalance,
+              balanceCents: numberDebit.balanceCents,
+              requiredCents: numberDebit.requiredCents,
+            });
+            return;
+          }
+        }
+
+        const refundNumberPurchase = async () => {
+          if (numberDebit?.ok && numberDebit.debitedCents > 0 && req.workspace?.id && req.user?.uid) {
+            await refundUserWallet({
+              workspaceId: req.workspace.id,
+              userId: req.user.uid,
+              amountCents: numberDebit.debitedCents,
+              provider: chosenProvider,
+              referenceId: cleanedPhone,
+              description: `Refund for failed number purchase ${cleanedPhone}`,
+              explicitAccessToken: req.accessToken,
+            });
+          }
+        };
 
         const persistPurchasedNumber = async (params: {
           phone: string;
@@ -8580,6 +9099,7 @@ async function startServer() {
             const admin = getSupabaseAdmin();
             await admin.from('phone_numbers').insert({
               workspace_id: req.workspace.id,
+              owner_user_id: req.user.uid,
               phone_number: params.phone,
               friendly_name: params.label,
               telephony_provider: params.carrier,
@@ -8590,14 +9110,14 @@ async function startServer() {
               sms_enabled: params.smsEnabled,
               purchased_by: req.user.uid,
             });
-            await admin
-              .from('workspaces')
-              .update({
-                phone_number: params.phone,
-                telephony_provider: params.carrier,
-                updated_at: new Date().toISOString(),
-              })
-              .eq('id', req.workspace.id);
+            await admin.rpc('set_user_active_phone_number', {
+              p_workspace_id: req.workspace.id,
+              p_phone_number: params.phone,
+              p_provider: params.carrier,
+            });
+            if (numberDebit) {
+              emitWalletDebitAlert(numberDebit, req.workspace.id, req.user.uid);
+            }
           } catch {
             // non-fatal DB persist
           }
@@ -8606,6 +9126,7 @@ async function startServer() {
         if (chosenProvider === 'telnyx') {
           const apiKey = (process.env.TELNYX_API_KEY || '').trim();
           if (!apiKey) {
+            await refundNumberPurchase();
             res.status(422).json({ error: 'Call Server 1 credentials are not configured.' });
             return;
           }
@@ -8625,6 +9146,7 @@ async function startServer() {
             body: JSON.stringify(orderBody),
           });
           if (!orderResp.ok) {
+            await refundNumberPurchase();
             const errText = await orderResp.text().catch(() => '');
             res.status(422).json({ error: `Call Server 1 purchase error (${orderResp.status}): ${errText.slice(0, 240)}` });
             return;
@@ -8658,13 +9180,12 @@ async function startServer() {
           } catch {
             // non-fatal post-order connection link lookup
           }
-          const finalCost = typeof monthlyCostCents === 'number' && monthlyCostCents >= 0 ? Math.round(monthlyCostCents) : 100;
           await persistPurchasedNumber({
             phone: cleanedPhone,
             label: safeLabel,
             carrier: 'telnyx',
             providerNumberId,
-            costCents: finalCost,
+            costCents: purchaseCostCents,
             voiceEnabled: true,
             smsEnabled: true,
           });
@@ -8674,9 +9195,11 @@ async function startServer() {
             friendlyName: safeLabel,
             provider: 'telnyx',
             providerNumberId,
-            monthlyCostCents: finalCost,
+            monthlyCostCents: purchaseCostCents,
             voiceEnabled: true,
             smsEnabled: true,
+            walletBalanceCents: numberDebit?.balanceCents,
+            lowBalance: numberDebit?.lowBalance,
           });
           return;
         }
@@ -8685,6 +9208,7 @@ async function startServer() {
           const sid = (process.env.TWILIO_ACCOUNT_SID || '').trim();
           const token = (process.env.TWILIO_AUTH_TOKEN || '').trim();
           if (!sid || !token) {
+            await refundNumberPurchase();
             res.status(422).json({ error: 'Call Server 2 credentials are not configured.' });
             return;
           }
@@ -8711,6 +9235,7 @@ async function startServer() {
             },
           );
           if (!buyResp.ok) {
+            await refundNumberPurchase();
             const errText = await buyResp.text().catch(() => '');
             res.status(422).json({ error: `Call Server 2 purchase error (${buyResp.status}): ${errText.slice(0, 240)}` });
             return;
@@ -8721,7 +9246,6 @@ async function startServer() {
             friendly_name?: string;
             capabilities?: { voice?: boolean; sms?: boolean };
           };
-          const finalCost = typeof monthlyCostCents === 'number' && monthlyCostCents >= 0 ? Math.round(monthlyCostCents) : 115;
           const finalPhone = buyJson.phone_number || cleanedPhone;
           const finalLabel = buyJson.friendly_name || safeLabel;
           const finalId = buyJson.sid || '';
@@ -8732,7 +9256,7 @@ async function startServer() {
             label: finalLabel,
             carrier: 'twilio',
             providerNumberId: finalId,
-            costCents: finalCost,
+            costCents: purchaseCostCents,
             voiceEnabled,
             smsEnabled,
           });
@@ -8742,9 +9266,11 @@ async function startServer() {
             friendlyName: finalLabel,
             provider: 'twilio',
             providerNumberId: finalId,
-            monthlyCostCents: finalCost,
+            monthlyCostCents: purchaseCostCents,
             voiceEnabled,
             smsEnabled,
+            walletBalanceCents: numberDebit?.balanceCents,
+            lowBalance: numberDebit?.lowBalance,
           });
           return;
         }
@@ -8752,6 +9278,7 @@ async function startServer() {
         if (chosenProvider === 'signalwire') {
           const sw = getSignalWireConfig();
           if (!sw.projectId || !sw.apiToken || !sw.spaceHost) {
+            await refundNumberPurchase();
             res.status(422).json({ error: 'Call Server 3 credentials are not configured.' });
             return;
           }
@@ -8787,7 +9314,6 @@ async function startServer() {
               phone_number?: string;
               friendly_name?: string;
             };
-            const finalCost = typeof monthlyCostCents === 'number' && monthlyCostCents >= 0 ? Math.round(monthlyCostCents) : 85;
             const finalPhone = buyJson.phone_number || cleanedPhone;
             const finalLabel = buyJson.friendly_name || safeLabel;
             const finalId = buyJson.sid || '';
@@ -8796,7 +9322,7 @@ async function startServer() {
               label: finalLabel,
               carrier: 'signalwire',
               providerNumberId: finalId,
-              costCents: finalCost,
+              costCents: purchaseCostCents,
               voiceEnabled: true,
               smsEnabled: true,
             });
@@ -8806,9 +9332,11 @@ async function startServer() {
               friendlyName: finalLabel,
               provider: 'signalwire',
               providerNumberId: finalId,
-              monthlyCostCents: finalCost,
+              monthlyCostCents: purchaseCostCents,
               voiceEnabled: true,
               smsEnabled: true,
+              walletBalanceCents: numberDebit?.balanceCents,
+              lowBalance: numberDebit?.lowBalance,
             });
             return;
           }
@@ -8829,6 +9357,7 @@ async function startServer() {
             },
           );
           if (!relayBuyResp.ok) {
+            await refundNumberPurchase();
             const relayErrText = await relayBuyResp.text().catch(() => '');
             if (
               relayBuyResp.status === 402 ||
@@ -8876,7 +9405,6 @@ async function startServer() {
             ).catch(() => {});
           }
 
-          const finalCost = typeof monthlyCostCents === 'number' && monthlyCostCents >= 0 ? Math.round(monthlyCostCents) : 85;
           const finalPhone = relayJson.number || cleanedPhone;
           const finalLabel = relayJson.name || safeLabel;
           await persistPurchasedNumber({
@@ -8884,7 +9412,7 @@ async function startServer() {
             label: finalLabel,
             carrier: 'signalwire',
             providerNumberId: purchasedId,
-            costCents: finalCost,
+            costCents: purchaseCostCents,
             voiceEnabled: true,
             smsEnabled: true,
           });
@@ -8894,13 +9422,16 @@ async function startServer() {
             friendlyName: finalLabel,
             provider: 'signalwire',
             providerNumberId: purchasedId,
-            monthlyCostCents: finalCost,
+            monthlyCostCents: purchaseCostCents,
             voiceEnabled: true,
             smsEnabled: true,
+            walletBalanceCents: numberDebit?.balanceCents,
+            lowBalance: numberDebit?.lowBalance,
           });
           return;
         }
 
+        await refundNumberPurchase();
         res.status(400).json({ error: 'Unsupported call server.' });
       } catch (err) {
         res.status(500).json({ error: err instanceof Error ? err.message : 'Number purchase failed.' });
@@ -8931,75 +9462,7 @@ async function startServer() {
       };
       const tasks: Promise<void>[] = [];
 
-      const telnyxKey = (process.env.TELNYX_API_KEY || '').trim();
-      if (telnyxKey) {
-        tasks.push(
-          fetch('https://api.telnyx.com/v2/phone_numbers?page[size]=25', {
-            headers: { Authorization: `Bearer ${telnyxKey}` },
-            signal: AbortSignal.timeout(5000),
-          })
-            .then(async (r) => {
-              if (!r.ok) return;
-              const j = (await r.json()) as {
-                data?: Array<{ id?: string; phone_number?: string }>;
-              };
-              for (const n of j.data || []) {
-                if (n.phone_number) {
-                  pushOwned({
-                    phoneNumber: n.phone_number,
-                    friendlyName: n.phone_number,
-                    provider: 'telnyx',
-                    providerNumberId: n.id || '',
-                    voiceEnabled: true,
-                    smsEnabled: true,
-                  });
-                }
-              }
-            })
-            .catch(() => {}),
-        );
-      }
-
-      const twilioSid = (process.env.TWILIO_ACCOUNT_SID || '').trim();
-      const twilioToken = (process.env.TWILIO_AUTH_TOKEN || '').trim();
-      if (twilioSid && twilioToken) {
-        tasks.push(
-          fetch(
-            `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(twilioSid)}/IncomingPhoneNumbers.json?PageSize=25`,
-            {
-              headers: {
-                Authorization: `Basic ${Buffer.from(`${twilioSid}:${twilioToken}`).toString('base64')}`,
-              },
-              signal: AbortSignal.timeout(5000),
-            },
-          )
-            .then(async (r) => {
-              if (!r.ok) return;
-              const j = (await r.json()) as {
-                incoming_phone_numbers?: Array<{
-                  sid?: string;
-                  phone_number?: string;
-                  friendly_name?: string;
-                  capabilities?: { voice?: boolean; sms?: boolean };
-                }>;
-              };
-              for (const n of j.incoming_phone_numbers || []) {
-                if (n.phone_number) {
-                  pushOwned({
-                    phoneNumber: n.phone_number,
-                    friendlyName: n.friendly_name || n.phone_number,
-                    provider: 'twilio',
-                    providerNumberId: n.sid || '',
-                    voiceEnabled: n.capabilities?.voice !== false,
-                    smsEnabled: n.capabilities?.sms !== false,
-                  });
-                }
-              }
-            })
-            .catch(() => {}),
-        );
-      }
-
+      // SignalWire-only carrier number inventory
       const sw = getSignalWireConfig();
       if (sw.projectId && sw.apiToken && sw.spaceHost) {
         const swAuth = `Basic ${Buffer.from(`${sw.projectId}:${sw.apiToken}`).toString('base64')}`;
@@ -9128,7 +9591,7 @@ async function startServer() {
     const msg = payload?.data?.payload;
     if (payload?.data?.event_type === 'message.received' && msg?.from?.phone_number && msg?.text) {
       const toPhone = msg.to?.[0]?.phone_number || '';
-      const wsId = await persistInboundSmsToDb({
+      const routed = await persistInboundSmsToDb({
         fromPhone: msg.from.phone_number,
         toPhone,
         body: msg.text.slice(0, 1600),
@@ -9145,7 +9608,8 @@ async function startServer() {
           providerMessageId: msg.id || '',
           receivedAt: new Date().toISOString(),
         },
-        wsId,
+        routed.workspaceId,
+        routed.ownerUserId,
       );
     }
     res.status(200).json({ received: true });
@@ -9163,7 +9627,7 @@ async function startServer() {
     };
     const { From, To, Body, MessageSid } = params;
     if (From && Body) {
-      const wsId = await persistInboundSmsToDb({
+      const routed = await persistInboundSmsToDb({
         fromPhone: From,
         toPhone: To || '',
         body: Body.slice(0, 1600),
@@ -9180,7 +9644,8 @@ async function startServer() {
           providerMessageId: MessageSid || '',
           receivedAt: new Date().toISOString(),
         },
-        wsId,
+        routed.workspaceId,
+        routed.ownerUserId,
       );
     }
     res.setHeader('Content-Type', 'text/xml');
@@ -9215,14 +9680,15 @@ async function startServer() {
       if ((eventType === 'call.initiated' || eventType === 'call.ringing') && call?.direction === 'incoming') {
         const existing = liveCallStore.get(callId);
         if (!existing) {
-          const wsId = await findWorkspaceIdByPhone(call.to || '');
+          const owner = await findNumberOwnerByPhone(call.to || '');
           liveCallStore.set(callId, {
             status: 'ringing',
             provider: 'telnyx',
             direction: 'inbound',
             fromPhone: call.from || 'Unknown caller',
             toPhone: call.to || '',
-            workspaceId: wsId,
+            workspaceId: owner.workspaceId,
+            ownerUserId: owner.ownerUserId,
             pendingClipIds: [],
             initiatedAt: Date.now(),
             notFoundPollCount: 0,
@@ -9237,7 +9703,8 @@ async function startServer() {
               provider: 'telnyx',
               receivedAt: new Date().toISOString(),
             },
-            wsId,
+            owner.workspaceId,
+            owner.ownerUserId,
           );
         }
       } else if (eventType === 'call.ringing') {
@@ -9248,7 +9715,11 @@ async function startServer() {
           rec.lastRawStatus = eventType;
           rec.updatedAt = Date.now();
         }
-        broadcastCallStatus({ providerCallId: callId, status: 'ringing', rawStatus: eventType, provider: 'telnyx' }, rec?.workspaceId);
+        broadcastCallStatus(
+          { providerCallId: callId, status: 'ringing', rawStatus: eventType, provider: 'telnyx' },
+          rec?.workspaceId,
+          rec?.ownerUserId,
+        );
       } else if (eventType === 'call.answered') {
         const rec = liveCallStore.get(callId);
         if (rec) {
@@ -9257,6 +9728,7 @@ async function startServer() {
           rec.lastRawStatus = eventType;
           rec.updatedAt = Date.now();
           void persistCallStatusToDb(callId, 'active');
+          startCallBillingMeter(callId);
           if (process.env.TELNYX_API_KEY && !twilioLiveStreams.get(callId)?.bidirectional) {
             const baseUrl = getBaseUrl(req);
             const telnyxStreamToken = signMediaStreamToken(callId, 'telnyx');
@@ -9309,7 +9781,11 @@ async function startServer() {
             }, 550);
           }
         }
-        broadcastCallStatus({ providerCallId: callId, status: 'active', rawStatus: eventType, provider: 'telnyx' }, rec?.workspaceId);
+        broadcastCallStatus(
+          { providerCallId: callId, status: 'active', rawStatus: eventType, provider: 'telnyx' },
+          rec?.workspaceId,
+          rec?.ownerUserId,
+        );
       } else if (eventType === 'call.hangup') {
         const hangupCause = call?.hangup_cause || '';
         const sipCause = call?.sip_hangup_cause || '';
@@ -9333,6 +9809,7 @@ async function startServer() {
           }
           rec.updatedAt = Date.now();
         }
+        void finalizeCallBilling(callId);
         void persistCallStatusToDb(callId, terminalStatus);
         broadcastCallStatus(
           {
@@ -9342,6 +9819,7 @@ async function startServer() {
             provider: 'telnyx',
           },
           rec?.workspaceId,
+          rec?.ownerUserId,
         );
       }
     }
@@ -9362,14 +9840,15 @@ async function startServer() {
     const baseUrl = getBaseUrl(req);
     if (CallSid) {
       pruneLiveCalls();
-      const wsId = await findWorkspaceIdByPhone(To || '');
+      const owner = await findNumberOwnerByPhone(To || '');
       liveCallStore.set(CallSid, {
         status: 'ringing',
         provider: 'twilio',
         direction: 'inbound',
         fromPhone: From || 'Unknown caller',
         toPhone: To || '',
-        workspaceId: wsId,
+        workspaceId: owner.workspaceId,
+        ownerUserId: owner.ownerUserId,
         pendingClipIds: [],
         initiatedAt: Date.now(),
         notFoundPollCount: 0,
@@ -9384,7 +9863,8 @@ async function startServer() {
           provider: 'twilio',
           receivedAt: new Date().toISOString(),
         },
-        wsId,
+        owner.workspaceId,
+        owner.ownerUserId,
       );
       res
         .status(200)
@@ -9443,8 +9923,13 @@ async function startServer() {
         rec.updatedAt = Date.now();
       }
       const parsedDur = CallDuration ? Number(CallDuration) : undefined;
+      if (mapped === 'active') {
+        startCallBillingMeter(CallSid);
+      } else if (mapped === 'completed' || mapped === 'failed') {
+        void finalizeCallBilling(CallSid, Number.isFinite(parsedDur) ? parsedDur : undefined);
+      }
       void persistCallStatusToDb(CallSid, mapped, Number.isFinite(parsedDur) ? parsedDur : undefined);
-      broadcastCallStatus({ providerCallId: CallSid, status: mapped, rawStatus: detail || raw, provider: 'twilio' }, rec?.workspaceId);
+      broadcastCallStatus({ providerCallId: CallSid, status: mapped, rawStatus: detail || raw, provider: 'twilio' }, rec?.workspaceId, rec?.ownerUserId);
     }
     res.status(200).send('<Response></Response>');
   });
@@ -9462,7 +9947,7 @@ async function startServer() {
     };
     const { From, To, Body, MessageSid } = params;
     if (From && Body) {
-      const wsId = await persistInboundSmsToDb({
+      const routed = await persistInboundSmsToDb({
         fromPhone: From,
         toPhone: To || '',
         body: Body.slice(0, 1600),
@@ -9479,7 +9964,8 @@ async function startServer() {
           providerMessageId: MessageSid || '',
           receivedAt: new Date().toISOString(),
         },
-        wsId,
+        routed.workspaceId,
+        routed.ownerUserId,
       );
     }
     res.setHeader('Content-Type', 'text/xml');
@@ -9500,14 +9986,15 @@ async function startServer() {
     const { CallSid, From, To } = params;
     if (CallSid) {
       pruneLiveCalls();
-      const wsId = await findWorkspaceIdByPhone(To || '');
+      const owner = await findNumberOwnerByPhone(To || '');
       liveCallStore.set(CallSid, {
         status: 'ringing',
         provider: 'signalwire',
         direction: 'inbound',
         fromPhone: From || 'Unknown caller',
         toPhone: To || '',
-        workspaceId: wsId,
+        workspaceId: owner.workspaceId,
+        ownerUserId: owner.ownerUserId,
         pendingClipIds: [],
         initiatedAt: Date.now(),
         notFoundPollCount: 0,
@@ -9522,7 +10009,8 @@ async function startServer() {
           provider: 'signalwire',
           receivedAt: new Date().toISOString(),
         },
-        wsId,
+        owner.workspaceId,
+        owner.ownerUserId,
       );
       res
         .status(200)
@@ -9582,8 +10070,13 @@ async function startServer() {
         rec.updatedAt = Date.now();
       }
       const parsedDur = CallDuration ? Number(CallDuration) : undefined;
+      if (mapped === 'active') {
+        startCallBillingMeter(CallSid);
+      } else if (mapped === 'completed' || mapped === 'failed') {
+        void finalizeCallBilling(CallSid, Number.isFinite(parsedDur) ? parsedDur : undefined);
+      }
       void persistCallStatusToDb(CallSid, mapped, Number.isFinite(parsedDur) ? parsedDur : undefined);
-      broadcastCallStatus({ providerCallId: CallSid, status: mapped, rawStatus: detail || raw, provider: 'signalwire' }, rec?.workspaceId);
+      broadcastCallStatus({ providerCallId: CallSid, status: mapped, rawStatus: detail || raw, provider: 'signalwire' }, rec?.workspaceId, rec?.ownerUserId);
     }
     res.status(200).send('<Response></Response>');
   });
@@ -9852,12 +10345,16 @@ export class ErrorOverlay {}
                 rec.pendingOpeningAudioUrl = undefined;
                 rec.updatedAt = Date.now();
               }
-              broadcastCallStatus({
-                providerCallId: currentCallControlId,
-                status: 'active',
-                rawStatus: 'media-stream-started',
-                provider: 'telnyx',
-              });
+              broadcastCallStatus(
+                {
+                  providerCallId: currentCallControlId,
+                  status: 'active',
+                  rawStatus: 'media-stream-started',
+                  provider: 'telnyx',
+                },
+                rec?.workspaceId,
+                rec?.ownerUserId,
+              );
               notifyTwilioLinked(currentCallControlId);
               notifyEngineNotice(currentCallControlId, '');
 
@@ -10099,12 +10596,16 @@ export class ErrorOverlay {}
                 paramCarrier === 'signalwire' || rec?.provider === 'signalwire'
                   ? 'signalwire'
                   : 'twilio';
-              broadcastCallStatus({
-                providerCallId: currentCallSid,
-                status: 'active',
-                rawStatus: 'media-stream-started',
-                provider: streamCarrier,
-              });
+              broadcastCallStatus(
+                {
+                  providerCallId: currentCallSid,
+                  status: 'active',
+                  rawStatus: 'media-stream-started',
+                  provider: streamCarrier,
+                },
+                rec?.workspaceId,
+                rec?.ownerUserId,
+              );
 
               const browserSession = browserLiveSessions.get(currentCallSid);
               if (browserSession && !browserSession.closed && browserSession.ws.readyState === browserSession.ws.OPEN) {
@@ -10260,9 +10761,18 @@ export class ErrorOverlay {}
         return;
       }
 
-      const callSid = reqUrl.searchParams.get('callSid') || 'local';
+      const rawCallSid = reqUrl.searchParams.get('callSid') || 'local';
+      const callSid = rawCallSid === 'local' ? `local:${user.uid}` : rawCallSid;
       const memRec = liveCallStore.get(callSid);
-      if (callSid !== 'local' && !callSid.startsWith('sim_')) {
+      if (rawCallSid.startsWith('sim_')) {
+        if (!memRec || memRec.workspaceId !== workspace.id || memRec.ownerUserId !== user.uid) {
+          if (ws.readyState === ws.OPEN) {
+            ws.send(JSON.stringify({ type: 'error', message: 'Forbidden: you do not own this call.' }));
+            ws.close(1008, 'Forbidden');
+          }
+          return;
+        }
+      } else if (rawCallSid !== 'local') {
         const ownsCall = await runWithSupabaseAccessToken(token, () =>
           verifyUserOwnsCall({
             userId: user.uid,
