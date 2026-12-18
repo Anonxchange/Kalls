@@ -25,10 +25,35 @@ export default defineConfig(() => {
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
+          const vadOutDir = path.resolve(distDir, 'vad');
+          if (fs.existsSync(distDir)) {
+            fs.mkdirSync(vadOutDir, {recursive: true});
+            const vadPkgDist = path.resolve(__dirname, 'node_modules/@ricky0123/vad-web/dist');
+            for (const fileName of ['silero_vad_v5.onnx', 'silero_vad_legacy.onnx']) {
+              const srcFile = path.join(vadPkgDist, fileName);
+              if (fs.existsSync(srcFile)) {
+                fs.copyFileSync(srcFile, path.join(vadOutDir, fileName));
+              }
+            }
+            const ortPkgDist = path.resolve(__dirname, 'node_modules/onnxruntime-web/dist');
+            if (fs.existsSync(ortPkgDist)) {
+              for (const entry of fs.readdirSync(ortPkgDist)) {
+                if (/^ort-wasm.*\.(wasm|mjs)$/i.test(entry)) {
+                  fs.copyFileSync(path.join(ortPkgDist, entry), path.join(vadOutDir, entry));
+                }
+              }
+            }
+          }
         },
       },
     ],
+    // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
+    // with HMR disabled cannot split React across mismatched .vite/deps hashes.
+    optimizeDeps: {
+      include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
+    },
     resolve: {
+      dedupe: ['react', 'react-dom'],
       alias: {
         '@': path.resolve(__dirname, '.'),
       },
