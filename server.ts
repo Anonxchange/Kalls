@@ -1646,6 +1646,10 @@ async function synthesizeVoiceClip(params: {
   const { text, voiceProvider, voiceId, stylePrompt, baseVoiceName } = params;
   const charCount = text.length;
 
+  if (voiceProvider === 'deepgram-aura' && getDeepgramApiKey()) {
+    return synthesizeDeepgramAuraClip({ text, voiceId, baseVoiceName });
+  }
+
   if (voiceProvider === 'fish-audio' && process.env.FISH_AUDIO_API_KEY && voiceId) {
     const providerText = formatTtsTextForProvider(text, 'fish-audio');
     const resp = await fetch('https://api.fish.audio/v1/tts', {
@@ -1880,6 +1884,32 @@ async function synthesizeVoiceClip(params: {
 let geminiTtsCooldownUntil = 0;
 let geminiSttCooldownUntil = 0;
 
+const ALLOWED_DEEPGRAM_AURA_VOICES = new Set<string>([
+  'aura-2-thalia-en',
+  'aura-2-apollo-en',
+  'aura-2-athena-en',
+  'aura-2-orion-en',
+  'aura-2-andromeda-en',
+  'aura-2-zeus-en',
+  'aura-2-arcas-en',
+  'aura-2-luna-en',
+  'aura-asteria-en',
+  'aura-orion-en',
+  'aura-luna-en',
+  'aura-zeus-en',
+]);
+
+const DEEPGRAM_AURA_FALLBACK_MAP: Record<string, string> = {
+  'aura-2-thalia-en': 'aura-asteria-en',
+  'aura-2-apollo-en': 'aura-orion-en',
+  'aura-2-athena-en': 'aura-asteria-en',
+  'aura-2-orion-en': 'aura-orion-en',
+  'aura-2-andromeda-en': 'aura-luna-en',
+  'aura-2-zeus-en': 'aura-zeus-en',
+  'aura-2-arcas-en': 'aura-orion-en',
+  'aura-2-luna-en': 'aura-luna-en',
+};
+
 function mapBaseVoiceToDeepgramAura(baseVoiceName?: string): { primary: string; fallback: string } {
   switch (baseVoiceName) {
     case 'Fenrir':
@@ -1896,8 +1926,67 @@ function mapBaseVoiceToDeepgramAura(baseVoiceName?: string): { primary: string; 
   }
 }
 
+function resolveDeepgramAuraModel(
+  explicitVoiceId?: string,
+  baseVoiceName?: string,
+): { primary: string; fallback: string } {
+  const cleaned = typeof explicitVoiceId === 'string' ? explicitVoiceId.trim().toLowerCase() : '';
+  if (cleaned && ALLOWED_DEEPGRAM_AURA_VOICES.has(cleaned)) {
+    return {
+      primary: cleaned,
+      fallback: DEEPGRAM_AURA_FALLBACK_MAP[cleaned] || 'aura-asteria-en',
+    };
+  }
+  return mapBaseVoiceToDeepgramAura(baseVoiceName);
+}
+
+async function synthesizeDeepgramAuraMp3(params: {
+  text: string;
+  voiceId?: string;
+  baseVoiceName?: string;
+}): Promise<{ buffer: Buffer; mimeType: string; model: string }> {
+  const dgKey = getDeepgramApiKey();
+  if (!dgKey) {
+    throw new Error('DEEPGRAM_API_KEY is not configured.');
+  }
+  const dgText = formatTtsTextForProvider(params.text, 'deepgram') || params.text.trim();
+  const { primary, fallback } = resolveDeepgramAuraModel(params.voiceId, params.baseVoiceName);
+  const models = Array.from(new Set([primary, fallback, 'aura-asteria-en']));
+  let lastErr = 'Deepgram Aura TTS failed.';
+
+  for (const model of models) {
+    const resp = await fetch(
+      `https://api.deepgram.com/v1/speak?model=${encodeURIComponent(model)}&encoding=mp3`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Token ${dgKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ text: dgText }),
+        signal: AbortSignal.timeout(12_000),
+      },
+    );
+    if (resp.ok) {
+      const rawBuf = Buffer.from(await resp.arrayBuffer());
+      return {
+        buffer: rawBuf,
+        mimeType: 'audio/mpeg',
+        model,
+      };
+    }
+    const errText = await resp.text().catch(() => '');
+    lastErr = `Deepgram Aura TTS failed (${resp.status}): ${errText}`;
+    if (resp.status !== 400 && resp.status !== 404 && resp.status !== 422) {
+      throw new Error(lastErr);
+    }
+  }
+  throw new Error(lastErr);
+}
+
 async function synthesizeDeepgramAuraClip(params: {
   text: string;
+  voiceId?: string;
   baseVoiceName?: string;
 }): Promise<{ buffer: Buffer; mimeType: string; mulawBuffer?: Buffer; provider: string; estimatedCostCents: number }> {
   const dgKey = getDeepgramApiKey();
@@ -1905,8 +1994,8 @@ async function synthesizeDeepgramAuraClip(params: {
     throw new Error('DEEPGRAM_API_KEY is not configured.');
   }
   const dgText = formatTtsTextForProvider(params.text, 'deepgram') || params.text.trim();
-  const { primary, fallback } = mapBaseVoiceToDeepgramAura(params.baseVoiceName);
-  const models = [primary, fallback, 'aura-asteria-en'];
+  const { primary, fallback } = resolveDeepgramAuraModel(params.voiceId, params.baseVoiceName);
+  const models = Array.from(new Set([primary, fallback, 'aura-asteria-en']));
   let lastErr = 'Deepgram Aura TTS failed.';
 
   for (const model of models) {
@@ -1940,6 +2029,533 @@ async function synthesizeDeepgramAuraClip(params: {
     }
   }
   throw new Error(lastErr);
+}
+
+interface SanitizedAgentRuntimeConfig {
+  id: string;
+  name: string;
+  role: string;
+  greeting: string;
+  instructions: string;
+  language: string;
+  sttProvider: 'deepgram' | 'assemblyai';
+  voiceEngine: 'deepgram-aura' | 'cloned-voice';
+  auraVoiceModel: string;
+  voiceProvider?: string;
+  voiceId?: string;
+  baseVoiceName?: string;
+  interruptionsEnabled: boolean;
+  silenceTimeoutSec: number;
+  knowledge: Array<{ label: string; detail: string }>;
+  announceAi: boolean;
+}
+
+function sanitizeAgentRuntimeConfig(raw: unknown): SanitizedAgentRuntimeConfig | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const cleanStr = (v: unknown, maxLen: number) =>
+    typeof v === 'string'
+      ? v.replace(/[\u0000-\u001F\u007F]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, maxLen)
+      : '';
+  const name = cleanStr(obj.name, 80) || 'Relaytone Agent';
+  const role = cleanStr(obj.role, 120) || 'Voice assistant';
+  const greeting =
+    cleanStr(obj.greeting, 400) || `Hello, thanks for calling. How can I help you today?`;
+  const instructions =
+    cleanStr(obj.instructions, 1600) ||
+    'Be warm, concise, and helpful. Answer caller questions in 1 to 2 short spoken sentences.';
+  const language = cleanStr(obj.language, 40) || 'English';
+  const sttProvider: 'deepgram' | 'assemblyai' =
+    obj.sttProvider === 'assemblyai' ? 'assemblyai' : 'deepgram';
+  const voiceEngine: 'deepgram-aura' | 'cloned-voice' =
+    obj.voiceEngine === 'cloned-voice' ? 'cloned-voice' : 'deepgram-aura';
+  const auraVoiceModel = resolveDeepgramAuraModel(
+    typeof obj.auraVoiceModel === 'string' ? obj.auraVoiceModel : 'aura-2-thalia-en',
+  ).primary;
+  const rawKnowledge = Array.isArray(obj.knowledge) ? obj.knowledge.slice(0, 12) : [];
+  const knowledge = rawKnowledge
+    .map((item) => {
+      if (!item || typeof item !== 'object') return null;
+      const rec = item as Record<string, unknown>;
+      const label = cleanStr(rec.label, 80);
+      const detail = cleanStr(rec.detail, 260);
+      return label || detail ? { label: label || 'Note', detail } : null;
+    })
+    .filter((k): k is { label: string; detail: string } => Boolean(k));
+  const silenceRaw = Number(obj.silenceTimeoutSec);
+  const silenceTimeoutSec =
+    Number.isFinite(silenceRaw) && silenceRaw >= 0.4 && silenceRaw <= 3.0 ? silenceRaw : 1.0;
+
+  return {
+    id: cleanStr(obj.id, 80) || 'agent-runtime',
+    name,
+    role,
+    greeting,
+    instructions,
+    language,
+    sttProvider,
+    voiceEngine,
+    auraVoiceModel,
+    voiceProvider: cleanStr(obj.voiceProvider, 40) || undefined,
+    voiceId: cleanStr(obj.voiceId, 120) || undefined,
+    baseVoiceName: cleanStr(obj.baseVoiceName, 40) || 'Charon',
+    interruptionsEnabled: obj.interruptionsEnabled !== false,
+    silenceTimeoutSec,
+    knowledge,
+    announceAi: Boolean(obj.announceAi),
+  };
+}
+
+async function generateVoiceAgentReply(params: {
+  agent: SanitizedAgentRuntimeConfig;
+  callerText: string;
+  history?: Array<{ from: 'agent' | 'caller'; text: string }>;
+}): Promise<string> {
+  const { agent, callerText, history = [] } = params;
+  const cleanCaller = callerText.trim().slice(0, 600);
+  const kbLines = agent.knowledge
+    .map((k) => `- ${k.label}: ${k.detail}`)
+    .join('\n');
+
+  const buildFallbackReply = (): string => {
+    const lower = cleanCaller.toLowerCase();
+    if (/hour|open|close|time|when/i.test(lower) && agent.knowledge.length > 0) {
+      return `Sure — ${agent.knowledge[0].detail}. Would you like me to reserve a time or text you the details?`;
+    }
+    if (/book|appoint|sched|resched|visit|clean|slot/i.test(lower)) {
+      return `I can take care of that right now. What day and time works best for you, and what is the best number for your confirmation text?`;
+    }
+    if (/human|owner|manager|representative|person/i.test(lower)) {
+      return `Of course, let me connect you with our team right away and share a quick note on what you need.`;
+    }
+    return `Got it — I can help with that. Could you share your name and preferred time so I can confirm everything for you?`;
+  };
+
+  if (!process.env.GEMINI_API_KEY) {
+    return buildFallbackReply();
+  }
+
+  const transcriptHistory = history
+    .slice(-8)
+    .map((m) => `${m.from === 'caller' ? 'Caller' : agent.name}: ${m.text.slice(0, 300)}`)
+    .join('\n');
+
+  const prompt = [
+    `You are "${agent.name}", a mature, natural, professional voice agent on a live phone call.`,
+    `Role: ${agent.role}`,
+    `Language: ${agent.language}`,
+    `Instructions: ${agent.instructions}`,
+    kbLines ? `Workspace knowledge:\n${kbLines}` : '',
+    agent.announceAi
+      ? 'If the caller asks whether you are automated, answer transparently that you are an AI voice assistant.'
+      : '',
+    'Rules for spoken phone audio:',
+    '- Respond in 1 to 2 short, crisp, natural spoken sentences (under 36 words).',
+    '- No markdown, no bullet points, no emojis, no stage directions.',
+    '- Sound calm, confident, and helpful like an experienced receptionist or advisor.',
+    transcriptHistory ? `Conversation so far:\n${transcriptHistory}` : '',
+    `Caller just said: "${cleanCaller}"`,
+    `Reply as ${agent.name}:`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  for (const modelName of ['gemini-2.5-flash', 'gemini-4-hydrogen'] as const) {
+    try {
+      const response = await ai.models.generateContent({
+        model: modelName,
+        contents: prompt,
+      });
+      const text = (response.text || '')
+        .replace(/[*_`#]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 360);
+      if (text) return text;
+    } catch {
+      // try next model or fallback
+    }
+  }
+  return buildFallbackReply();
+}
+
+function upsampleMulaw8kToPcm16k(mulawBuf: Buffer): Buffer {
+  const pcm8k = mulawToPcm16Buffer(mulawBuf);
+  const sampleCount8k = Math.floor(pcm8k.length / 2);
+  if (sampleCount8k === 0) return Buffer.alloc(0);
+  const pcm16k = Buffer.allocUnsafe(sampleCount8k * 4);
+  for (let i = 0; i < sampleCount8k; i++) {
+    const s0 = pcm8k.readInt16LE(i * 2);
+    const s1 = i + 1 < sampleCount8k ? pcm8k.readInt16LE((i + 1) * 2) : s0;
+    const mid = (s0 + s1) >> 1;
+    pcm16k.writeInt16LE(s0, i * 4);
+    pcm16k.writeInt16LE(mid, i * 4 + 2);
+  }
+  return pcm16k;
+}
+
+interface LiveCallAgentBridge {
+  callSid: string;
+  config: SanitizedAgentRuntimeConfig;
+  feedCallerMulaw: (mulawChunk: Buffer) => void;
+  close: () => void;
+}
+
+const activeCallAgentBridges = new Map<string, LiveCallAgentBridge>();
+
+function closeLiveCallAgentBridge(callSid: string) {
+  const existing = activeCallAgentBridges.get(callSid);
+  if (!existing) return;
+  activeCallAgentBridges.delete(callSid);
+  existing.close();
+}
+
+function attachLiveCallAgentBridge(callSid: string, config: SanitizedAgentRuntimeConfig): LiveCallAgentBridge | null {
+  if (!callSid) return null;
+  const dgKey = getDeepgramApiKey();
+  const aaiKey = getAssemblyAiApiKey();
+  if (!dgKey && !aaiKey) return null;
+
+  closeLiveCallAgentBridge(callSid);
+
+  const effectiveStt: 'deepgram' | 'assemblyai' =
+    config.sttProvider === 'assemblyai'
+      ? aaiKey
+        ? 'assemblyai'
+        : 'deepgram'
+      : dgKey
+        ? 'deepgram'
+        : 'assemblyai';
+
+  let closed = false;
+  let sttWs: WebSocket | null = null;
+  let sttReady = false;
+  let connecting = false;
+  let keepAliveTimer: ReturnType<typeof setInterval> | null = null;
+  let pendingPcm16k: Buffer[] = [];
+  let activeTtsAbort: AbortController | null = null;
+  let turnChain: Promise<void> = Promise.resolve();
+  let lastHandledText = '';
+  let lastHandledAt = 0;
+  let speaking = false;
+  const history: Array<{ from: 'agent' | 'caller'; text: string }> = [
+    { from: 'agent', text: config.greeting },
+  ];
+
+  const notifyBrowser = (payload: Record<string, unknown>) => {
+    const session = browserLiveSessions.get(callSid);
+    if (session && !session.closed && session.ws.readyState === session.ws.OPEN) {
+      try {
+        session.ws.send(JSON.stringify(payload));
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const interruptAgentSpeech = () => {
+    if (!config.interruptionsEnabled || !speaking) return;
+    activeTtsAbort?.abort();
+    activeTtsAbort = null;
+    speaking = false;
+    const stream = twilioLiveStreams.get(callSid);
+    if (stream) {
+      stream.pacer.clear();
+    }
+  };
+
+  const speakAgentReplyToCall = async (replyText: string) => {
+    if (closed || !replyText.trim()) return;
+    const abortCtrl = new AbortController();
+    activeTtsAbort = abortCtrl;
+    speaking = true;
+    notifyBrowser({
+      type: 'agent_transcript',
+      speaker: 'agent',
+      text: replyText,
+      sttProvider: effectiveStt,
+      voiceModel: config.auraVoiceModel,
+    });
+    try {
+      const stream = twilioLiveStreams.get(callSid);
+      if (!stream || stream.ws.readyState !== stream.ws.OPEN) return;
+
+      if (config.voiceEngine === 'cloned-voice' && config.voiceProvider && config.voiceId) {
+        const clip = await synthesizeVoiceClip({
+          text: replyText,
+          voiceProvider: config.voiceProvider,
+          voiceId: config.voiceId,
+          baseVoiceName: config.baseVoiceName,
+        });
+        if (closed || abortCtrl.signal.aborted) return;
+        const mulaw = clip.mulawBuffer || wavOrPcmToMulaw8k(clip.buffer, 24000);
+        stream.pacer.enqueue(mulaw);
+        stream.pacer.flushTail();
+        markOutboundEchoGuard(callSid, Math.max(400, Math.round(mulaw.length / 8) + 280));
+        return;
+      }
+
+      if (!dgKey) return;
+      const { primary, fallback } = resolveDeepgramAuraModel(config.auraVoiceModel, config.baseVoiceName);
+      const models = Array.from(new Set([primary, fallback, 'aura-asteria-en']));
+      let resp: globalThis.Response | null = null;
+      for (const model of models) {
+        const candidate = await fetch(
+          `https://api.deepgram.com/v1/speak?model=${encodeURIComponent(model)}&encoding=mulaw&sample_rate=8000&container=none`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Token ${dgKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ text: replyText }),
+            signal: abortCtrl.signal,
+          },
+        );
+        if (candidate.ok && candidate.body) {
+          resp = candidate;
+          break;
+        }
+        if (candidate.status !== 400 && candidate.status !== 404 && candidate.status !== 422) {
+          break;
+        }
+      }
+      if (!resp || !resp.body || closed || abortCtrl.signal.aborted) return;
+      const reader = resp.body.getReader();
+      let totalBytes = 0;
+      let checkedHeader = false;
+      while (!closed && !abortCtrl.signal.aborted) {
+        const { done, value } = await reader.read();
+        if (done || closed || abortCtrl.signal.aborted) break;
+        if (!value || value.byteLength === 0) continue;
+        let chunk: Buffer = Buffer.from(value);
+        if (!checkedHeader) {
+          checkedHeader = true;
+          if (chunk.length >= 12 && chunk.subarray(0, 4).toString('ascii') === 'RIFF') {
+            const dataMarker = chunk.indexOf('data', 12, 'ascii');
+            chunk = dataMarker >= 12 && dataMarker + 8 <= chunk.length ? chunk.subarray(dataMarker + 8) : chunk.subarray(44);
+          }
+        }
+        if (chunk.length > 0) {
+          totalBytes += chunk.length;
+          twilioLiveStreams.get(callSid)?.pacer.enqueue(chunk);
+        }
+      }
+      if (!closed && !abortCtrl.signal.aborted) {
+        twilioLiveStreams.get(callSid)?.pacer.flushTail();
+        markOutboundEchoGuard(callSid, Math.max(400, Math.round(totalBytes / 8) + 260));
+      }
+    } catch {
+      // aborted or transient audio error
+    } finally {
+      if (activeTtsAbort === abortCtrl) {
+        activeTtsAbort = null;
+        speaking = false;
+      }
+    }
+  };
+
+  const handleCallerTurn = (transcript: string) => {
+    const clean = transcript.trim();
+    if (!clean || closed) return;
+    const now = Date.now();
+    if (clean.toLowerCase() === lastHandledText.toLowerCase() && now - lastHandledAt < 2500) {
+      return;
+    }
+    lastHandledText = clean;
+    lastHandledAt = now;
+    history.push({ from: 'caller', text: clean });
+    if (history.length > 16) history.splice(0, history.length - 16);
+    notifyBrowser({
+      type: 'agent_transcript',
+      speaker: 'caller',
+      text: clean,
+      sttProvider: effectiveStt,
+    });
+    turnChain = turnChain
+      .then(async () => {
+        if (closed) return;
+        const reply = await generateVoiceAgentReply({
+          agent: config,
+          callerText: clean,
+          history,
+        });
+        if (closed || !reply) return;
+        history.push({ from: 'agent', text: reply });
+        if (history.length > 16) history.splice(0, history.length - 16);
+        await speakAgentReplyToCall(reply);
+      })
+      .catch(() => {});
+  };
+
+  const openSttSocket = () => {
+    if (closed || connecting || sttWs) return;
+    connecting = true;
+    const silenceMs = Math.round(config.silenceTimeoutSec * 1000);
+    const endpointMs = Math.max(250, Math.min(900, Math.round(silenceMs * 0.45)));
+
+    let url = '';
+    let headers: Record<string, string> = {};
+    if (effectiveStt === 'assemblyai' && aaiKey) {
+      const qs = new URLSearchParams({
+        sample_rate: '16000',
+        encoding: 'pcm_s16le',
+        speech_model: 'assemblyai-stt-3-7-realtime-agent',
+        format_turns: 'true',
+      });
+      url = `wss://streaming.assemblyai.com/v3/ws?${qs.toString()}`;
+      headers = { Authorization: aaiKey };
+    } else if (dgKey) {
+      const qs = new URLSearchParams({
+        model: 'nova-3',
+        encoding: 'linear16',
+        sample_rate: '16000',
+        channels: '1',
+        punctuate: 'true',
+        smart_format: 'true',
+        interim_results: 'true',
+        endpointing: String(endpointMs),
+        utterance_end_ms: String(Math.max(800, silenceMs)),
+      });
+      url = `wss://api.deepgram.com/v1/listen?${qs.toString()}`;
+      headers = { Authorization: `Token ${dgKey}` };
+    } else {
+      connecting = false;
+      return;
+    }
+
+    const wsClient = new WebSocket(url, { headers });
+    sttWs = wsClient;
+    let dgTurnParts: string[] = [];
+
+    wsClient.on('open', () => {
+      connecting = false;
+      sttReady = true;
+      for (const frame of pendingPcm16k) {
+        if (wsClient.readyState === WebSocket.OPEN) {
+          wsClient.send(frame);
+        }
+      }
+      pendingPcm16k = [];
+      if (effectiveStt === 'deepgram') {
+        keepAliveTimer = setInterval(() => {
+          if (wsClient.readyState === WebSocket.OPEN) {
+            try {
+              wsClient.send(JSON.stringify({ type: 'KeepAlive' }));
+            } catch {
+              // ignore
+            }
+          }
+        }, 5000);
+      }
+    });
+
+    wsClient.on('message', (raw) => {
+      if (closed) return;
+      try {
+        const parsed = JSON.parse(raw.toString()) as Record<string, unknown>;
+        if (effectiveStt === 'assemblyai') {
+          if (parsed.type === 'Turn') {
+            const transcript = typeof parsed.transcript === 'string' ? parsed.transcript.trim() : '';
+            if (transcript && speaking) {
+              interruptAgentSpeech();
+            }
+            if (parsed.end_of_turn && transcript) {
+              handleCallerTurn(transcript);
+            }
+          }
+        } else {
+          const msgType = typeof parsed.type === 'string' ? parsed.type : '';
+          if (msgType === 'Results') {
+            const channel = parsed.channel as { alternatives?: Array<{ transcript?: string }> } | undefined;
+            const alt = channel?.alternatives?.[0]?.transcript?.trim() || '';
+            if (alt && speaking) {
+              interruptAgentSpeech();
+            }
+            if (parsed.is_final && alt) {
+              dgTurnParts.push(alt);
+            }
+            if (parsed.speech_final && dgTurnParts.length > 0) {
+              const full = dgTurnParts.join(' ').trim();
+              dgTurnParts = [];
+              handleCallerTurn(full);
+            }
+          } else if (msgType === 'UtteranceEnd' && dgTurnParts.length > 0) {
+            const full = dgTurnParts.join(' ').trim();
+            dgTurnParts = [];
+            handleCallerTurn(full);
+          }
+        }
+      } catch {
+        // ignore malformed frames
+      }
+    });
+
+    wsClient.on('error', () => {
+      connecting = false;
+      sttReady = false;
+    });
+
+    wsClient.on('close', () => {
+      connecting = false;
+      sttReady = false;
+      if (keepAliveTimer) {
+        clearInterval(keepAliveTimer);
+        keepAliveTimer = null;
+      }
+      if (sttWs === wsClient) sttWs = null;
+    });
+  };
+
+  const bridge: LiveCallAgentBridge = {
+    callSid,
+    config,
+    feedCallerMulaw: (mulawChunk: Buffer) => {
+      if (closed || mulawChunk.length === 0) return;
+      const pcm16k = upsampleMulaw8kToPcm16k(mulawChunk);
+      if (pcm16k.length === 0) return;
+      if (!sttWs && !connecting) {
+        openSttSocket();
+      }
+      if (sttReady && sttWs && sttWs.readyState === WebSocket.OPEN) {
+        try {
+          sttWs.send(pcm16k);
+        } catch {
+          // ignore transient send error
+        }
+      } else {
+        pendingPcm16k.push(pcm16k);
+        if (pendingPcm16k.length > 60) pendingPcm16k.shift();
+      }
+    },
+    close: () => {
+      closed = true;
+      activeTtsAbort?.abort();
+      activeTtsAbort = null;
+      if (keepAliveTimer) {
+        clearInterval(keepAliveTimer);
+        keepAliveTimer = null;
+      }
+      if (sttWs) {
+        try {
+          if (effectiveStt === 'assemblyai' && sttWs.readyState === WebSocket.OPEN) {
+            sttWs.send(JSON.stringify({ type: 'Terminate' }));
+          } else if (effectiveStt === 'deepgram' && sttWs.readyState === WebSocket.OPEN) {
+            sttWs.send(JSON.stringify({ type: 'CloseStream' }));
+          }
+          sttWs.close();
+        } catch {
+          // ignore
+        }
+        sttWs = null;
+      }
+      pendingPcm16k = [];
+    },
+  };
+
+  activeCallAgentBridges.set(callSid, bridge);
+  openSttSocket();
+  return bridge;
 }
 
 function isTransientGeminiError(err: unknown): boolean {
@@ -4552,7 +5168,7 @@ async function streamTextToCallAndBrowser(params: {
     aborted?: boolean;
   }> => {
     const dgText = formatTtsTextForProvider(cleanText, 'deepgram') || cleanText;
-    const { primary, fallback } = mapBaseVoiceToDeepgramAura(baseVoiceName);
+    const { primary, fallback } = resolveDeepgramAuraModel(voiceId, baseVoiceName);
     if (deepgramAuraBridge && canStreamContinuous) {
       for (const wsModel of [primary, fallback]) {
         let wsBytesSent = 0;
@@ -4671,6 +5287,10 @@ async function streamTextToCallAndBrowser(params: {
       audioDurationMs: Math.round(dgBytesSent / 8),
     };
   };
+
+  if (voiceProvider === 'deepgram-aura' && dgKey) {
+    return streamDeepgramAuraTts();
+  }
 
   if (!hasActiveCloneVoice) {
     if (dgKey && (Date.now() < geminiTtsCooldownUntil || !process.env.GEMINI_API_KEY)) {
@@ -6076,6 +6696,207 @@ async function startServer() {
       message: `Thanks, ${name}. Your demo request for ${business} has been received — our team will follow up at ${email}.`,
     });
   });
+
+  const demoVoiceLimiter = createRateLimiter({
+    windowMs: 10 * 60 * 1000,
+    maxRequests: 45,
+  });
+
+  const HOMEPAGE_DEMO_LINES: Record<string, { text: string; model: string; speaker: 'agent' | 'caller' }> = {
+    'voice-0': {
+      speaker: 'agent',
+      model: 'aura-2-thalia-en',
+      text: 'Hi, thanks for calling Bright Dental. How can I help you today?',
+    },
+    'voice-1': {
+      speaker: 'caller',
+      model: 'aura-2-apollo-en',
+      text: 'Hi, I need to reschedule my cleaning from Thursday to Friday afternoon.',
+    },
+    'voice-2': {
+      speaker: 'agent',
+      model: 'aura-2-thalia-en',
+      text: 'Of course. I have 2:30 PM or 4:00 PM open on Friday — which works better for you?',
+    },
+    'voice-3': {
+      speaker: 'caller',
+      model: 'aura-2-apollo-en',
+      text: '2:30 works great, thank you.',
+    },
+    'calls-0': {
+      speaker: 'agent',
+      model: 'aura-2-thalia-en',
+      text: 'Hi Elena, this is Relaytone confirming your 2:30 PM consultation tomorrow. Let me know if you need to adjust the time.',
+    },
+    'calls-1': {
+      speaker: 'caller',
+      model: 'aura-2-apollo-en',
+      text: 'Thanks so much, 2:30 PM still works perfectly on my end.',
+    },
+  };
+
+  const demoVoiceAudioCache = new Map<string, { audioBase64: string; mimeType: string; model: string }>();
+
+  app.post('/api/public/demo-voice', demoVoiceLimiter, async (req, res) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const lineId = typeof body.lineId === 'string' ? body.lineId.trim() : '';
+      const entry = HOMEPAGE_DEMO_LINES[lineId];
+      if (!entry) {
+        res.status(400).json({ error: 'Unknown demo line identifier.' });
+        return;
+      }
+      const cached = demoVoiceAudioCache.get(lineId);
+      if (cached) {
+        res.json({
+          ok: true,
+          lineId,
+          speaker: entry.speaker,
+          provider: 'deepgram-aura',
+          model: cached.model,
+          mimeType: cached.mimeType,
+          audioBase64: cached.audioBase64,
+          cached: true,
+        });
+        return;
+      }
+      if (!getDeepgramApiKey()) {
+        res.json({
+          ok: false,
+          fallback: true,
+          lineId,
+          speaker: entry.speaker,
+          provider: 'deepgram-aura',
+        });
+        return;
+      }
+      const synth = await synthesizeDeepgramAuraMp3({
+        text: entry.text,
+        voiceId: entry.model,
+      });
+      const audioBase64 = synth.buffer.toString('base64');
+      if (demoVoiceAudioCache.size < 20) {
+        demoVoiceAudioCache.set(lineId, {
+          audioBase64,
+          mimeType: synth.mimeType,
+          model: synth.model,
+        });
+      }
+      res.json({
+        ok: true,
+        lineId,
+        speaker: entry.speaker,
+        provider: 'deepgram-aura',
+        model: synth.model,
+        mimeType: synth.mimeType,
+        audioBase64,
+        cached: false,
+      });
+    } catch (err) {
+      console.warn('Public demo voice synthesis failed:', err instanceof Error ? err.message : err);
+      res.json({ ok: false, fallback: true });
+    }
+  });
+
+  app.post(
+    '/api/agents/respond',
+    requireAuth,
+    requireWorkspaceAccess(),
+    async (req: AuthedWorkspaceRequest, res) => {
+      try {
+        const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+        const mode =
+          body.mode === 'greeting'
+            ? 'greeting'
+            : body.mode === 'audition'
+              ? 'audition'
+              : 'reply';
+        const agent = sanitizeAgentRuntimeConfig(body.agentConfig);
+        if (!agent) {
+          res.status(400).json({ error: 'Valid agent configuration is required.' });
+          return;
+        }
+        const callerText =
+          typeof body.callerText === 'string'
+            ? body.callerText.replace(/[\u0000-\u001F\u007F]/g, ' ').trim().slice(0, 600)
+            : '';
+        const rawHistory = Array.isArray(body.history) ? body.history.slice(-8) : [];
+        const history: Array<{ from: 'agent' | 'caller'; text: string }> = rawHistory
+          .map((item) => {
+            if (!item || typeof item !== 'object') return null;
+            const rec = item as Record<string, unknown>;
+            const from: 'agent' | 'caller' = rec.from === 'caller' ? 'caller' : 'agent';
+            const text = typeof rec.text === 'string' ? rec.text.trim().slice(0, 300) : '';
+            return text ? { from, text } : null;
+          })
+          .filter((x): x is { from: 'agent' | 'caller'; text: string } => Boolean(x));
+
+        let replyText = agent.greeting;
+        if (mode === 'audition') {
+          const voiceLabel = agent.auraVoiceModel.replace(/^aura-2-/, '').replace(/-en$/, '');
+          const prettyVoice = voiceLabel.charAt(0).toUpperCase() + voiceLabel.slice(1);
+          replyText = `Hi, this is ${prettyVoice} on Deepgram Aura-2. I am ready to handle live customer calls for ${agent.name}.`;
+        } else if (mode === 'reply') {
+          if (!callerText) {
+            res.status(400).json({ error: 'Enter a caller message to test your agent.' });
+            return;
+          }
+          replyText = await generateVoiceAgentReply({
+            agent,
+            callerText,
+            history,
+          });
+        }
+
+        let audioBase64 = '';
+        let mimeType = '';
+        let activeProvider = 'deepgram-aura';
+        let voiceModel = agent.auraVoiceModel;
+
+        if (agent.voiceEngine === 'cloned-voice' && agent.voiceProvider && agent.voiceId) {
+          try {
+            const clip = await synthesizeVoiceClip({
+              text: replyText,
+              voiceProvider: agent.voiceProvider,
+              voiceId: agent.voiceId,
+              baseVoiceName: agent.baseVoiceName,
+            });
+            audioBase64 = clip.buffer.toString('base64');
+            mimeType = clip.mimeType;
+            activeProvider = clip.provider;
+            voiceModel = agent.voiceId;
+          } catch {
+            // Fall back to Deepgram Aura-2 below if cloned voice isn't ready
+          }
+        }
+
+        if (!audioBase64 && getDeepgramApiKey()) {
+          const synth = await synthesizeDeepgramAuraMp3({
+            text: replyText,
+            voiceId: agent.auraVoiceModel,
+            baseVoiceName: agent.baseVoiceName,
+          });
+          audioBase64 = synth.buffer.toString('base64');
+          mimeType = synth.mimeType;
+          activeProvider = 'deepgram-aura';
+          voiceModel = synth.model;
+        }
+
+        res.json({
+          ok: true,
+          reply: replyText,
+          audioBase64,
+          mimeType,
+          provider: activeProvider,
+          voiceModel,
+          sttProvider: agent.sttProvider,
+        });
+      } catch (err) {
+        const formatted = formatFriendlyError(err, 'Could not generate agent voice preview.');
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    },
+  );
 
   app.get('/api/auth/status', async (_req, res) => {
     const migrations = await checkSupabaseMigrations();
@@ -7616,6 +8437,7 @@ async function startServer() {
           baseVoiceName,
           sendDigits,
           previewOnly,
+          agentConfig,
         } = req.body as {
           toPhone?: string;
           fromNumber?: string;
@@ -7631,7 +8453,9 @@ async function startServer() {
           baseVoiceName?: string;
           sendDigits?: string;
           previewOnly?: boolean;
+          agentConfig?: unknown;
         };
+        const sanitizedAgent = sanitizeAgentRuntimeConfig(agentConfig);
 
         if (telephonyProvider !== undefined && !normalizeTelephonyProviderChoice(telephonyProvider)) {
           res.status(400).json({ error: 'Invalid telephony provider. Call Server is required.' });
@@ -7778,20 +8602,32 @@ async function startServer() {
         let openingMetaToken = '';
         let audioUrl = '';
 
+        if (!spokenText && sanitizedAgent?.greeting) {
+          spokenText = sanitizedAgent.greeting;
+        }
+
+        const effectiveVoiceProvider =
+          sanitizedAgent && sanitizedAgent.voiceEngine !== 'cloned-voice'
+            ? 'deepgram-aura'
+            : voiceProvider || status.activeVoiceProvider;
+        const effectiveVoiceId =
+          effectiveVoiceProvider === 'deepgram-aura'
+            ? sanitizedAgent?.auraVoiceModel || voiceId
+            : voiceId;
+
         if (spokenText) {
-          const chosenVoiceProvider = voiceProvider || status.activeVoiceProvider;
           clip = await synthesizeVoiceClip({
             text: spokenText,
-            voiceProvider: chosenVoiceProvider,
-            voiceId,
+            voiceProvider: effectiveVoiceProvider,
+            voiceId: effectiveVoiceId,
             stylePrompt,
             baseVoiceName,
           });
           clipId = storeClip(clip.buffer, clip.mimeType, clip.mulawBuffer);
           openingMetaToken = signClipMeta({
             text: spokenText,
-            voiceProvider: chosenVoiceProvider,
-            voiceId,
+            voiceProvider: effectiveVoiceProvider,
+            voiceId: effectiveVoiceId,
             stylePrompt,
             baseVoiceName,
           });
@@ -7942,6 +8778,9 @@ async function startServer() {
             notFoundPollCount: 0,
             updatedAt: Date.now(),
           });
+          if (sanitizedAgent) {
+            attachLiveCallAgentBridge(providerCallId, sanitizedAgent);
+          }
         }
         res.json({
           mode: 'pstn',
@@ -8038,6 +8877,9 @@ async function startServer() {
             notFoundPollCount: 0,
             updatedAt: Date.now(),
           });
+          if (sanitizedAgent) {
+            attachLiveCallAgentBridge(providerCallId, sanitizedAgent);
+          }
         }
         res.json({
           mode: 'pstn',
@@ -8140,6 +8982,9 @@ async function startServer() {
               notFoundPollCount: 0,
               updatedAt: Date.now(),
             });
+            if (sanitizedAgent) {
+              attachLiveCallAgentBridge(providerCallId, sanitizedAgent);
+            }
           }
           res.json({
             mode: 'pstn',
@@ -11891,6 +12736,7 @@ export class ErrorOverlay {}
             }),
           );
         }
+        activeCallAgentBridges.get(currentCallControlId)?.feedCallerMulaw(guardedMerged);
       };
 
       const telnyxPingTimer = setInterval(() => {
@@ -12073,6 +12919,7 @@ export class ErrorOverlay {}
             if (active && active.ws === ws) {
               active.pacer.stop();
               twilioLiveStreams.delete(currentCallControlId);
+              closeLiveCallAgentBridge(currentCallControlId);
             }
           }
         } catch {
@@ -12093,6 +12940,7 @@ export class ErrorOverlay {}
         if (active && active.ws === ws) {
           active.pacer.stop();
           twilioLiveStreams.delete(currentCallControlId);
+          closeLiveCallAgentBridge(currentCallControlId);
         }
       });
       return;
@@ -12139,6 +12987,7 @@ export class ErrorOverlay {}
             }),
           );
         }
+        activeCallAgentBridges.get(currentCallSid)?.feedCallerMulaw(guardedMerged);
       };
 
       const twilioPingTimer = setInterval(() => {
@@ -12341,6 +13190,7 @@ export class ErrorOverlay {}
             if (active && active.ws === ws) {
               active.pacer.stop();
               twilioLiveStreams.delete(currentCallSid);
+              closeLiveCallAgentBridge(currentCallSid);
             }
           }
         } catch {
@@ -12359,6 +13209,7 @@ export class ErrorOverlay {}
         if (active && active.ws === ws) {
           active.pacer.stop();
           twilioLiveStreams.delete(currentCallSid);
+          closeLiveCallAgentBridge(currentCallSid);
         }
       });
       return;
@@ -12587,9 +13438,13 @@ export class ErrorOverlay {}
         sessionObj.elevenLabsBridge.warmUp(sessionObj.voiceId);
       } else if (
         sessionObj.deepgramAuraBridge &&
-        (Date.now() < geminiTtsCooldownUntil || !process.env.GEMINI_API_KEY)
+        (sessionObj.voiceProvider === 'deepgram-aura' ||
+          Date.now() < geminiTtsCooldownUntil ||
+          !process.env.GEMINI_API_KEY)
       ) {
-        sessionObj.deepgramAuraBridge.warmUp(mapBaseVoiceToDeepgramAura(sessionObj.baseVoiceName).primary);
+        sessionObj.deepgramAuraBridge.warmUp(
+          resolveDeepgramAuraModel(sessionObj.voiceId, sessionObj.baseVoiceName).primary,
+        );
       }
       const browserPingTimer = setInterval(() => {
         if (ws.readyState === ws.OPEN) {
@@ -12794,11 +13649,12 @@ export class ErrorOverlay {}
           const synthStartedAt = Date.now();
           try {
             const hasConfiguredCloneProvider =
-              Boolean(sessionObj.voiceId) &&
-              ((sessionObj.voiceProvider === 'fish-audio' && Boolean(process.env.FISH_AUDIO_API_KEY)) ||
-                (sessionObj.voiceProvider === 'cartesia' && Boolean(process.env.CARTESIA_API_KEY)) ||
-                (sessionObj.voiceProvider === 'elevenlabs' && Boolean(process.env.ELEVENLABS_API_KEY)) ||
-                (sessionObj.voiceProvider === 'self-hosted' && Boolean(process.env.SELF_HOSTED_TTS_URL)));
+              (sessionObj.voiceProvider === 'deepgram-aura' && Boolean(getDeepgramApiKey())) ||
+              (Boolean(sessionObj.voiceId) &&
+                ((sessionObj.voiceProvider === 'fish-audio' && Boolean(process.env.FISH_AUDIO_API_KEY)) ||
+                  (sessionObj.voiceProvider === 'cartesia' && Boolean(process.env.CARTESIA_API_KEY)) ||
+                  (sessionObj.voiceProvider === 'elevenlabs' && Boolean(process.env.ELEVENLABS_API_KEY)) ||
+                  (sessionObj.voiceProvider === 'self-hosted' && Boolean(process.env.SELF_HOSTED_TTS_URL))));
             if (!hasConfiguredCloneProvider) {
               await syncActiveClonedVoiceFromDb();
             }

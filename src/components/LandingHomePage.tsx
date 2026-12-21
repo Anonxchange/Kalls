@@ -20,6 +20,7 @@ import {
 } from './WorkspaceAnalyticsChart';
 import {
   playDemoChime,
+  prefetchDemoVoiceLine,
   speakDemoLine,
   stopDemoSpeech,
 } from '../utils/demoAudio';
@@ -806,26 +807,54 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
     stopDemoPlayback();
     const signal = { cancelled: false };
     demoSignalRef.current = signal;
-    setActiveTab('voice');
+    const playingCallsTab = activeTab === 'calls';
+    if (!playingCallsTab) {
+      setActiveTab('voice');
+      setVisibleVoiceCount(0);
+    }
     setIsDemoPlaying(true);
-    setVisibleVoiceCount(0);
 
     if (soundEnabled) {
       playDemoChime('connect');
     }
 
-    await new Promise((r) => window.setTimeout(r, 320));
+    const demoSequence = playingCallsTab
+      ? [
+          {
+            lineId: 'calls-0',
+            text: 'Hi Elena, this is Relaytone confirming your 2:30 PM consultation tomorrow. Let me know if you need to adjust the time.',
+            role: 'agent' as const,
+          },
+          {
+            lineId: 'calls-1',
+            text: 'Thanks so much, 2:30 PM still works perfectly on my end.',
+            role: 'caller' as const,
+          },
+        ]
+      : VOICE_DEMO_MESSAGES.map((msg, i) => ({
+          lineId: `voice-${i}`,
+          text: msg.text,
+          role: msg.reply ? ('agent' as const) : ('caller' as const),
+        }));
 
-    for (let i = 0; i < VOICE_DEMO_MESSAGES.length; i++) {
+    if (soundEnabled && demoSequence.length > 0) {
+      void prefetchDemoVoiceLine(demoSequence[0].lineId);
+      if (demoSequence[1]) void prefetchDemoVoiceLine(demoSequence[1].lineId);
+    }
+
+    await new Promise((r) => window.setTimeout(r, 240));
+
+    for (let i = 0; i < demoSequence.length; i++) {
       if (signal.cancelled) return;
-      const msg = VOICE_DEMO_MESSAGES[i];
-      setVisibleVoiceCount(i + 1);
+      const item = demoSequence[i];
+      if (!playingCallsTab) {
+        setVisibleVoiceCount(i + 1);
+      }
       setSpeakingIdx(i);
-      await speakDemoLine(
-        { text: msg.text, role: msg.reply ? 'agent' : 'caller' },
-        soundEnabled,
-        signal
-      );
+      if (soundEnabled && demoSequence[i + 1]) {
+        void prefetchDemoVoiceLine(demoSequence[i + 1].lineId);
+      }
+      await speakDemoLine(item, soundEnabled, signal);
     }
 
     if (!signal.cancelled) {
@@ -1142,15 +1171,15 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
                 {activeTab === 'calls' && (
                   <>
                     <h3>Calling a customer in London</h3>
-                    <small>From your verified business number</small>
-                    <VoiceWaveform />
+                    <small>From your verified business number · Deepgram Aura-2 voice</small>
+                    <VoiceWaveform energized={isDemoPlaying} />
                   </>
                 )}
               </div>
               <small>
                 {soundEnabled
-                  ? 'Audio enabled · Click Play demo to listen'
-                  : 'Muted · Click speaker icon to enable voice audio'}
+                  ? 'Deepgram Aura-2 voice ready · Click Play demo to listen'
+                  : 'Muted · Click speaker icon to enable Deepgram Aura-2 audio'}
               </small>
             </div>
           </section>

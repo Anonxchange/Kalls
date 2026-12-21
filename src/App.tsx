@@ -221,6 +221,7 @@ export default function App() {
   const [quickTopupMessage, setQuickTopupMessage] = useState('');
 
   const [prefillCall, setPrefillCall] = useState({ phone: '', name: '' });
+  const [prefillAgentId, setPrefillAgentId] = useState('');
   const [prefillSms, setPrefillSms] = useState({ phone: '', name: '' });
   const [seedingSamples, setSeedingSamples] = useState(false);
   const [switchingTelephony, setSwitchingTelephony] = useState(false);
@@ -3008,6 +3009,10 @@ export default function App() {
               providerStatus={providerStatus}
               ownedNumbers={ownedNumbers}
               clonedVoices={clonedVoices}
+              agents={agents}
+              agentSafety={agentSafety}
+              initialAgentId={prefillAgentId}
+              onClearInitialAgent={() => setPrefillAgentId('')}
               onSelectClonedVoice={handleSelectClonedVoice}
               contacts={contacts}
               callLogs={callLogs}
@@ -3069,6 +3074,7 @@ export default function App() {
           {activeTab === 'agents' && (
             <AgentsPanel
               workspace={workspace}
+              providerStatus={providerStatus}
               agents={agents}
               onSaveAgents={handleSaveAgentsList}
               safety={agentSafety}
@@ -3079,8 +3085,10 @@ export default function App() {
               ownedNumbers={ownedNumbers}
               contacts={contacts}
               callLogs={callLogs}
-              onStartTestCall={(phone, name) => {
+              getToken={getToken}
+              onStartTestCall={(phone, name, agentId) => {
                 setPrefillCall({ phone, name });
+                if (agentId) setPrefillAgentId(agentId);
                 navigateTo('dialer');
               }}
             />

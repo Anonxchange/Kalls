@@ -2,12 +2,24 @@ export type SelectableTelephonyCarrier = 'telnyx' | 'twilio' | 'signalwire';
 export type TelephonyProvider = SelectableTelephonyCarrier | 'plivo';
 export type LiveSpeechEngine = 'streaming-stt-tts' | 'speech-to-speech' | 'rvc-stream';
 export type VoiceProvider =
+  | 'deepgram-aura'
   | 'fish-audio'
   | 'cartesia'
   | 'elevenlabs'
   | 'self-hosted'
   | 'gemini-voice-design';
 export type BaseVoiceName = 'Puck' | 'Charon' | 'Kore' | 'Fenrir' | 'Zephyr';
+export type DeepgramAuraVoiceId =
+  | 'aura-2-thalia-en'
+  | 'aura-2-apollo-en'
+  | 'aura-2-athena-en'
+  | 'aura-2-orion-en'
+  | 'aura-2-andromeda-en'
+  | 'aura-2-zeus-en'
+  | 'aura-2-arcas-en'
+  | 'aura-2-luna-en';
+export type AgentSttProvider = 'deepgram' | 'assemblyai';
+export type AgentVoiceEngine = 'deepgram-aura' | 'cloned-voice';
 
 export type BrandAccentColor =
   | 'teal'
@@ -378,6 +390,9 @@ export interface VoiceAgentConfig {
   id: string;
   name: string;
   role: string;
+  voiceEngine?: AgentVoiceEngine;
+  auraVoiceModel?: DeepgramAuraVoiceId;
+  sttProvider?: AgentSttProvider;
   voiceName: string;
   voiceId?: string;
   phoneNumber: string;
@@ -385,6 +400,8 @@ export interface VoiceAgentConfig {
   instructions: string;
   language: string;
   fallbackAction: 'transfer_owner' | 'take_message' | 'send_sms_followup';
+  interruptionsEnabled?: boolean;
+  silenceTimeoutSec?: number;
   active: boolean;
   knowledge: VoiceAgentKnowledgeItem[];
   actions: VoiceAgentActionRule[];

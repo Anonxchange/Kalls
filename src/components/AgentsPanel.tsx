@@ -1,14 +1,20 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AgentSafetySettings,
+  AgentSttProvider,
+  AgentVoiceEngine,
   CallLog,
   ClonedVoice,
   Contact,
+  DeepgramAuraVoiceId,
   OutboundCampaignDraft,
   OwnedPhoneNumber,
+  ProviderStatus,
   VoiceAgentConfig,
   WorkspaceConfig,
 } from '../types';
+import { DEEPGRAM_AURA_VOICES, getDeepgramAuraVoiceLabel } from '../utils/workspaceExtras';
+import { readJsonResponse } from '../utils/http';
 import {
   AcousticWaveBar,
   DashDialerIcon,
@@ -27,6 +33,7 @@ import {
 
 interface AgentsPanelProps {
   workspace: WorkspaceConfig | null;
+  providerStatus: ProviderStatus | null;
   agents: VoiceAgentConfig[];
   onSaveAgents: (next: VoiceAgentConfig[]) => void;
   safety: AgentSafetySettings;
@@ -37,13 +44,25 @@ interface AgentsPanelProps {
   ownedNumbers: OwnedPhoneNumber[];
   contacts: Contact[];
   callLogs: CallLog[];
-  onStartTestCall: (phone: string, name: string) => void;
+  getToken: () => Promise<string>;
+  onStartTestCall: (phone: string, name: string, agentId?: string) => void;
 }
 
 type AgentEditorTab = 'setup' | 'knowledge' | 'actions' | 'logs';
 
+function base64ToBlobUrl(base64: string, mimeType: string): string {
+  const binary = window.atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const blob = new Blob([bytes], { type: mimeType || 'audio/mpeg' });
+  return URL.createObjectURL(blob);
+}
+
 export const AgentsPanel: React.FC<AgentsPanelProps> = ({
   workspace,
+  providerStatus,
   agents,
   onSaveAgents,
   safety,
@@ -54,6 +73,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
   ownedNumbers,
   contacts,
   callLogs,
+  getToken,
   onStartTestCall,
 }) => {
   const [selectedId, setSelectedId] = useState<string>(() => agents[0]?.id || '');
@@ -65,10 +85,14 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
   const [newKbKind, setNewKbKind] = useState<'file' | 'url' | 'faq'>('url');
   const [newKbDetail, setNewKbDetail] = useState('');
 
-  // Test chat preview
+  // Test chat preview (powered by server Deepgram Aura-2 + Gemini)
   const [testInput, setTestInput] = useState('');
   const [testMessages, setTestMessages] = useState<Array<{ from: 'agent' | 'caller'; text: string }>>([]);
   const [speakingPreview, setSpeakingPreview] = useState(false);
+  const [synthesizingPreview, setSynthesizingPreview] = useState(false);
+  const [activePreviewVoiceLabel, setActivePreviewVoiceLabel] = useState('');
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const objectUrlRef = useRef<string | null>(null);
 
   // Campaign scheduler
   const [campaignName, setCampaignName] = useState('');
@@ -96,6 +120,31 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
     return Array.from(nums);
   }, [workspace?.phoneNumber, ownedNumbers]);
 
+  const stopPreviewAudio = () => {
+    if (audioRef.current) {
+      try {
+        audioRef.current.pause();
+        audioRef.current.currentTime = 0;
+        audioRef.current.onended = null;
+        audioRef.current.onerror = null;
+      } catch {
+        // ignore
+      }
+      audioRef.current = null;
+    }
+    if (objectUrlRef.current) {
+      URL.revokeObjectURL(objectUrlRef.current);
+      objectUrlRef.current = null;
+    }
+    setSpeakingPreview(false);
+  };
+
+  useEffect(() => {
+    return () => {
+      stopPreviewAudio();
+    };
+  }, []);
+
   const updateSelectedAgent = (patch: Partial<VoiceAgentConfig>) => {
     if (!selectedAgent) return;
     const next = agents.map((a) =>
@@ -112,13 +161,20 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
       id: `agent-${Date.now()}`,
       name: `Voice Agent ${agents.length + 1}`,
       role: 'Customer support & intake',
-      voiceName: voiceOptions[0] || 'My Voice',
+      voiceEngine: 'deepgram-aura',
+      auraVoiceModel: 'aura-2-thalia-en',
+      sttProvider: providerStatus?.assemblyaiConfigured && !providerStatus?.deepgramConfigured
+        ? 'assemblyai'
+        : 'deepgram',
+      voiceName: 'Thalia (Deepgram Aura-2)',
       phoneNumber: phoneOptions[0] || 'Workspace default line',
       greeting: `Hi! Thank you for calling ${workspace?.brandName || workspace?.name || 'us'}. How can I help?`,
       instructions:
         'Be friendly, concise, and helpful. Capture the caller name and reason for calling.',
       language: 'English',
       fallbackAction: 'transfer_owner',
+      interruptionsEnabled: true,
+      silenceTimeoutSec: 1.0,
       active: false,
       knowledge: [],
       actions: [
@@ -135,7 +191,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
     onSaveAgents(next);
     setSelectedId(fresh.id);
     setEditorTab('setup');
-    setStatusMessage(`Created "${fresh.name}".`);
+    setStatusMessage(`Created "${fresh.name}" with Deepgram Aura-2 studio voice.`);
   };
 
   const handleAddKnowledge = (e: React.FormEvent) => {
@@ -170,39 +226,124 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
     });
   };
 
-  const speakPreviewLine = (text: string) => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(text);
-    utter.rate = 1.02;
-    utter.onstart = () => setSpeakingPreview(true);
-    utter.onend = () => setSpeakingPreview(false);
-    utter.onerror = () => setSpeakingPreview(false);
-    window.speechSynthesis.speak(utter);
+  const buildRuntimePayload = (agent: VoiceAgentConfig) => {
+    const matchedClone = clonedVoices.find((v) => v.name === agent.voiceName);
+    return {
+      id: agent.id,
+      name: agent.name,
+      role: agent.role,
+      greeting: agent.greeting,
+      instructions: agent.instructions,
+      language: agent.language,
+      sttProvider: agent.sttProvider || 'deepgram',
+      voiceEngine: agent.voiceEngine || 'deepgram-aura',
+      auraVoiceModel: agent.auraVoiceModel || 'aura-2-thalia-en',
+      voiceProvider: matchedClone?.voiceProvider || workspace?.voiceProvider,
+      voiceId: matchedClone?.voiceId || workspace?.voiceId,
+      baseVoiceName: matchedClone?.baseVoiceName || workspace?.baseVoiceName || 'Charon',
+      interruptionsEnabled: agent.interruptionsEnabled ?? true,
+      silenceTimeoutSec: agent.silenceTimeoutSec ?? 1.0,
+      knowledge: agent.knowledge.map((k) => ({ label: k.label, detail: k.detail })),
+      announceAi: safety.announceAi,
+    };
   };
 
-  const handleStopSpeak = () => {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
+  const playServerAudioBase64 = (audioBase64: string, mimeType: string) => {
+    stopPreviewAudio();
+    if (!audioBase64) return;
+    try {
+      const url = base64ToBlobUrl(audioBase64, mimeType || 'audio/mpeg');
+      objectUrlRef.current = url;
+      const audio = new Audio(url);
+      audio.volume = 0.96;
+      audioRef.current = audio;
+      setSpeakingPreview(true);
+      audio.onended = () => {
+        stopPreviewAudio();
+      };
+      audio.onerror = () => {
+        stopPreviewAudio();
+      };
+      audio.play().catch(() => {
+        stopPreviewAudio();
+      });
+    } catch {
+      stopPreviewAudio();
     }
-    setSpeakingPreview(false);
   };
 
-  const handleSendTestMessage = (e: React.FormEvent) => {
+  const callAgentVoiceApi = async (params: {
+    mode: 'greeting' | 'audition' | 'reply';
+    callerText?: string;
+    history?: Array<{ from: 'agent' | 'caller'; text: string }>;
+  }) => {
+    if (!selectedAgent) return null;
+    stopPreviewAudio();
+    setSynthesizingPreview(true);
+    try {
+      const token = await getToken();
+      const resp = await fetch('/api/agents/respond', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          mode: params.mode,
+          callerText: params.callerText,
+          history: params.history,
+          agentConfig: buildRuntimePayload(selectedAgent),
+        }),
+      });
+      const data = await readJsonResponse<{
+        ok?: boolean;
+        reply?: string;
+        audioBase64?: string;
+        mimeType?: string;
+        provider?: string;
+        voiceModel?: string;
+        error?: string;
+      }>(resp);
+      if (!resp.ok) {
+        throw new Error(data.error || 'Could not synthesize agent voice.');
+      }
+      if (data.voiceModel) {
+        setActivePreviewVoiceLabel(
+          data.provider === 'deepgram-aura'
+            ? getDeepgramAuraVoiceLabel(data.voiceModel)
+            : `${selectedAgent.voiceName} (Cloned)`,
+        );
+      }
+      if (data.audioBase64) {
+        playServerAudioBase64(data.audioBase64, data.mimeType || 'audio/mpeg');
+      } else {
+        setStatusMessage('Deepgram API key is required on the server to play studio Aura-2 audio.');
+      }
+      return data;
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Agent audio preview failed.');
+      return null;
+    } finally {
+      setSynthesizingPreview(false);
+    }
+  };
+
+  const handleSendTestMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedAgent || !testInput.trim()) return;
+    if (!selectedAgent || !testInput.trim() || synthesizingPreview) return;
     const question = testInput.trim();
-    const kbHint = selectedAgent.knowledge[0]?.detail;
-    const reply = kbHint
-      ? `Thanks for asking! Based on our workspace info (${kbHint}), I can help arrange that right away. Would you like me to text you the confirmation details?`
-      : `Of course — I can help with "${question}". Let me note your details and follow up on ${selectedAgent.phoneNumber}.`;
-    setTestMessages((prev) => [
-      ...prev.slice(-4),
-      { from: 'caller', text: question },
-      { from: 'agent', text: reply },
-    ]);
+    const nextHistory = [...testMessages.slice(-6), { from: 'caller' as const, text: question }];
+    setTestMessages(nextHistory);
     setTestInput('');
-    speakPreviewLine(reply);
+
+    const data = await callAgentVoiceApi({
+      mode: 'reply',
+      callerText: question,
+      history: nextHistory,
+    });
+    if (data?.reply) {
+      setTestMessages((prev) => [...prev.slice(-6), { from: 'agent', text: data.reply! }]);
+    }
   };
 
   const handleScheduleCampaign = (e: React.FormEvent) => {
@@ -225,6 +366,10 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
     setStatusMessage(`Scheduled campaign "${draft.name}".`);
   };
 
+  const selectedVoiceEngine: AgentVoiceEngine = selectedAgent?.voiceEngine || 'deepgram-aura';
+  const selectedSttProvider: AgentSttProvider = selectedAgent?.sttProvider || 'deepgram';
+  const selectedAuraModel: DeepgramAuraVoiceId = selectedAgent?.auraVoiceModel || 'aura-2-thalia-en';
+
   return (
     <div className="rt-grid">
       {statusMessage && (
@@ -246,6 +391,11 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
         <div className="mb-4 flex-1">
           {agents.map((agent, idx) => {
             const isSel = selectedAgent?.id === agent.id;
+            const sttLabel = agent.sttProvider === 'assemblyai' ? 'AssemblyAI' : 'Deepgram';
+            const voiceShort =
+              agent.voiceEngine === 'cloned-voice'
+                ? agent.voiceName
+                : (DEEPGRAM_AURA_VOICES.find((v) => v.id === agent.auraVoiceModel)?.name || 'Thalia') + ' · Aura-2';
             return (
               <div
                 key={agent.id}
@@ -257,7 +407,9 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
                 <span className="rt-av">{getPersonInitials(agent.name)}</span>
                 <span className="rt-row-who">
                   <b>{agent.name}</b>
-                  <small>{agent.role}</small>
+                  <small>
+                    {sttLabel} · {voiceShort}
+                  </small>
                 </span>
                 <span className={`rt-tag ${agent.active ? 'rt-tag-ok' : ''}`}>
                   {agent.active ? 'Live' : 'Draft'}
@@ -283,10 +435,28 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
             <div>
               <h2 className="mb-0!">{selectedAgent.name}</h2>
               <p className="text-xs text-[#62678a]">
-                Voice: {selectedAgent.voiceName} · Line: {selectedAgent.phoneNumber}
+                {selectedSttProvider === 'assemblyai' ? 'AssemblyAI Agent STT' : 'Deepgram Nova-3 STT'} ·{' '}
+                {selectedVoiceEngine === 'cloned-voice'
+                  ? `Cloned: ${selectedAgent.voiceName}`
+                  : getDeepgramAuraVoiceLabel(selectedAuraModel)}{' '}
+                · Line: {selectedAgent.phoneNumber}
               </p>
             </div>
             <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  onStartTestCall(
+                    contacts[0]?.phone || '',
+                    contacts[0]?.name || selectedAgent.name,
+                    selectedAgent.id,
+                  )
+                }
+                className="rt-btn rt-btn-primary rt-btn-sm"
+              >
+                <DashDialerIcon size={14} />
+                Call with agent
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -349,6 +519,180 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
                 </div>
               </div>
 
+              {/* Deepgram & AssemblyAI Real-Time Voice Agent Runtime */}
+              <div className="rounded-2xl border border-[#140f45]/10 bg-[#f8f8fd] p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-[#140f45]">
+                      Real-time Call Agent Engine (Deepgram &amp; AssemblyAI)
+                    </p>
+                    <p className="text-[11px] text-[#62678a]">
+                      Production phone-call speech recognition + studio voice synthesis — works independently of voice cloning.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => updateSelectedAgent({ sttProvider: 'deepgram' })}
+                    className={`rounded-xl border p-2.5 text-left transition-all ${
+                      selectedSttProvider === 'deepgram'
+                        ? 'border-[#5b3df5] bg-white shadow-xs'
+                        : 'border-[#140f45]/10 bg-white/60 hover:bg-white'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[#140f45]">Deepgram Nova-3 / Flux</span>
+                      <span
+                        className={`text-[10px] font-semibold px-2 py-0.5 rounded-md ${
+                          providerStatus?.deepgramConfigured
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        {providerStatus?.deepgramConfigured ? 'Ready' : 'Key pending'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#62678a] mt-1">
+                      Ultra-low-latency streaming turn detection &amp; Aura-2 studio voice.
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => updateSelectedAgent({ sttProvider: 'assemblyai' })}
+                    className={`rounded-xl border p-2.5 text-left transition-all ${
+                      selectedSttProvider === 'assemblyai'
+                        ? 'border-[#5b3df5] bg-white shadow-xs'
+                        : 'border-[#140f45]/10 bg-white/60 hover:bg-white'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[#140f45]">AssemblyAI Agent v3</span>
+                      <span
+                        className={`text-[10px] font-semibold px-2 py-0.5 rounded-md ${
+                          providerStatus?.assemblyaiConfigured
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        {providerStatus?.assemblyaiConfigured ? 'Ready' : 'Key pending'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#62678a] mt-1">
+                      Universal-Streaming v3 multilingual turn-taking tuned for live phone calls.
+                    </p>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <div>
+                    <label className="rt-field-label">Voice engine</label>
+                    <select
+                      value={selectedVoiceEngine}
+                      onChange={(e) => {
+                        const nextEngine = e.target.value as AgentVoiceEngine;
+                        updateSelectedAgent({
+                          voiceEngine: nextEngine,
+                          voiceName:
+                            nextEngine === 'deepgram-aura'
+                              ? getDeepgramAuraVoiceLabel(selectedAuraModel)
+                              : voiceOptions[0] || 'My Voice',
+                        });
+                      }}
+                      className="rt-input"
+                    >
+                      <option value="deepgram-aura">Deepgram Aura-2 Studio Voice (Recommended)</option>
+                      <option value="cloned-voice">Workspace Cloned Voice</option>
+                    </select>
+                  </div>
+
+                  {selectedVoiceEngine === 'deepgram-aura' ? (
+                    <div>
+                      <div className="flex items-center justify-between">
+                        <label className="rt-field-label">Deepgram Aura-2 voice</label>
+                        <button
+                          type="button"
+                          disabled={synthesizingPreview}
+                          onClick={() => void callAgentVoiceApi({ mode: 'audition' })}
+                          className="text-[11px] font-semibold text-[#5b3df5] hover:underline disabled:opacity-50"
+                        >
+                          {synthesizingPreview ? 'Loading...' : 'Audition voice'}
+                        </button>
+                      </div>
+                      <select
+                        value={selectedAuraModel}
+                        onChange={(e) => {
+                          const model = e.target.value as DeepgramAuraVoiceId;
+                          updateSelectedAgent({
+                            auraVoiceModel: model,
+                            voiceName: getDeepgramAuraVoiceLabel(model),
+                          });
+                        }}
+                        className="rt-input"
+                      >
+                        {DEEPGRAM_AURA_VOICES.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.name} ({v.gender}) — {v.tone}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="rt-field-label">Cloned voice profile</label>
+                      <select
+                        value={selectedAgent.voiceName}
+                        onChange={(e) => updateSelectedAgent({ voiceName: e.target.value })}
+                        className="rt-input"
+                      >
+                        {voiceOptions.map((v) => (
+                          <option key={v} value={v}>
+                            {v}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-0.5">
+                  <div className="flex items-center justify-between rounded-xl border border-[#140f45]/10 bg-white px-3 py-2">
+                    <div>
+                      <p className="text-xs font-semibold text-[#140f45]">Natural barge-in</p>
+                      <p className="text-[11px] text-[#62678a]">Pause immediately when caller interrupts</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateSelectedAgent({
+                          interruptionsEnabled: !(selectedAgent.interruptionsEnabled ?? true),
+                        })
+                      }
+                      className={`rt-btn rt-btn-sm ${selectedAgent.interruptionsEnabled ?? true ? 'rt-btn-lime' : ''}`}
+                    >
+                      {selectedAgent.interruptionsEnabled ?? true ? 'On' : 'Off'}
+                    </button>
+                  </div>
+
+                  <div>
+                    <label className="rt-field-label">Turn-taking pause</label>
+                    <select
+                      value={String(selectedAgent.silenceTimeoutSec ?? 1.0)}
+                      onChange={(e) =>
+                        updateSelectedAgent({ silenceTimeoutSec: Number(e.target.value) || 1.0 })
+                      }
+                      className="rt-input"
+                    >
+                      <option value="0.6">Fast (0.6s — rapid Q&amp;A)</option>
+                      <option value="1">Balanced (1.0s — natural calls)</option>
+                      <option value="1.5">Patient (1.5s — complex intake)</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
               <div>
                 <label className="rt-field-label">First message (greeting)</label>
                 <input
@@ -362,28 +706,14 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
               <div>
                 <label className="rt-field-label">Instructions</label>
                 <textarea
-                  rows={4}
+                  rows={3}
                   value={selectedAgent.instructions}
                   onChange={(e) => updateSelectedAgent({ instructions: e.target.value })}
-                  className="rt-input min-h-[104px]"
+                  className="rt-input min-h-[88px]"
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="rt-field-label">Voice</label>
-                  <select
-                    value={selectedAgent.voiceName}
-                    onChange={(e) => updateSelectedAgent({ voiceName: e.target.value })}
-                    className="rt-input"
-                  >
-                    {voiceOptions.map((v) => (
-                      <option key={v} value={v}>
-                        {v}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="rt-field-label">Language</label>
                   <select
@@ -565,10 +895,15 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
         </div>
       )}
 
-      {/* Test your agent */}
+      {/* Test your agent — Live Deepgram Aura-2 studio preview */}
       <div className="rt-card rt-s4">
-        <h2>Test your agent</h2>
-        <AcousticWaveBar live={speakingPreview} bars={32} className="h-[64px]" />
+        <div className="flex items-center justify-between gap-2 mb-2">
+          <h2 className="mb-0!">Test your agent</h2>
+          <span className="text-[11px] font-medium text-[#62678a]">
+            {activePreviewVoiceLabel || getDeepgramAuraVoiceLabel(selectedAuraModel)}
+          </span>
+        </div>
+        <AcousticWaveBar live={speakingPreview || synthesizingPreview} bars={32} className="h-[64px]" />
         <div className="space-y-2 mb-3 max-h-[180px] overflow-y-auto">
           <div className="rounded-2xl bg-white/85 border border-[#e8e9f1] px-3 py-2 text-xs text-[#140f45]">
             {selectedAgent?.greeting || 'Hello, how can I help?'}
@@ -595,20 +930,25 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
             className="rt-input"
           />
           <div className="flex flex-wrap items-center gap-2">
-            <button type="submit" className="rt-btn rt-btn-sm">
+            <button
+              type="submit"
+              disabled={synthesizingPreview}
+              className="rt-btn rt-btn-sm disabled:opacity-60"
+            >
               <DashSendIcon size={14} />
-              Send test
+              {synthesizingPreview ? 'Speaking...' : 'Send test'}
             </button>
             {speakingPreview ? (
-              <button type="button" onClick={handleStopSpeak} className="rt-btn rt-btn-sm">
+              <button type="button" onClick={stopPreviewAudio} className="rt-btn rt-btn-sm">
                 <DashStopIcon size={14} />
                 Stop audio
               </button>
             ) : (
               <button
                 type="button"
-                onClick={() => speakPreviewLine(selectedAgent?.greeting || 'Hello, how can I help?')}
-                className="rt-btn rt-btn-sm"
+                disabled={synthesizingPreview}
+                onClick={() => void callAgentVoiceApi({ mode: 'greeting' })}
+                className="rt-btn rt-btn-sm disabled:opacity-60"
               >
                 <DashSpeakerIcon size={14} />
                 Hear greeting
@@ -620,12 +960,13 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
                 onStartTestCall(
                   contacts[0]?.phone || '',
                   contacts[0]?.name || selectedAgent?.name || 'Test Call',
+                  selectedAgent?.id,
                 )
               }
               className="rt-btn rt-btn-primary rt-btn-sm"
             >
               <DashDialerIcon size={14} />
-              Test call
+              Launch live call
             </button>
           </div>
         </form>

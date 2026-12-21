@@ -1,10 +1,34 @@
 import type {
   AgentSafetySettings,
   BusinessVerificationRecord,
+  DeepgramAuraVoiceId,
   OutboundCampaignDraft,
   SupportTicket,
   VoiceAgentConfig,
 } from '../types';
+
+export interface DeepgramAuraVoiceOption {
+  id: DeepgramAuraVoiceId;
+  name: string;
+  tone: string;
+  gender: 'Female' | 'Male';
+}
+
+export const DEEPGRAM_AURA_VOICES: DeepgramAuraVoiceOption[] = [
+  { id: 'aura-2-thalia-en', name: 'Thalia', tone: 'Warm executive · Reception & concierge', gender: 'Female' },
+  { id: 'aura-2-apollo-en', name: 'Apollo', tone: 'Calm confident · Sales & bookings', gender: 'Male' },
+  { id: 'aura-2-athena-en', name: 'Athena', tone: 'Crisp corporate · Operations & billing', gender: 'Female' },
+  { id: 'aura-2-orion-en', name: 'Orion', tone: 'Deep steady · Executive advisor', gender: 'Male' },
+  { id: 'aura-2-andromeda-en', name: 'Andromeda', tone: 'Friendly natural · Customer care', gender: 'Female' },
+  { id: 'aura-2-zeus-en', name: 'Zeus', tone: 'Authoritative clear · Dispatch & alerts', gender: 'Male' },
+  { id: 'aura-2-arcas-en', name: 'Arcas', tone: 'Conversational · Outbound follow-ups', gender: 'Male' },
+  { id: 'aura-2-luna-en', name: 'Luna', tone: 'Smooth empathetic · Healthcare & intake', gender: 'Female' },
+];
+
+export function getDeepgramAuraVoiceLabel(id?: string): string {
+  const match = DEEPGRAM_AURA_VOICES.find((v) => v.id === id);
+  return match ? `${match.name} (Deepgram Aura-2)` : 'Thalia (Deepgram Aura-2)';
+}
 
 const STORAGE_PREFIX = 'relaytone_ws_v1';
 
@@ -12,11 +36,24 @@ function storageKey(workspaceId: string, section: string): string {
   return `${STORAGE_PREFIX}:${workspaceId || 'default'}:${section}`;
 }
 
+function hydrateAgentDefaults(agent: VoiceAgentConfig, idx: number): VoiceAgentConfig {
+  const defaultAura: DeepgramAuraVoiceId = idx % 2 === 0 ? 'aura-2-thalia-en' : 'aura-2-apollo-en';
+  const defaultStt = idx % 2 === 0 ? 'deepgram' : 'assemblyai';
+  return {
+    ...agent,
+    voiceEngine: agent.voiceEngine || 'deepgram-aura',
+    auraVoiceModel: agent.auraVoiceModel || defaultAura,
+    sttProvider: agent.sttProvider || defaultStt,
+    interruptionsEnabled: agent.interruptionsEnabled ?? true,
+    silenceTimeoutSec: typeof agent.silenceTimeoutSec === 'number' ? agent.silenceTimeoutSec : 1.0,
+  };
+}
+
 export function createDefaultAgents(
   defaultVoiceName: string,
   defaultPhoneNumber: string,
 ): VoiceAgentConfig[] {
-  const voice = defaultVoiceName || 'My Voice';
+  const voice = defaultVoiceName || 'Thalia (Deepgram Aura-2)';
   const phone = defaultPhoneNumber || 'Unassigned line';
   const now = new Date().toISOString();
   return [
@@ -24,6 +61,9 @@ export function createDefaultAgents(
       id: 'agent-front-desk',
       name: 'Front desk',
       role: 'Answers incoming calls',
+      voiceEngine: 'deepgram-aura',
+      auraVoiceModel: 'aura-2-thalia-en',
+      sttProvider: 'deepgram',
       voiceName: voice,
       phoneNumber: phone,
       greeting: 'Hello, thanks for calling! How can I help you today?',
@@ -31,6 +71,8 @@ export function createDefaultAgents(
         'Greet callers warmly, answer business hours and service questions clearly, capture their name and callback number, and book appointments when requested.',
       language: 'English',
       fallbackAction: 'transfer_owner',
+      interruptionsEnabled: true,
+      silenceTimeoutSec: 1.0,
       active: true,
       knowledge: [
         {
@@ -74,13 +116,18 @@ export function createDefaultAgents(
       id: 'agent-bookings',
       name: 'Bookings',
       role: 'Confirms visits & reminders',
-      voiceName: voice,
+      voiceEngine: 'deepgram-aura',
+      auraVoiceModel: 'aura-2-apollo-en',
+      sttProvider: 'assemblyai',
+      voiceName: 'Apollo (Deepgram Aura-2)',
       phoneNumber: phone,
       greeting: 'Hi there! I am calling to confirm your upcoming visit.',
       instructions:
         'Confirm scheduled appointment times, offer to reschedule if the customer is busy, and send a short confirmation SMS afterward.',
       language: 'English',
       fallbackAction: 'send_sms_followup',
+      interruptionsEnabled: true,
+      silenceTimeoutSec: 1.0,
       active: false,
       knowledge: [
         {
@@ -113,7 +160,9 @@ export function loadWorkspaceAgents(
     const raw = localStorage.getItem(storageKey(workspaceId, 'agents'));
     if (raw) {
       const parsed = JSON.parse(raw) as VoiceAgentConfig[];
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed.map((agent, idx) => hydrateAgentDefaults(agent, idx));
+      }
     }
   } catch {
     // ignore storage errors

@@ -20,6 +20,8 @@ export function formatCallServerLabel(provider?: string | null): string {
 
 export function formatVoiceEngineLabel(provider?: string | null): string {
   switch ((provider || '').trim().toLowerCase()) {
+    case 'deepgram-aura':
+      return 'Deepgram Aura-2';
     case 'fish-audio':
       return 'Voice Engine HD';
     case 'cartesia':

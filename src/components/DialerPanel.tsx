@@ -30,16 +30,20 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import type {
+  AgentSafetySettings,
   CallLog,
   CallStatusEvent,
   ClonedVoice,
   Contact,
+  DeepgramAuraVoiceId,
   LiveSpeechEngine,
   OwnedPhoneNumber,
   ProviderStatus,
+  VoiceAgentConfig,
   VoiceScript,
   WorkspaceConfig,
 } from '../types';
+import { DEEPGRAM_AURA_VOICES, getDeepgramAuraVoiceLabel } from '../utils/workspaceExtras';
 import { blobToBase64, decodeBase64ToBytes, readJsonResponse } from '../utils/http';
 import {
   applyVoiceHighPassInPlace,
@@ -60,6 +64,10 @@ interface DialerPanelProps {
   providerStatus: ProviderStatus | null;
   ownedNumbers?: OwnedPhoneNumber[];
   clonedVoices?: ClonedVoice[];
+  agents?: VoiceAgentConfig[];
+  agentSafety?: AgentSafetySettings;
+  initialAgentId?: string;
+  onClearInitialAgent?: () => void;
   onSelectClonedVoice?: (voice: ClonedVoice) => Promise<void>;
   contacts: Contact[];
   callLogs: CallLog[];
@@ -188,6 +196,10 @@ export function DialerPanel({
   providerStatus,
   ownedNumbers = [],
   clonedVoices = [],
+  agents = [],
+  agentSafety,
+  initialAgentId,
+  onClearInitialAgent,
   onSelectClonedVoice,
   contacts,
   callLogs,
@@ -212,6 +224,37 @@ export function DialerPanel({
   const [contactName, setContactName] = useState(prefillName || '');
   const [scriptText, setScriptText] = useState('');
   const [livePhrase, setLivePhrase] = useState('');
+  const [callVoiceMode, setCallVoiceMode] = useState<'cloned' | 'deepgram-aura' | 'voice-agent'>(() =>
+    initialAgentId ? 'voice-agent' : 'cloned',
+  );
+  const [selectedAuraVoice, setSelectedAuraVoice] = useState<DeepgramAuraVoiceId>('aura-2-thalia-en');
+  const [selectedAgentId, setSelectedAgentId] = useState<string>(() => initialAgentId || agents[0]?.id || '');
+  const [agentLiveTurns, setAgentLiveTurns] = useState<Array<{ speaker: 'caller' | 'agent'; text: string }>>([]);
+
+  const selectedCallAgent = useMemo(
+    () => agents.find((a) => a.id === selectedAgentId) || agents[0] || null,
+    [agents, selectedAgentId],
+  );
+  const callVoiceModeRef = useRef(callVoiceMode);
+  const selectedAuraVoiceRef = useRef(selectedAuraVoice);
+  const selectedCallAgentRef = useRef(selectedCallAgent);
+  useEffect(() => {
+    callVoiceModeRef.current = callVoiceMode;
+    selectedAuraVoiceRef.current = selectedAuraVoice;
+    selectedCallAgentRef.current = selectedCallAgent;
+  }, [callVoiceMode, selectedAuraVoice, selectedCallAgent]);
+
+  useEffect(() => {
+    if (initialAgentId) {
+      setCallVoiceMode('voice-agent');
+      setSelectedAgentId(initialAgentId);
+      const target = agents.find((a) => a.id === initialAgentId);
+      if (target?.greeting) {
+        setScriptText(target.greeting);
+      }
+      onClearInitialAgent?.();
+    }
+  }, [initialAgentId, agents, onClearInitialAgent]);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'pstn' | 'local-preview'>('all');
   const [historyFromDate, setHistoryFromDate] = useState('');
@@ -1982,15 +2025,34 @@ export function DialerPanel({
         const token = await getToken();
         if (cancelled) return;
         const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const modeChoice = callVoiceModeRef.current;
+        const agentChoice = selectedCallAgentRef.current;
+        const effectiveVoiceProvider =
+          modeChoice === 'deepgram-aura'
+            ? 'deepgram-aura'
+            : modeChoice === 'voice-agent' && agentChoice && agentChoice.voiceEngine !== 'cloned-voice'
+              ? 'deepgram-aura'
+              : workspaceRef.current?.voiceProvider || '';
+        const effectiveVoiceId =
+          effectiveVoiceProvider === 'deepgram-aura'
+            ? modeChoice === 'voice-agent'
+              ? agentChoice?.auraVoiceModel || 'aura-2-thalia-en'
+              : selectedAuraVoiceRef.current
+            : workspaceRef.current?.voiceId || '';
+        const effectiveSttProvider =
+          modeChoice === 'voice-agent' && agentChoice?.sttProvider
+            ? agentChoice.sttProvider
+            : sttProviderRef.current;
+
         const params = new URLSearchParams({
           token,
           callSid,
           engine: liveEngineRef.current,
-          voiceProvider: workspaceRef.current?.voiceProvider || '',
-          voiceId: workspaceRef.current?.voiceId || '',
+          voiceProvider: effectiveVoiceProvider,
+          voiceId: effectiveVoiceId,
           baseVoiceName: workspaceRef.current?.baseVoiceName || 'Charon',
           mode: callMode,
-          sttProvider: sttProviderRef.current,
+          sttProvider: effectiveSttProvider,
           sttLanguage: sttLanguageRef.current,
           micControlMode: micControlModeRef.current,
         });
@@ -2007,15 +2069,15 @@ export function DialerPanel({
             JSON.stringify({
               type: 'config',
               engine: liveEngineRef.current,
-              voiceProvider: workspaceRef.current?.voiceProvider || '',
-              voiceId: workspaceRef.current?.voiceId || '',
+              voiceProvider: effectiveVoiceProvider,
+              voiceId: effectiveVoiceId,
               stylePrompt: workspaceRef.current?.voiceStylePrompt || '',
               baseVoiceName: workspaceRef.current?.baseVoiceName || 'Charon',
               monitorSelf: callMode === 'local-preview' || monitorSelfPstnRef.current,
               echoGuardEnabled:
                 callMode === 'pstn' && !headsetModeRef.current && echoGuardEnabledRef.current,
               s2sNoiseIsolation: s2sNoiseIsolationRef.current,
-              sttProvider: sttProviderRef.current,
+              sttProvider: effectiveSttProvider,
               sttLanguage: sttLanguageRef.current,
               micControlMode: micControlModeRef.current,
               keyterms: collectSttKeyterms(),
@@ -2070,7 +2132,13 @@ export function DialerPanel({
               sttLanguage?: string;
               keytermCount?: number;
             };
-            if (msg.type === 'ready') {
+            if (msg.type === 'agent_transcript' && msg.text) {
+              const speaker = (msg as { speaker?: 'caller' | 'agent' }).speaker === 'caller' ? 'caller' : 'agent';
+              setAgentLiveTurns((prev) => [...prev.slice(-11), { speaker, text: msg.text! }]);
+              if (speaker === 'agent') {
+                setLastSpokenText(msg.text);
+              }
+            } else if (msg.type === 'ready') {
               binaryPcmSupportedRef.current = Boolean(msg.binaryPcmSupported);
               if (typeof msg.deepgramConfigured === 'boolean') {
                 deepgramConfiguredRef.current = msg.deepgramConfigured;
@@ -2392,6 +2460,40 @@ export function DialerPanel({
       );
       const effectiveFromNumber =
         wsOwnedRecord?.phoneNumber || carrierOwned?.phoneNumber || undefined;
+      setAgentLiveTurns([]);
+      const usingAuraMode = callVoiceMode === 'deepgram-aura';
+      const usingAgentMode = callVoiceMode === 'voice-agent' && Boolean(selectedCallAgent);
+      const effectiveVoiceProvider =
+        usingAuraMode || (usingAgentMode && selectedCallAgent?.voiceEngine !== 'cloned-voice')
+          ? 'deepgram-aura'
+          : workspace?.voiceProvider;
+      const effectiveVoiceId =
+        effectiveVoiceProvider === 'deepgram-aura'
+          ? usingAgentMode
+            ? selectedCallAgent?.auraVoiceModel || 'aura-2-thalia-en'
+            : selectedAuraVoice
+          : workspace?.voiceId;
+      const agentPayload = usingAgentMode && selectedCallAgent
+        ? {
+            id: selectedCallAgent.id,
+            name: selectedCallAgent.name,
+            role: selectedCallAgent.role,
+            greeting: selectedCallAgent.greeting,
+            instructions: selectedCallAgent.instructions,
+            language: selectedCallAgent.language,
+            sttProvider: selectedCallAgent.sttProvider || 'deepgram',
+            voiceEngine: selectedCallAgent.voiceEngine || 'deepgram-aura',
+            auraVoiceModel: selectedCallAgent.auraVoiceModel || 'aura-2-thalia-en',
+            voiceProvider: workspace?.voiceProvider,
+            voiceId: workspace?.voiceId,
+            baseVoiceName: workspace?.baseVoiceName || 'Charon',
+            interruptionsEnabled: selectedCallAgent.interruptionsEnabled ?? true,
+            silenceTimeoutSec: selectedCallAgent.silenceTimeoutSec ?? 1.0,
+            knowledge: selectedCallAgent.knowledge.map((k) => ({ label: k.label, detail: k.detail })),
+            announceAi: agentSafety?.announceAi ?? true,
+          }
+        : undefined;
+
       const resp = await fetch('/api/calls/outbound', {
         method: 'POST',
         headers: {
@@ -2401,15 +2503,16 @@ export function DialerPanel({
         body: JSON.stringify({
           toPhone: dialPhone,
           fromNumber: effectiveFromNumber,
-          scriptText: scriptText.trim(),
+          scriptText: scriptText.trim() || (usingAgentMode ? selectedCallAgent?.greeting || '' : ''),
           audioBase64: openingAudio?.base64,
           mimeType: openingAudio?.mimeType,
           telephonyProvider: targetCarrier,
-          voiceProvider: workspace?.voiceProvider,
-          voiceId: workspace?.voiceId,
+          voiceProvider: effectiveVoiceProvider,
+          voiceId: effectiveVoiceId,
           stylePrompt: workspace?.voiceStylePrompt,
           baseVoiceName: workspace?.baseVoiceName,
           previewOnly,
+          agentConfig: agentPayload,
         }),
       });
       const data = await readJsonResponse<{
@@ -2518,6 +2621,17 @@ export function DialerPanel({
     }
     try {
       const token = await getToken();
+      const speakVoiceProvider =
+        callVoiceMode === 'deepgram-aura' ||
+        (callVoiceMode === 'voice-agent' && selectedCallAgent?.voiceEngine !== 'cloned-voice')
+          ? 'deepgram-aura'
+          : workspace?.voiceProvider;
+      const speakVoiceId =
+        speakVoiceProvider === 'deepgram-aura'
+          ? callVoiceMode === 'voice-agent'
+            ? selectedCallAgent?.auraVoiceModel || 'aura-2-thalia-en'
+            : selectedAuraVoice
+          : workspace?.voiceId;
       const resp = await fetch(`/api/calls/${encodeURIComponent(activeCall.providerCallId)}/speak`, {
         method: 'POST',
         headers: {
@@ -2526,8 +2640,8 @@ export function DialerPanel({
         },
         body: JSON.stringify({
           text: phrase,
-          voiceProvider: workspace?.voiceProvider,
-          voiceId: workspace?.voiceId,
+          voiceProvider: speakVoiceProvider,
+          voiceId: speakVoiceId,
           stylePrompt: workspace?.voiceStylePrompt,
           baseVoiceName: workspace?.baseVoiceName,
         }),
@@ -3828,14 +3942,54 @@ export function DialerPanel({
             </div>
           </div>
 
-          {clonedVoices.length > 0 && onSelectClonedVoice && (
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2.5 p-2.5 rounded-lg bg-[#f7f8fc] border border-[#140f45]/10">
+          {/* Call Voice & Autonomous Agent Selector (Cloned Voice · Deepgram Aura-2 · Deepgram/AssemblyAI Agent) */}
+          <div className="rounded-xl bg-[#f7f8fc] border border-[#140f45]/10 p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#140f45]">Call Voice &amp; Agent Mode</span>
+              <div className="inline-flex rounded-lg bg-white border border-[#140f45]/10 p-0.5 text-[11px] font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setCallVoiceMode('cloned')}
+                  className={`px-2.5 py-1 rounded-md transition-colors ${
+                    callVoiceMode === 'cloned'
+                      ? 'bg-[#140f45] text-white'
+                      : 'text-[#4e5478] hover:text-[#140f45]'
+                  }`}
+                >
+                  Cloned Voice
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCallVoiceMode('deepgram-aura')}
+                  className={`px-2.5 py-1 rounded-md transition-colors ${
+                    callVoiceMode === 'deepgram-aura'
+                      ? 'bg-[#140f45] text-white'
+                      : 'text-[#4e5478] hover:text-[#140f45]'
+                  }`}
+                >
+                  Deepgram Aura-2
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCallVoiceMode('voice-agent')}
+                  className={`px-2.5 py-1 rounded-md transition-colors ${
+                    callVoiceMode === 'voice-agent'
+                      ? 'bg-[#5b3df5] text-white'
+                      : 'text-[#4e5478] hover:text-[#140f45]'
+                  }`}
+                >
+                  AI Voice Agent
+                </button>
+              </div>
+            </div>
+
+            {callVoiceMode === 'cloned' && clonedVoices.length > 0 && onSelectClonedVoice && (
+              <div className="flex items-center justify-between gap-2.5">
                 <label
                   htmlFor="dialer-active-voice"
                   className="text-xs font-medium text-[#4e5478] shrink-0"
                 >
-                  Active Voice
+                  Active Cloned Voice
                 </label>
                 <select
                   id="dialer-active-voice"
@@ -3858,8 +4012,102 @@ export function DialerPanel({
                   ))}
                 </select>
               </div>
-            </div>
-          )}
+            )}
+
+            {callVoiceMode === 'deepgram-aura' && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2.5">
+                  <label
+                    htmlFor="dialer-aura-voice"
+                    className="text-xs font-medium text-[#4e5478] shrink-0"
+                  >
+                    Deepgram Studio Voice
+                  </label>
+                  <select
+                    id="dialer-aura-voice"
+                    value={selectedAuraVoice}
+                    onChange={(e) => setSelectedAuraVoice(e.target.value as DeepgramAuraVoiceId)}
+                    className="flex-1 min-w-0 h-8 px-2.5 text-xs font-medium bg-white border border-[#140f45]/10 rounded-md text-[#140f45] focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/25"
+                  >
+                    {DEEPGRAM_AURA_VOICES.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.name} ({v.gender}) — {v.tone}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <p className="text-[11px] text-[#62678a]">
+                  Calls speak directly in mature Deepgram Aura-2 studio audio — no voice cloning required.
+                </p>
+              </div>
+            )}
+
+            {callVoiceMode === 'voice-agent' && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2.5">
+                  <label
+                    htmlFor="dialer-agent-select"
+                    className="text-xs font-medium text-[#4e5478] shrink-0"
+                  >
+                    Autonomous Agent
+                  </label>
+                  <select
+                    id="dialer-agent-select"
+                    value={selectedCallAgent?.id || ''}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setSelectedAgentId(nextId);
+                      const picked = agents.find((a) => a.id === nextId);
+                      if (picked?.greeting) setScriptText(picked.greeting);
+                    }}
+                    className="flex-1 min-w-0 h-8 px-2.5 text-xs font-medium bg-white border border-[#140f45]/10 rounded-md text-[#140f45] focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/25"
+                  >
+                    {agents.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name} · {a.sttProvider === 'assemblyai' ? 'AssemblyAI' : 'Deepgram'} ·{' '}
+                        {a.voiceEngine === 'cloned-voice'
+                          ? a.voiceName
+                          : getDeepgramAuraVoiceLabel(a.auraVoiceModel)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                {selectedCallAgent && (
+                  <p className="text-[11px] text-[#4e5478]">
+                    <strong>{selectedCallAgent.name}</strong> listens via{' '}
+                    <strong>
+                      {selectedCallAgent.sttProvider === 'assemblyai'
+                        ? 'AssemblyAI Agent v3'
+                        : 'Deepgram Nova-3'}
+                    </strong>{' '}
+                    and replies autonomously in{' '}
+                    <strong>
+                      {selectedCallAgent.voiceEngine === 'cloned-voice'
+                        ? selectedCallAgent.voiceName
+                        : getDeepgramAuraVoiceLabel(selectedCallAgent.auraVoiceModel)}
+                    </strong>
+                    .
+                  </p>
+                )}
+                {agentLiveTurns.length > 0 && (
+                  <div className="mt-2 rounded-lg bg-white border border-[#140f45]/10 p-2.5 max-h-36 overflow-y-auto space-y-1.5">
+                    {agentLiveTurns.map((turn, idx) => (
+                      <div key={idx} className="text-[11px] leading-snug">
+                        <span
+                          className={`font-semibold mr-1.5 ${
+                            turn.speaker === 'agent' ? 'text-[#5b3df5]' : 'text-[#140f45]'
+                          }`}
+                        >
+                          {turn.speaker === 'agent' ? selectedCallAgent?.name || 'Agent' : 'Caller'}:
+                        </span>
+                        <span className="text-[#4e5478]">{turn.text}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
 
           {errorMsg && (
             <div className="flex items-start gap-2.5 p-3 rounded-lg bg-rose-50 border border-rose-200 text-sm text-rose-800">
