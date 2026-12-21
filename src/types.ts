@@ -359,12 +359,86 @@ export interface CallStatusEvent {
   provider?: string;
 }
 
+export interface VoiceAgentKnowledgeItem {
+  id: string;
+  label: string;
+  kind: 'file' | 'url' | 'faq';
+  detail: string;
+  addedAt: string;
+}
+
+export interface VoiceAgentActionRule {
+  id: string;
+  label: string;
+  description: string;
+  enabled: boolean;
+}
+
+export interface VoiceAgentConfig {
+  id: string;
+  name: string;
+  role: string;
+  voiceName: string;
+  voiceId?: string;
+  phoneNumber: string;
+  greeting: string;
+  instructions: string;
+  language: string;
+  fallbackAction: 'transfer_owner' | 'take_message' | 'send_sms_followup';
+  active: boolean;
+  knowledge: VoiceAgentKnowledgeItem[];
+  actions: VoiceAgentActionRule[];
+  updatedAt: string;
+}
+
+export interface AgentSafetySettings {
+  announceAi: boolean;
+  recordingConsent: boolean;
+  honorOptOut: boolean;
+  dailySpendCapUsd: number;
+}
+
+export interface OutboundCampaignDraft {
+  id: string;
+  name: string;
+  agentId: string;
+  audience: string;
+  scheduleLabel: string;
+  status: 'scheduled' | 'paused' | 'draft';
+  createdAt: string;
+}
+
+export interface BusinessVerificationRecord {
+  status: 'not_submitted' | 'in_review' | 'verified';
+  legalName: string;
+  country: string;
+  registrationNumber: string;
+  website: string;
+  address: string;
+  documentName: string;
+  submittedAt?: string;
+}
+
+export interface SupportTicket {
+  id: string;
+  topic: string;
+  subject: string;
+  email: string;
+  message: string;
+  status: 'open' | 'answered' | 'resolved';
+  createdAt: string;
+}
+
 export type ActiveTab =
+  | 'home'
   | 'dialer'
   | 'sms'
-  | 'voice'
-  | 'numbers'
   | 'contacts'
+  | 'agents'
+  | 'voice'
+  | 'account'
+  | 'business'
+  | 'numbers'
   | 'branding'
   | 'staff'
   | 'stack';

@@ -1,26 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Phone,
-  PhoneIncoming,
-  PhoneOff,
-  MessageSquare,
-  Mic,
-  CreditCard,
-  Users,
-  Shield,
-  SlidersHorizontal,
-  LogOut,
-  Menu,
-  X,
-  Sparkles,
-  AlertTriangle,
-  Palette,
-  Globe,
-  Bell,
-  BellOff,
-  BellRing,
-} from 'lucide-react';
-import {
   getBrowserNotificationPermission,
   isBrowserNotificationEnabled,
   isBrowserNotificationPromptDismissed,
@@ -47,31 +26,67 @@ import {
   TurnstileWidget,
 } from './components/TurnstileWidget';
 import { RelaytoneBrandMark } from './components/LandingIcons';
+import {
+  DashAccountIcon,
+  DashAgentsIcon,
+  DashAlertIcon,
+  DashBellIcon,
+  DashBellOffIcon,
+  DashBellRingIcon,
+  DashBrandIcon,
+  DashBusinessIcon,
+  DashCloseIcon,
+  DashContactsIcon,
+  DashDialerIcon,
+  DashGlobeIcon,
+  DashHangupIcon,
+  DashHomeIcon,
+  DashIncomingIcon,
+  DashMenuIcon,
+  DashMessagesIcon,
+  DashNumbersIcon,
+  DashRatesIcon,
+  DashSearchIcon,
+  DashSignOutIcon,
+  DashSparkleIcon,
+  DashTeamIcon,
+  DashVoiceIcon,
+  DashWalletIcon,
+} from './components/DashboardIcons';
 import type {
   ActiveTab,
+  AgentSafetySettings,
   BaseVoiceName,
   BillingRateCard,
   BrandAccentColor,
+  BusinessVerificationRecord,
   CallLog,
   CallStatusEvent,
   CarrierBalanceSnapshot,
   ClonedVoice,
   Contact,
   IncomingCallEvent,
+  OutboundCampaignDraft,
   OwnedPhoneNumber,
   ProviderStatus,
   PublicPortalBranding,
   SelectableTelephonyCarrier,
   SmsMessage,
   StaffInvite,
+  SupportTicket,
   UsageLedgerEntry,
   UserNotification,
   UserWallet,
+  VoiceAgentConfig,
   VoiceScript,
   WalletAlertEvent,
   WorkspaceConfig,
   WorkspaceMember,
 } from './types';
+import { HomeDashboardPanel } from './components/HomeDashboardPanel';
+import { AgentsPanel } from './components/AgentsPanel';
+import { AccountSettingsPanel } from './components/AccountSettingsPanel';
+import { BusinessSupportPanel } from './components/BusinessSupportPanel';
 import { DialerPanel } from './components/DialerPanel';
 import { SmsInboxPanel } from './components/SmsInboxPanel';
 import { VoiceStudioPanel } from './components/VoiceStudioPanel';
@@ -83,6 +98,20 @@ import { BrandingSettingsPanel } from './components/BrandingSettingsPanel';
 import { LandingHomePage } from './components/LandingHomePage';
 import { readJsonResponse } from './utils/http';
 import { playHangupTone, startInboundRingtone, unlockAudio } from './utils/ringtone';
+import {
+  DEFAULT_SAFETY_SETTINGS,
+  DEFAULT_VERIFICATION,
+  loadAgentSafety,
+  loadBusinessVerification,
+  loadCampaigns,
+  loadSupportTickets,
+  loadWorkspaceAgents,
+  saveAgentSafety,
+  saveBusinessVerification,
+  saveCampaigns,
+  saveSupportTickets,
+  saveWorkspaceAgents,
+} from './utils/workspaceExtras';
 import {
   BRAND_THEME_LIST,
   applyDocumentBranding,
@@ -158,8 +187,17 @@ export default function App() {
     assignedSlug?: string;
   } | null>(null);
 
-  const [activeTab, setActiveTab] = useState<ActiveTab>('dialer');
+  const [activeTab, setActiveTab] = useState<ActiveTab>('home');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [alertsOpen, setAlertsOpen] = useState(false);
+  const taskInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [agents, setAgents] = useState<VoiceAgentConfig[]>([]);
+  const [agentSafety, setAgentSafety] = useState<AgentSafetySettings>(DEFAULT_SAFETY_SETTINGS);
+  const [campaigns, setCampaigns] = useState<OutboundCampaignDraft[]>([]);
+  const [businessVerification, setBusinessVerification] =
+    useState<BusinessVerificationRecord>(DEFAULT_VERIFICATION);
+  const [supportTickets, setSupportTickets] = useState<SupportTicket[]>([]);
 
   const [workspace, setWorkspace] = useState<WorkspaceConfig | null>(null);
   const [providerStatus, setProviderStatus] = useState<ProviderStatus | null>(null);
@@ -248,6 +286,38 @@ export default function App() {
   useEffect(() => {
     activeTabRef.current = activeTab;
   }, [activeTab]);
+
+  useEffect(() => {
+    if (!activeWorkspaceId) return;
+    setAgents(
+      loadWorkspaceAgents(
+        activeWorkspaceId,
+        workspaceRef.current?.voiceName || 'My Voice',
+        workspaceRef.current?.phoneNumber || '',
+      ),
+    );
+    setAgentSafety(loadAgentSafety(activeWorkspaceId));
+    setCampaigns(loadCampaigns(activeWorkspaceId));
+    setBusinessVerification(loadBusinessVerification(activeWorkspaceId));
+    setSupportTickets(loadSupportTickets(activeWorkspaceId));
+  }, [activeWorkspaceId]);
+
+  useEffect(() => {
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setActiveTab('home');
+        setMobileNavOpen(false);
+        setAlertsOpen(false);
+        setTimeout(() => taskInputRef.current?.focus(), 60);
+      } else if (e.key === 'Escape') {
+        setMobileNavOpen(false);
+        setAlertsOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onGlobalKeyDown);
+    return () => window.removeEventListener('keydown', onGlobalKeyDown);
+  }, []);
 
   useEffect(() => {
     incomingCallRef.current = incomingCall;
@@ -2397,25 +2467,114 @@ export default function App() {
     );
   }
 
-  const navItems: Array<{ id: ActiveTab; label: string; icon: typeof Phone }> = [
-    { id: 'dialer', label: 'My Dialer & Calls', icon: Phone },
-    { id: 'sms', label: 'Messages', icon: MessageSquare },
-    { id: 'voice', label: 'My Voice Studio', icon: Mic },
-    { id: 'numbers', label: 'My Numbers & Balance', icon: CreditCard },
-    { id: 'contacts', label: 'My Contacts', icon: Users },
-    { id: 'branding', label: 'My Brand & Subdomain', icon: Palette },
-    { id: 'staff', label: 'Team Access', icon: Shield },
-    { id: 'stack', label: 'Rates & Call Server', icon: SlidersHorizontal },
+  const navGroups: Array<{
+    group: string;
+    items: Array<{ id: ActiveTab; label: string; icon: React.ComponentType<{ size?: number; className?: string }> }>;
+  }> = [
+    {
+      group: 'Calling',
+      items: [
+        { id: 'home', label: 'Home', icon: DashHomeIcon },
+        { id: 'dialer', label: 'Dialer', icon: DashDialerIcon },
+        { id: 'sms', label: 'Messages', icon: DashMessagesIcon },
+        { id: 'contacts', label: 'Contacts', icon: DashContactsIcon },
+      ],
+    },
+    {
+      group: 'Build',
+      items: [
+        { id: 'agents', label: 'Agents', icon: DashAgentsIcon },
+        { id: 'voice', label: 'Voice', icon: DashVoiceIcon },
+      ],
+    },
+    {
+      group: 'Account',
+      items: [
+        { id: 'account', label: 'Account', icon: DashAccountIcon },
+        { id: 'business', label: 'Business', icon: DashBusinessIcon },
+        { id: 'numbers', label: 'Numbers', icon: DashNumbersIcon },
+        { id: 'branding', label: 'Brand', icon: DashBrandIcon },
+        { id: 'staff', label: 'Team', icon: DashTeamIcon },
+        { id: 'stack', label: 'Rates', icon: DashRatesIcon },
+      ],
+    },
   ];
 
+  const mobileTabItems: Array<{
+    id: ActiveTab;
+    label: string;
+    icon: React.ComponentType<{ size?: number; className?: string }>;
+  }> = [
+    { id: 'home', label: 'Home', icon: DashHomeIcon },
+    { id: 'dialer', label: 'Dialer', icon: DashDialerIcon },
+    { id: 'sms', label: 'Messages', icon: DashMessagesIcon },
+    { id: 'agents', label: 'Agents', icon: DashAgentsIcon },
+    { id: 'account', label: 'Account', icon: DashAccountIcon },
+  ];
+
+  const pageMeta: Record<ActiveTab, { title: string; subtitle: string }> = {
+    home: {
+      title: 'What would you like to do?',
+      subtitle: 'Jump into calls, texts and agents.',
+    },
+    dialer: {
+      title: 'Cloned-voice dialer',
+      subtitle: 'Call customers in your own voice.',
+    },
+    sms: {
+      title: 'SMS messages',
+      subtitle: 'Send and track texts from your business line.',
+    },
+    contacts: {
+      title: 'Contacts',
+      subtitle: 'The people you call and text.',
+    },
+    agents: {
+      title: 'Agents',
+      subtitle: 'Set up voice agents that answer calls for your business.',
+    },
+    voice: {
+      title: 'Voice studio',
+      subtitle: 'Manage your voices and ready-made scripts.',
+    },
+    account: {
+      title: 'Account settings',
+      subtitle: 'Your profile, security and alerts.',
+    },
+    business: {
+      title: 'Business and support',
+      subtitle: 'Register your business and get help.',
+    },
+    numbers: {
+      title: 'Numbers and balance',
+      subtitle: 'Your lines, credit and alerts.',
+    },
+    branding: {
+      title: 'Brand and subdomain',
+      subtitle: 'Make the portal look like your business.',
+    },
+    staff: {
+      title: 'Team access',
+      subtitle: 'Choose who can work in this account.',
+    },
+    stack: {
+      title: 'Rates and call server',
+      subtitle: 'See what calls and messages cost.',
+    },
+  };
+
   const activeTheme = getBrandTheme(workspace?.brandAccentColor);
+  const dashAccentHex =
+    workspace?.brandAccentColor && workspace.brandAccentColor !== 'teal'
+      ? activeTheme.swatchHex
+      : '#5b3df5';
   const displayBrandName = workspace?.brandName || workspace?.name || 'Relaytone';
   const displaySubdomain = workspace?.subdomainSlug
     ? workspace.portalBaseDomain
       ? `${workspace.subdomainSlug}.${workspace.portalBaseDomain}`
       : `${workspace.subdomainSlug}`
-    : '';
-  const activeLabel = navItems.find((n) => n.id === activeTab)?.label || 'My Dialer & Calls';
+    : 'relaytone.app';
+  const activeMeta = pageMeta[activeTab] || pageMeta.home;
   const activeLineDisplay = workspace?.phoneNumber || 'No number bought';
   const walletBalanceCents = wallet ? wallet.balanceCents : (workspace?.balanceCents ?? 0);
   const walletBalanceUsd =
@@ -2437,253 +2596,284 @@ export default function App() {
       portalBranding.slug.toLowerCase() !== workspace.subdomainSlug.toLowerCase(),
   );
 
-  return (
-    <div className="min-h-screen app-glass-canvas flex">
-      {mobileNavOpen && (
-        <div
-          aria-hidden="true"
-          onClick={() => setMobileNavOpen(false)}
-          className="fixed inset-0 z-20 bg-[#140f45]/25 backdrop-blur-xs lg:hidden"
+  const navigateTo = (tab: ActiveTab) => {
+    setActiveTab(tab);
+    setMobileNavOpen(false);
+    setAlertsOpen(false);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+
+  const handleSaveAgentsList = (next: VoiceAgentConfig[]) => {
+    setAgents(next);
+    if (activeWorkspaceId) saveWorkspaceAgents(activeWorkspaceId, next);
+  };
+
+  const handleSaveSafetyConfig = (next: AgentSafetySettings) => {
+    setAgentSafety(next);
+    if (activeWorkspaceId) saveAgentSafety(activeWorkspaceId, next);
+  };
+
+  const handleSaveCampaignList = (next: OutboundCampaignDraft[]) => {
+    setCampaigns(next);
+    if (activeWorkspaceId) saveCampaigns(activeWorkspaceId, next);
+  };
+
+  const handleSaveVerificationRecord = (next: BusinessVerificationRecord) => {
+    setBusinessVerification(next);
+    if (activeWorkspaceId) saveBusinessVerification(activeWorkspaceId, next);
+  };
+
+  const handleSaveSupportTickets = (next: SupportTicket[]) => {
+    setSupportTickets(next);
+    if (activeWorkspaceId) saveSupportTickets(activeWorkspaceId, next);
+  };
+
+  const renderBrandLockup = () => (
+    <button
+      type="button"
+      onClick={() => navigateTo('branding')}
+      className="rt-dash-brand"
+      title="Customize your personal brand & subdomain"
+    >
+      {isValidRasterLogoDataUrl(workspace?.brandLogoUrl) ? (
+        <img
+          src={workspace?.brandLogoUrl}
+          alt={displayBrandName}
+          className="w-8 h-8 rounded-lg object-cover border border-[#140f45]/10 shrink-0"
         />
+      ) : workspace?.brandName && workspace.brandName !== 'Relaytone' ? (
+        <div
+          className="w-8 h-8 rounded-lg flex items-center justify-center text-xs font-extrabold text-white shrink-0"
+          style={{ backgroundColor: '#140f45' }}
+        >
+          {getBrandInitials(displayBrandName)}
+        </div>
+      ) : (
+        <RelaytoneBrandMark size={32} className="shrink-0" />
       )}
-      <aside
-        className={`fixed inset-y-0 left-0 z-30 w-64 glass-sidebar flex flex-col transition-transform lg:static lg:translate-x-0 ${
-          mobileNavOpen ? 'translate-x-0' : '-translate-x-full'
-        }`}
-      >
-        <div className="h-16 px-4 border-b border-[#140f45]/[0.07] flex items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab('branding');
-              setMobileNavOpen(false);
-            }}
-            className="flex items-center gap-2.5 min-w-0 text-left group cursor-pointer"
-            title="Customize your personal brand & subdomain"
-          >
-            {isValidRasterLogoDataUrl(workspace?.brandLogoUrl) ? (
-              <img
-                src={workspace?.brandLogoUrl}
-                alt={displayBrandName}
-                className="w-8 h-8 rounded-lg object-cover border border-[#140f45]/10 shrink-0"
-              />
-            ) : workspace?.brandName ? (
-              <div
-                className={`w-8 h-8 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 ${activeTheme.badgeBg}`}
-              >
-                {getBrandInitials(displayBrandName)}
-              </div>
-            ) : (
-              <RelaytoneBrandMark size={32} className="shrink-0" />
-            )}
-            <div className="min-w-0">
-              <div className="font-display text-sm font-extrabold tracking-tight text-[#140f45] truncate group-hover:text-[#5b3df5] transition-colors">
-                {displayBrandName}
-              </div>
-              {displaySubdomain && (
-                <div className="text-[11px] font-mono text-[#6a7099] truncate">
-                  {displaySubdomain}
-                </div>
-              )}
-            </div>
-          </button>
-          <button
-            type="button"
-            onClick={() => setMobileNavOpen(false)}
-            className="lg:hidden p-1.5 text-[#5c628a] hover:text-[#140f45] shrink-0"
-            aria-label="Close navigation"
-          >
-            <X className="w-5 h-5" />
-          </button>
+      <span className="rt-dash-brand-text">
+        <b className="rt-dash-brand-name">{displayBrandName}</b>
+        <small className="rt-dash-brand-sub">{displaySubdomain}</small>
+      </span>
+    </button>
+  );
+
+  return (
+    <div
+      className={`rt-dash-shell ${mobileNavOpen ? 'nav-open' : ''}`}
+      style={{ '--rt-vio': dashAccentHex } as React.CSSProperties}
+    >
+      {/* Left Fixed Frosted White-Glass Sidebar */}
+      <aside className="rt-dash-aside" aria-label="Workspace navigation">
+        <div className="flex items-center justify-between gap-1">
+          {renderBrandLockup()}
+          {mobileNavOpen && (
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(false)}
+              className="p-1.5 text-[#62678a] hover:text-[#140f45] cursor-pointer md:hidden"
+              aria-label="Close navigation"
+            >
+              <DashCloseIcon size={18} />
+            </button>
+          )}
         </div>
 
-        <nav className="flex-1 p-3 space-y-1">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setActiveTab(item.id);
-                  setMobileNavOpen(false);
-                }}
-                className={`w-full h-10 px-3 flex items-center gap-3 text-sm font-medium rounded-xl transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                  active
-                    ? `${activeTheme.softBg} ${activeTheme.softText} font-semibold ring-1 ring-inset ring-[#5b3df5]/15`
-                    : 'text-[#4e5478] hover:bg-[#f4f5fb] hover:text-[#140f45]'
-                }`}
-              >
-                <Icon className={`w-4 h-4 shrink-0 ${active ? activeTheme.iconText : 'text-[#7c82a8]'}`} />
-                <span className="flex-1 text-left">{item.label}</span>
-                {item.id === 'numbers' && unreadAlertCount > 0 && (
-                  <span className="text-[11px] font-mono tabular-nums font-bold text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded-full">
-                    {unreadAlertCount}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+        <button
+          type="button"
+          onClick={() => {
+            navigateTo('home');
+            setTimeout(() => taskInputRef.current?.focus(), 60);
+          }}
+          className="rt-dash-find"
+        >
+          <span className="inline-flex items-center gap-2 truncate">
+            <DashSearchIcon size={15} />
+            <span className="truncate">Search or start a task</span>
+          </span>
+          <kbd>Ctrl K</kbd>
+        </button>
+
+        <nav className="rt-dash-nav" aria-label="Main">
+          {navGroups.map(({ group, items }) => (
+            <div key={group}>
+              <div className="rt-dash-grp">{group}</div>
+              {items.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => navigateTo(item.id)}
+                    className={`rt-dash-link ${active ? 'on' : ''}`}
+                    aria-current={active ? 'page' : undefined}
+                  >
+                    <Icon size={18} className="shrink-0" />
+                    <span className="flex-1 truncate">{item.label}</span>
+                    {item.id === 'numbers' && unreadAlertCount > 0 && (
+                      <span className="text-[11px] font-mono tabular-nums font-bold text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded-full">
+                        {unreadAlertCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
         </nav>
 
-        <div className="p-4 border-t border-[#140f45]/[0.07] space-y-1.5 text-xs text-[#6a7099] bg-[#fafbfe]">
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-semibold text-[#140f45] truncate">
-              {workspace?.voiceName || 'My Voice'}
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('numbers');
-                setMobileNavOpen(false);
-              }}
-              className={`font-mono tabular-nums font-bold hover:underline shrink-0 cursor-pointer ${
-                isZeroBalance
-                  ? 'text-rose-700'
-                  : isLowBalance
-                    ? 'text-amber-700'
-                    : activeTheme.iconText
-              }`}
-            >
-              {balanceDisplay}
-            </button>
-          </div>
-          <div className="truncate font-mono tabular-nums text-[#6a7099]">
-            {workspace?.phoneNumber
-              ? `Private Line · ${activeLineDisplay}`
-              : providerStatus?.activeTelephonyProvider
-                ? `${formatCallServerLabel(providerStatus.activeTelephonyProvider)} · ${activeLineDisplay}`
-                : 'Relaytone Voice Studio'}
-          </div>
-        </div>
+        <button
+          type="button"
+          onClick={() => navigateTo('numbers')}
+          className="rt-dash-credit"
+          title="View prepaid wallet balance and dedicated phone numbers"
+        >
+          <small>Balance</small>
+          <b
+            className={
+              isZeroBalance ? 'text-rose-700' : isLowBalance ? 'text-amber-700' : ''
+            }
+          >
+            {balanceDisplay}
+          </b>
+          <span>Add funds</span>
+        </button>
       </aside>
 
-      <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-20 h-16 glass-header px-4 sm:px-6 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileNavOpen(true)}
-              className="lg:hidden p-2 -ml-2 text-[#4e5478] hover:text-[#140f45]"
-              aria-label="Open navigation"
-            >
-              <Menu className="w-5 h-5" />
-            </button>
-            <div className="text-sm text-[#6a7099] truncate">
-              <span>{displayBrandName}</span>
-              <span className="mx-2 text-[#140f45]/20">/</span>
-              <span className="font-display font-bold text-[#140f45]">{activeLabel}</span>
-            </div>
+      {/* Mobile Drawer Scrim */}
+      <div
+        className="rt-scrim"
+        aria-hidden="true"
+        onClick={() => setMobileNavOpen(false)}
+      />
+
+      {/* Mobile Sticky Top Header */}
+      <div className="rt-mtop">
+        <button
+          type="button"
+          onClick={() => setMobileNavOpen(true)}
+          className="rt-bell-btn"
+          aria-label="Open menu"
+          aria-expanded={mobileNavOpen}
+        >
+          <DashMenuIcon size={19} />
+        </button>
+        {renderBrandLockup()}
+        <button
+          type="button"
+          onClick={() => navigateTo('numbers')}
+          className={`rt-tag cursor-pointer border-0 ${
+            isZeroBalance ? 'bg-rose-100! text-rose-800!' : isLowBalance ? 'rt-tag-warn' : ''
+          }`}
+        >
+          {balanceDisplay}
+        </button>
+        <button
+          type="button"
+          onClick={() => setAlertsOpen((o) => !o)}
+          className="rt-bell-btn"
+          aria-label="Notifications"
+          aria-expanded={alertsOpen}
+        >
+          {notifPermission === 'granted' && notifEnabled ? (
+            <DashBellRingIcon size={18} />
+          ) : notifPermission === 'denied' || (notifPermission === 'granted' && !notifEnabled) ? (
+            <DashBellOffIcon size={18} />
+          ) : (
+            <DashBellIcon size={18} />
+          )}
+          {(unreadAlertCount > 0 || notifPermission === 'default') && (
+            <span className="rt-bell-dot" aria-hidden="true" />
+          )}
+        </button>
+      </div>
+
+      {/* Main Frosted Content Area */}
+      <main className="rt-dash-main">
+        <header className="rt-dash-top">
+          <div>
+            <h1>{activeMeta.title}</h1>
+            <p>{activeMeta.subtitle}</p>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="rt-dash-top-actions">
             {contacts.length === 0 && scripts.length === 0 && (
               <button
                 type="button"
                 onClick={handleLoadSamples}
                 disabled={seedingSamples}
-                className={`hidden sm:inline-flex h-9 px-3 items-center gap-1.5 text-xs font-semibold rounded-xl border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${activeTheme.softBg} ${activeTheme.softText} ${activeTheme.softHover} ${activeTheme.borderSoft}`}
+                className="rt-btn rt-btn-sm"
               >
-                <Sparkles className="w-3.5 h-3.5" />
-                {seedingSamples ? 'Loading...' : 'Load Sample Contacts & Scripts'}
+                <DashSparkleIcon size={15} className="text-[#5b3df5]" />
+                {seedingSamples ? 'Loading...' : 'Load sample data'}
               </button>
             )}
 
             <button
               type="button"
-              onClick={() => setActiveTab('numbers')}
-              className={`h-9 px-3 inline-flex items-center gap-1.5 text-xs font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              onClick={() => navigateTo('numbers')}
+              className={`rt-btn ${
                 isZeroBalance
-                  ? 'text-rose-800 bg-rose-50 hover:bg-rose-100 border border-rose-200'
+                  ? 'border-rose-300! bg-rose-50! text-rose-800!'
                   : isLowBalance
-                    ? 'text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200'
-                    : 'text-[#140f45] glass-control hover:bg-[#f6f7fc]'
+                    ? 'border-amber-300! bg-amber-50! text-amber-900!'
+                    : ''
               }`}
               title="View prepaid wallet balance and owned phone numbers"
             >
-              <CreditCard
-                className={`w-3.5 h-3.5 ${
-                  isZeroBalance
-                    ? 'text-rose-600'
-                    : isLowBalance
-                      ? 'text-amber-600'
-                      : activeTheme.iconText
-                }`}
-              />
-              <span className="font-mono tabular-nums font-bold">{balanceDisplay}</span>
-              {isZeroBalance && <span className="text-[11px] font-semibold">· Empty</span>}
-              {!isZeroBalance && isLowBalance && (
-                <span className="text-[11px] font-semibold">· Low</span>
-              )}
+              <DashWalletIcon size={16} className="text-[#5b3df5]" />
+              <span className="font-mono tabular-nums">Balance {balanceDisplay}</span>
             </button>
 
             <button
               type="button"
-              onClick={handleHeaderBellClick}
-              className={`relative h-9 w-9 inline-flex items-center justify-center rounded-xl transition-colors shrink-0 cursor-pointer ${
-                notifPermission === 'granted' && notifEnabled
-                  ? 'glass-control hover:bg-[#f6f7fc] text-[#140f45]'
-                  : 'glass-control hover:bg-[#f6f7fc] text-[#6a7099]'
-              }`}
-              title={
-                notifPermission === 'granted'
-                  ? notifEnabled
-                    ? 'Browser notifications on — click to mute'
-                    : 'Browser notifications muted — click to enable'
-                  : notifPermission === 'denied'
-                    ? 'Browser notifications blocked in site settings'
-                    : notifPermission === 'unsupported'
-                      ? 'Browser notifications unavailable in this window'
-                      : 'Enable browser notifications'
-              }
-              aria-label="Browser notifications"
+              onClick={() => setAlertsOpen((o) => !o)}
+              className="rt-bell-btn"
+              aria-label="Notifications"
+              aria-expanded={alertsOpen}
             >
               {notifPermission === 'granted' && notifEnabled ? (
-                <BellRing className={`w-4 h-4 ${activeTheme.iconText}`} />
+                <DashBellRingIcon size={18} className="text-[#5b3df5]" />
               ) : notifPermission === 'denied' || (notifPermission === 'granted' && !notifEnabled) ? (
-                <BellOff className="w-4 h-4" />
+                <DashBellOffIcon size={18} />
               ) : (
-                <Bell className="w-4 h-4" />
+                <DashBellIcon size={18} />
               )}
-              {notifPermission === 'default' && (
-                <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#5b3df5]" />
+              {(unreadAlertCount > 0 || notifPermission === 'default') && (
+                <span className="rt-bell-dot" aria-hidden="true" />
               )}
             </button>
 
             <button
               type="button"
-              onClick={() => setActiveTab('dialer')}
-              className={`h-9 px-3.5 inline-flex items-center gap-1.5 text-xs font-bold rounded-xl transition-all whitespace-nowrap shrink-0 cursor-pointer shadow-2xs ${activeTheme.primaryBg} ${activeTheme.primaryHover} ${activeTheme.primaryText}`}
+              onClick={() => navigateTo('dialer')}
+              className="rt-btn rt-btn-primary"
             >
-              <Phone className="w-3.5 h-3.5" />
-              New Call
+              <DashDialerIcon size={16} />
+              New call
             </button>
-
-            <div className="hidden md:flex items-center gap-2 text-xs text-[#4e5478] pl-2.5 border-l border-[#140f45]/10">
-              <span className="max-w-[160px] truncate">{user.email}</span>
-              <span className="text-[#7c82a8]">({isOwner ? 'Owner' : 'Member'})</span>
-            </div>
 
             <button
               type="button"
               onClick={handleSignOut}
-              className="h-9 px-2.5 inline-flex items-center gap-1.5 text-xs font-semibold text-[#2d325a] hover:text-[#140f45] glass-control hover:bg-[#f6f7fc] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              title="Sign out"
+              className="rt-btn rt-btn-sm"
+              title={`Sign out (${user.email})`}
             >
-              <LogOut className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Sign Out</span>
+              <DashSignOutIcon size={15} />
+              Sign out
             </button>
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto space-y-5">
+        {/* System Status & Wallet Banners (All Preserved) */}
+        <div className="space-y-4 mb-5">
           {viewingDifferentSubdomain &&
             workspace?.portalUrl &&
             /^https?:\/\//i.test(workspace.portalUrl) && (
-            <div className="glass-card rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-[#4e5478]">
+            <div className="rt-card py-3.5! px-4! flex flex-wrap items-center justify-between gap-3 text-xs text-[#4e5478]">
               <div className="flex items-center gap-2">
-                <Globe className="w-4 h-4 text-[#5b3df5] shrink-0" />
+                <DashGlobeIcon size={18} className="text-[#5b3df5] shrink-0" />
                 <span>
                   You are signed in to your private portal <strong className="text-[#140f45]">{displayBrandName}</strong>. Your personal address is{' '}
                   <span className="font-mono font-semibold text-[#140f45]">{workspace.portalUrl}</span>.
@@ -2691,7 +2881,7 @@ export default function App() {
               </div>
               <a
                 href={workspace.portalUrl}
-                className={`h-7 px-3 inline-flex items-center font-bold rounded-lg ${activeTheme.primaryBg} ${activeTheme.primaryHover} ${activeTheme.primaryText}`}
+                className="rt-btn rt-btn-primary rt-btn-sm no-underline"
               >
                 Open My Subdomain
               </a>
@@ -2699,9 +2889,9 @@ export default function App() {
           )}
 
           {workspace && (!workspace.approved || workspace.approvalStatus !== 'approved') && (
-            <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="bg-amber-50/90 border border-amber-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-start gap-3">
-                <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                <DashAlertIcon size={20} className="text-amber-600 shrink-0 mt-0.5" />
                 <div className="space-y-1 text-xs text-amber-950">
                   <p className="font-display font-bold text-sm text-amber-950">Account Activation Pending</p>
                   <p className="leading-relaxed text-amber-900/90">
@@ -2712,7 +2902,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => void fetchWorkspaceData()}
-                className="h-8 px-3 text-xs font-semibold text-amber-950 bg-white border border-amber-300 hover:bg-amber-100 rounded-lg shrink-0 cursor-pointer"
+                className="rt-btn rt-btn-sm shrink-0"
               >
                 Check Status
               </button>
@@ -2721,15 +2911,16 @@ export default function App() {
 
           {(isLowBalance || liveWalletAlert?.exhausted) && wallet && (
             <div
-              className={`rounded-xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+              className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
                 isZeroBalance || liveWalletAlert?.exhausted
-                  ? 'bg-rose-50 border-rose-200 text-rose-950'
-                  : 'bg-amber-50 border-amber-200 text-amber-950'
+                  ? 'bg-rose-50/95 border-rose-200 text-rose-950'
+                  : 'bg-amber-50/95 border-amber-200 text-amber-950'
               }`}
             >
               <div className="flex items-start gap-3">
-                <AlertTriangle
-                  className={`w-5 h-5 shrink-0 mt-0.5 ${
+                <DashAlertIcon
+                  size={20}
+                  className={`shrink-0 mt-0.5 ${
                     isZeroBalance || liveWalletAlert?.exhausted ? 'text-rose-600' : 'text-amber-600'
                   }`}
                 />
@@ -2764,7 +2955,7 @@ export default function App() {
                     type="button"
                     disabled={quickTopupSubmitting}
                     onClick={() => void handleQuickRequestTopup()}
-                    className={`h-8 px-3 text-xs font-bold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                    className={`h-8 px-3.5 text-xs font-bold rounded-full transition-colors whitespace-nowrap cursor-pointer ${
                       isZeroBalance || liveWalletAlert?.exhausted
                         ? 'bg-rose-600 hover:bg-rose-700 text-white'
                         : 'bg-amber-600 hover:bg-amber-700 text-white'
@@ -2775,13 +2966,40 @@ export default function App() {
                 )}
                 <button
                   type="button"
-                  onClick={() => setActiveTab('numbers')}
-                  className="h-8 px-3 text-xs font-semibold bg-white border border-[#140f45]/15 text-[#140f45] hover:bg-[#f6f7fc] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                  onClick={() => navigateTo('numbers')}
+                  className="rt-btn rt-btn-sm"
                 >
                   Open Wallet
                 </button>
               </div>
             </div>
+          )}
+        </div>
+
+        {/* All 12 Workspace Screens */}
+        <div className="space-y-5">
+          {activeTab === 'home' && (
+            <HomeDashboardPanel
+              workspace={workspace}
+              callLogs={callLogs}
+              smsMessages={smsMessages}
+              contacts={contacts}
+              clonedVoices={clonedVoices}
+              ownedNumbers={ownedNumbers}
+              agents={agents}
+              verification={businessVerification}
+              balanceDisplay={balanceDisplay}
+              taskInputRef={taskInputRef}
+              onNavigate={navigateTo}
+              onQuickCall={(phone, name) => {
+                setPrefillCall({ phone, name });
+                navigateTo('dialer');
+              }}
+              onQuickSms={(phone, name) => {
+                setPrefillSms({ phone, name });
+                navigateTo('sms');
+              }}
+            />
           )}
 
           {activeTab === 'dialer' && (
@@ -2843,7 +3061,27 @@ export default function App() {
               onRefreshWorkspace={fetchWorkspaceData}
               onJumpToCall={(phone, name) => {
                 setPrefillCall({ phone, name });
-                setActiveTab('dialer');
+                navigateTo('dialer');
+              }}
+            />
+          )}
+
+          {activeTab === 'agents' && (
+            <AgentsPanel
+              workspace={workspace}
+              agents={agents}
+              onSaveAgents={handleSaveAgentsList}
+              safety={agentSafety}
+              onSaveSafety={handleSaveSafetyConfig}
+              campaigns={campaigns}
+              onSaveCampaigns={handleSaveCampaignList}
+              clonedVoices={clonedVoices}
+              ownedNumbers={ownedNumbers}
+              contacts={contacts}
+              callLogs={callLogs}
+              onStartTestCall={(phone, name) => {
+                setPrefillCall({ phone, name });
+                navigateTo('dialer');
               }}
             />
           )}
@@ -2899,6 +3137,30 @@ export default function App() {
                 await fetchWorkspaceData();
               }}
               onRefreshWorkspace={fetchWorkspaceData}
+            />
+          )}
+
+          {activeTab === 'account' && (
+            <AccountSettingsPanel
+              user={user}
+              workspace={workspace}
+              isOwner={isOwner}
+              notifPermission={notifPermission}
+              notifEnabled={notifEnabled}
+              onToggleBrowserNotif={handleHeaderBellClick}
+              onNavigate={navigateTo}
+              onSignOut={handleSignOut}
+            />
+          )}
+
+          {activeTab === 'business' && (
+            <BusinessSupportPanel
+              workspace={workspace}
+              userEmail={user.email}
+              verification={businessVerification}
+              onSaveVerification={handleSaveVerificationRecord}
+              tickets={supportTickets}
+              onSaveTickets={handleSaveSupportTickets}
             />
           )}
 
@@ -2959,11 +3221,11 @@ export default function App() {
               }}
               onCallContact={(phone, name) => {
                 setPrefillCall({ phone, name });
-                setActiveTab('dialer');
+                navigateTo('dialer');
               }}
               onSmsContact={(phone, name) => {
                 setPrefillSms({ phone, name });
-                setActiveTab('sms');
+                navigateTo('sms');
               }}
             />
           )}
@@ -3041,16 +3303,130 @@ export default function App() {
               settingUpTelnyx={settingUpTelnyx}
             />
           )}
-        </main>
-      </div>
+        </div>
+      </main>
 
+      {/* Mobile Fixed 5-Tab Bottom Navigation Bar */}
+      <nav className="rt-tabbar" aria-label="Quick navigation">
+        {mobileTabItems.map((item) => {
+          const Icon = item.icon;
+          const active = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => navigateTo(item.id)}
+              className={active ? 'on' : ''}
+              aria-current={active ? 'page' : undefined}
+            >
+              <Icon size={20} />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Floating Notifications Popover */}
+      {alertsOpen && (
+        <>
+          <div
+            aria-hidden="true"
+            onClick={() => setAlertsOpen(false)}
+            className="fixed inset-0 z-40"
+          />
+          <div
+            role="dialog"
+            aria-label="Notifications"
+            className="rt-alerts-popover"
+          >
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <h2 className="font-display text-sm font-extrabold text-[#140f45] m-0">
+                Notifications
+              </h2>
+              <button
+                type="button"
+                onClick={() => setAlertsOpen(false)}
+                className="p-1 text-[#62678a] hover:text-[#140f45] cursor-pointer"
+                aria-label="Close notifications"
+              >
+                <DashCloseIcon size={16} />
+              </button>
+            </div>
+
+            <div className="rt-row rt-row-first">
+              <span className="rt-row-who">
+                <b>Browser push alerts</b>
+                <small>
+                  {notifPermission === 'granted' && notifEnabled
+                    ? 'Active for calls & texts'
+                    : notifPermission === 'denied'
+                      ? 'Blocked in browser settings'
+                      : 'Click to turn on desktop alerts'}
+                </small>
+              </span>
+              <button
+                type="button"
+                onClick={handleHeaderBellClick}
+                className={`rt-btn rt-btn-sm ${
+                  notifPermission === 'granted' && notifEnabled ? 'rt-btn-lime' : ''
+                }`}
+              >
+                {notifPermission === 'granted' && notifEnabled ? 'On' : 'Enable'}
+              </button>
+            </div>
+
+            <div className="max-h-60 overflow-y-auto my-1">
+              {notifications.length === 0 ? (
+                <p className="text-xs text-[#62678a] py-3">
+                  You&apos;re all caught up. Wallet alerts and incoming activity will appear here.
+                </p>
+              ) : (
+                notifications.slice(0, 6).map((note) => (
+                  <div key={note.id} className="rt-row">
+                    <span className="rt-row-who">
+                      <b className={!note.read ? 'text-[#5b3df5]' : ''}>{note.title}</b>
+                      <small>{note.message}</small>
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="pt-2 flex items-center justify-between gap-2 border-t border-[#e8e9f1]">
+              {unreadAlertCount > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleMarkNotificationsRead();
+                    setAlertsOpen(false);
+                  }}
+                  className="rt-btn rt-btn-sm"
+                >
+                  Mark all read
+                </button>
+              ) : (
+                <span className="text-[11px] text-[#62678a]">All read</span>
+              )}
+              <button
+                type="button"
+                onClick={() => navigateTo('numbers')}
+                className="rt-btn rt-btn-sm"
+              >
+                Wallet alerts
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Incoming Call Modal (100% Preserved Logic + Duotone Icons) */}
       {incomingCall && (
         <div className="fixed inset-0 z-50 bg-[#140f45]/35 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="w-full max-w-md glass-auth-card rounded-[24px] p-6 space-y-5">
             <div className="flex items-start justify-between gap-4">
               <div className="flex items-center gap-3.5">
                 <div className="w-12 h-12 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center animate-pulse shrink-0">
-                  <PhoneIncoming className="w-6 h-6" />
+                  <DashIncomingIcon size={24} />
                 </div>
                 <div>
                   <span className="text-xs font-bold uppercase tracking-wider text-emerald-700">
@@ -3083,33 +3459,35 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleDeclineIncoming}
-                className="h-11 px-4 inline-flex items-center justify-center gap-2 text-sm font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-xl transition-colors cursor-pointer"
+                className="h-11 px-4 inline-flex items-center justify-center gap-2 text-sm font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-full transition-colors cursor-pointer"
               >
-                <PhoneOff className="w-4 h-4" />
+                <DashHangupIcon size={18} />
                 Decline
               </button>
               <button
                 type="button"
                 disabled={answeringIncoming}
                 onClick={handleAnswerIncoming}
-                className="h-11 px-4 inline-flex items-center justify-center gap-2 text-sm font-bold text-[#140f45] bg-[#c9ff5c] hover:bg-[#befa4b] border border-[#140f45]/12 disabled:opacity-60 rounded-xl transition-colors cursor-pointer"
+                className="h-11 px-4 inline-flex items-center justify-center gap-2 text-sm font-bold text-[#140f45] bg-[#c9ff5c] hover:bg-[#befa4b] border border-[#140f45]/12 disabled:opacity-60 rounded-full transition-colors cursor-pointer"
               >
-                <Phone className="w-4 h-4" />
+                <DashDialerIcon size={18} />
                 {answeringIncoming ? 'Answering...' : 'Answer'}
               </button>
             </div>
           </div>
         </div>
       )}
+
+      {/* Browser Notification Permission Prompt & Status Toast */}
       {!incomingCall && ((showNotifPrompt && notifPermission === 'default') || notifFeedback) && (
-        <div className="fixed bottom-5 right-5 z-40 flex flex-col items-end gap-2.5 w-[calc(100vw-2.5rem)] max-w-sm pointer-events-none">
+        <div className="fixed bottom-20 md:bottom-5 right-5 z-40 flex flex-col items-end gap-2.5 w-[calc(100vw-2.5rem)] max-w-sm pointer-events-none">
           {notifFeedback && (
             <div
               role="status"
               aria-live="polite"
-              className="pointer-events-auto w-full bg-[#140f45] text-white rounded-xl shadow-xl px-4 py-3 text-xs flex items-start gap-2.5"
+              className="pointer-events-auto w-full bg-[#140f45] text-white rounded-2xl shadow-xl px-4 py-3 text-xs flex items-start gap-2.5"
             >
-              <Bell className="w-4 h-4 text-[#c9ff5c] shrink-0 mt-0.5" />
+              <DashBellIcon size={17} className="text-[#c9ff5c] shrink-0 mt-0.5" />
               <span className="leading-relaxed flex-1">{notifFeedback}</span>
               <button
                 type="button"
@@ -3117,7 +3495,7 @@ export default function App() {
                 className="text-white/60 hover:text-white shrink-0 cursor-pointer"
                 aria-label="Close message"
               >
-                <X className="w-3.5 h-3.5" />
+                <DashCloseIcon size={15} />
               </button>
             </div>
           )}
@@ -3130,10 +3508,8 @@ export default function App() {
               className="pointer-events-auto w-full glass-auth-card rounded-2xl p-4 space-y-3"
             >
               <div className="flex items-start gap-3">
-                <div
-                  className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${activeTheme.softBg} ${activeTheme.iconText}`}
-                >
-                  <Bell className="w-5 h-5" />
+                <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 bg-[#f1eefe] text-[#5b3df5]">
+                  <DashBellIcon size={20} />
                 </div>
                 <div className="flex-1 min-w-0 space-y-1">
                   <div className="flex items-start justify-between gap-2">
@@ -3144,7 +3520,7 @@ export default function App() {
                       className="text-[#7c82a8] hover:text-[#140f45] p-0.5 rounded-md transition-colors cursor-pointer"
                       aria-label="Dismiss notification prompt"
                     >
-                      <X className="w-4 h-4" />
+                      <DashCloseIcon size={16} />
                     </button>
                   </div>
                   <p className="text-xs text-[#4e5478] leading-relaxed">
@@ -3156,7 +3532,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleDismissNotifPrompt}
-                  className="h-9 px-3 text-xs font-semibold text-[#4e5478] hover:text-[#140f45] hover:bg-[#f5f6fb] rounded-xl transition-colors cursor-pointer"
+                  className="rt-btn rt-btn-sm"
                 >
                   Not now
                 </button>
@@ -3164,7 +3540,7 @@ export default function App() {
                   type="button"
                   disabled={requestingNotif}
                   onClick={() => void handleEnableBrowserNotifications()}
-                  className={`h-9 px-3.5 text-xs font-bold rounded-xl transition-colors disabled:opacity-60 cursor-pointer ${activeTheme.primaryBg} ${activeTheme.primaryHover} ${activeTheme.primaryText}`}
+                  className="rt-btn rt-btn-primary rt-btn-sm"
                 >
                   {requestingNotif ? 'Requesting...' : 'Allow Notifications'}
                 </button>

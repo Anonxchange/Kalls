@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Relaytone dashboard preview</title>
+<meta name="claude:search" content="A clickable white glass design preview of a calling and texting dashboard with icon navigation: voice dialer, messages, voice studio, numbers and balance, contacts, branding, team and rates screens. Sample data only.">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@600;700;800&family=DM+Sans:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--ink:#140f45;--mute:#62678a;--line:#e8e9f1;--vio:#5b3df5;--soft:#f1eefe;--wash:#fafafd;--disp:Manrope,system-ui,sans-serif;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box;margin:0}body{background:#fff;color:var(--ink);font:14px/1.5 'DM Sans',system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+h1,h2,.big,.brand b,.credit b{font-family:var(--disp);letter-spacing:-.025em}h1{font-size:26px;font-weight:800;line-height:1.2}h2{font-size:15px;font-weight:700;margin-bottom:14px}.big{font-size:24px;font-weight:800;font-variant-numeric:tabular-nums}
+small,.m,label,#sub{color:var(--mute)}label{display:block;font-size:12px;font-weight:500}
+svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+aside{position:fixed;inset:0 auto 0 0;width:240px;display:flex;flex-direction:column;background:var(--wash);border-right:1px solid var(--line);padding:calc(16px + env(safe-area-inset-top,0px)) 12px calc(14px + env(safe-area-inset-bottom,0px));overflow-y:auto;z-index:20}
+.brand{display:flex;align-items:center;gap:10px;color:var(--ink);text-decoration:none;min-width:0}.brand>span:last-child{min-width:0}.brand b{display:block;font-size:16px;font-weight:800}.brand small{display:block;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mk{display:flex}.mk svg{width:32px;height:32px}.mk img{width:32px;height:32px;border-radius:8px;object-fit:cover}.mk i{width:32px;height:32px;border-radius:8px;background:var(--ink);color:#fff;display:grid;place-items:center;font:800 12px var(--disp)}
+aside .brand{padding:4px 8px}.grp{font-size:12px;font-weight:700;color:#8a8ea8;padding:16px 10px 5px}
+nav a{display:flex;align-items:center;gap:11px;padding:8px 10px;border-radius:9px;color:var(--mute);text-decoration:none;font-weight:500}nav a:hover{color:var(--ink);background:#f1f1f7}nav a.on{background:var(--soft);color:var(--vio);font-weight:700}
+.credit{margin-top:auto;flex:none;border:1px solid var(--line);background:#fff;border-radius:12px;padding:10px 12px;color:var(--ink);text-decoration:none;display:grid}.credit b{font-size:19px}.credit span{color:var(--vio);font-size:12px;font-weight:700}
+main{margin-left:240px;padding:28px 32px 48px;max-width:1280px}
+.top,.row,.bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}.bar{justify-content:flex-start}.top{margin-bottom:22px}
+.g{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:14px;margin-bottom:14px;align-items:start}
+.card{background:#fff;border:1px solid var(--line);border-radius:16px;padding:20px;min-width:0;box-shadow:0 1px 2px #140f450a}.stack>*,.g+.card,.card+.g{margin-bottom:14px}
+.stats{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+.row{flex-wrap:nowrap;border-top:1px solid var(--line);padding:11px 0}.row>.who{flex:1;min-width:0;overflow-wrap:anywhere}.row b{display:block}
+.av{width:36px;height:36px;flex:none;border-radius:50%;background:var(--soft);color:var(--vio);font-weight:700;display:grid;place-items:center}
+button{font:700 13px 'DM Sans',sans-serif;min-height:38px;display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:8px 16px;border:1px solid var(--line);border-radius:999px;background:#fff;color:var(--ink);cursor:pointer}button:hover{border-color:#c9c0fb}button.p{background:var(--ink);border-color:var(--ink);color:#fff}
+:focus-visible{outline:2px solid var(--vio);outline-offset:2px}
+input,select,textarea{width:100%;font:inherit;color:var(--ink);background:#fff;border:1px solid var(--line);border-radius:10px;padding:9px 12px;min-height:42px;margin:4px 0 12px}textarea{min-height:110px;resize:vertical}
+.tabs{display:inline-flex;max-width:100%;overflow-x:auto;background:#f4f4f9;border-radius:999px;padding:3px;gap:2px}.tabs button{border:0;background:none;color:var(--mute);min-height:32px;white-space:nowrap}.tabs button.on{background:#fff;color:var(--ink);box-shadow:0 1px 4px #140f451f}
+.tag{font-size:12px;font-weight:700;background:var(--soft);color:var(--vio);padding:3px 9px;border-radius:99px;white-space:nowrap}
+.keys{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px}.keys button{height:52px;border-radius:13px;font:700 18px var(--disp)}
+.wave{display:flex;align-items:center;justify-content:center;gap:3px;height:68px;margin-bottom:14px;border-radius:12px;background:var(--wash);overflow:hidden}.wave i{width:3px;flex:none;border-radius:3px;background:var(--vio);opacity:.4}.live i{opacity:1;animation:w .7s ease-in-out infinite alternate}@keyframes w{to{transform:scaleY(.3)}}
+.msg{background:#f5f5fa;padding:9px 13px;border-radius:13px;max-width:80%;margin-bottom:8px}.me{background:var(--soft);margin-left:auto}
+.prompt{text-align:center;padding:28px 0}.prompt input{display:block;max-width:620px;min-height:54px;border-radius:999px;padding-left:22px;margin:14px auto;box-shadow:0 8px 28px -18px #140f4555}.prompt .bar{justify-content:center}
+.dg{display:grid;grid-template-columns:260px minmax(0,1fr);gap:14px;align-items:start}
+#find{justify-content:space-between;border-radius:10px;color:var(--mute);font-weight:500;margin-top:14px;flex:none}
+section{display:none}section.on{display:block}section>.card{margin-bottom:14px}
+.mtop,.tabbar,.scrim{display:none}
+@media(min-width:1100px){#p-dialer>.g:nth-child(2){grid-template-columns:1.6fr 1fr}}
+@media(max-width:1000px){.dg{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:820px){
+aside{width:min(284px,84vw);transform:translateX(-105%);visibility:hidden;transition:transform .2s,visibility .2s}body.open aside{transform:none;visibility:visible;box-shadow:0 0 50px #140f4540}body.open{overflow:hidden}body.open .scrim{display:block;position:fixed;inset:0;background:#140f4555;z-index:15}
+.mtop{display:flex;align-items:center;gap:10px;position:sticky;top:env(safe-area-inset-top,0px);z-index:10;background:#fffffff2;border-bottom:1px solid var(--line);padding:10px 12px}.mtop .brand{flex:1}.mtop .tag{text-decoration:none}.mtop button{width:40px;padding:0;flex:none}
+main{margin:0;padding:18px 14px 92px}#bal{display:none}
+.tabbar{display:grid;grid-template-columns:repeat(5,1fr);position:fixed;inset:auto 0 0 0;z-index:10;background:#fff;border-top:1px solid var(--line);padding:6px 4px calc(6px + env(safe-area-inset-bottom,0px))}
+.tabbar a,.tabbar button{display:flex;flex-direction:column;align-items:center;gap:3px;padding:4px 0;min-height:44px;border:0;border-radius:8px;background:none;color:var(--mute);font:500 11px 'DM Sans',sans-serif;text-decoration:none}.tabbar a.on{color:var(--vio);font-weight:700}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+body{background:#fff}body::after{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background:radial-gradient(38vmax 30vmax at 92% 4%,#8b72ff40,transparent 70%),radial-gradient(34vmax 28vmax at 18% 38%,#2dd4bf2b,transparent 70%),radial-gradient(40vmax 30vmax at 70% 96%,#c9ff5c4d,transparent 70%),radial-gradient(30vmax 26vmax at 0 100%,#8b72ff2b,transparent 70%)}
+.card,aside,.credit,.mtop,.tabbar,#find{background:linear-gradient(145deg,#ffffffc2,#ffffff75);-webkit-backdrop-filter:blur(26px) saturate(170%);backdrop-filter:blur(26px) saturate(170%);border:1px solid #fff}
+.card{border-radius:20px;box-shadow:0 0 0 1px #140f4512,0 22px 48px -30px #140f4552,inset 0 1px 0 #fff}
+aside{inset:12px auto 12px 12px;border-radius:22px;padding:16px 12px 12px;box-shadow:0 0 0 1px #140f4512,0 22px 48px -28px #140f4552}
+main{margin-left:264px;padding:24px 24px 48px;max-width:1320px}nav a.on{background:#fff;box-shadow:0 0 0 1px #5b3df526,0 6px 16px -10px #5b3df5}nav a:hover{background:#ffffffb0}
+input,select,textarea,.keys button,button{background-color:#ffffffa8}button.p{background:var(--ink)}.wave,.tabs{background:#ffffff80;box-shadow:inset 0 0 0 1px #140f450f}.msg{background:#ffffffc0}.me{background:#ece8fe}
+.cols{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);gap:16px;align-items:start}.col{display:flex;flex-direction:column;gap:16px;min-width:0}.cols .card{margin:0}
+.g{gap:16px;margin-bottom:16px}section>.card{margin-bottom:16px}.tabs+br{display:none}section>.tabs{margin-bottom:16px}.stats{gap:16px}.stats .card{padding:16px 20px;margin:0}
+.card .g{grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));margin:0}#p-numbers .stats .big{font-size:19px;line-height:36px}
+@media(max-width:1100px){.cols{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:820px){main{margin:0;padding:16px 12px 100px;max-width:none}aside{inset:8px auto 8px 8px;background:#fffffff0}.mtop{border-width:0 0 1px}.stats{grid-template-columns:1fr 1fr;gap:10px}.card{padding:16px;border-radius:18px}.tabbar{inset:auto 8px calc(8px + env(safe-area-inset-bottom,0px)) 8px;border-radius:20px;padding:6px 4px;box-shadow:0 0 0 1px #140f4514,0 16px 32px -16px #140f4555;background:#ffffffd9}}
+
+nav,aside .brand{flex:none}aside{inset:0 auto 0 0;width:240px;border-radius:0;border-width:0 1px 0 0;border-color:var(--line);box-shadow:none}main{margin-left:240px}
+@media(max-width:820px){main{margin:0}aside{inset:0 auto 0 0;width:min(300px,86vw);height:100%;background:#fff;padding-top:calc(14px + env(safe-area-inset-top,0px))}nav a{padding:10px}.credit{margin-top:16px}
+.tabbar{inset:auto 0 0 0;border-radius:0;border-width:1px 0 0;border-color:var(--line);box-shadow:none;padding:6px 0 calc(6px + env(safe-area-inset-bottom,0px))}}
+
+.grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:16px}.grid>.card{margin:0;display:flex;flex-direction:column}.grid>.card>button{align-self:flex-start;margin-top:auto}.grid>.card>.rows{margin-bottom:12px}
+.s12{grid-column:span 12}.s8{grid-column:span 8}.s7{grid-column:span 7}.s6{grid-column:span 6}.s5{grid-column:span 5}.s4{grid-column:span 4}
+.grid>.strip{flex-direction:row;flex-wrap:wrap;padding:4px 0}.strip>div{flex:1 1 150px;padding:14px 20px;box-shadow:-1px 0 var(--line)}
+.ask{display:flex;gap:8px;align-items:center;margin-bottom:12px}.ask input{margin:0;flex:1;min-width:0}.ask.end{margin:auto 0 0}
+.prompt{text-align:left;padding:20px}.prompt .ask input{max-width:none;box-shadow:none}.prompt .bar{justify-content:flex-start}.prompt .wave{height:96px}
+.bell{position:relative;width:40px;padding:0;flex:none}.bell i{position:absolute;top:8px;right:9px;width:8px;height:8px;border-radius:50%;background:#e11d48}
+#alerts{position:fixed;top:calc(68px + env(safe-area-inset-top,0px));right:12px;width:min(320px,calc(100vw - 24px));z-index:30;background:#fffffff5;backdrop-filter:blur(20px);border:1px solid var(--line);border-radius:18px;padding:16px;box-shadow:0 24px 48px -20px #140f4555}
+@media(max-width:1100px){.grid>*{grid-column:span 12}}
+@media(max-width:820px){.top .bar{display:none}.grid{gap:12px}.ask{flex-wrap:wrap}.strip>div{flex-basis:45%}}
+
+.set{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;border-top:1px solid var(--line);padding:10px 0}.set>span{font-weight:700}
+details{margin-bottom:14px}summary{cursor:pointer;font-weight:700;color:var(--vio);margin-bottom:10px}details .keys{max-width:300px}
+.pane[hidden]{display:none}.pane{margin-bottom:12px}.row:has(>.bar){flex-wrap:wrap}.row:has(>.bar)>.who{flex-basis:160px}.row>.bar{justify-content:flex-start}
+</style></head><body>
+<aside class="glass"><a class="brand" href="#branding"><span class="mk"><svg viewBox="0 0 64 64" style="width:32px;height:32px;stroke:none" aria-hidden="true"><defs><linearGradient id="G" x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#0f766e"/><stop offset=".55" stop-color="#0d9488"/><stop offset="1" stop-color="#14b8a6"/></linearGradient></defs><rect width="64" height="64" rx="16" fill="url(#G)"/><path d="M21.5 25.5v13M32 18v28M42.5 25.5v13" style="stroke:#fff;stroke-width:5.2"/></svg></span><span><b class="bn">Relaytone</b><small class="bs">relaytone.onrender.com</small></span></a><button id="find" data-go="home">Search or start a task <small>Ctrl K</small></button><nav id="nav" aria-label="Main"></nav><a class="credit" href="#numbers"><small>Balance</small><b>$24.60</b><span>Add funds</span></a></aside><div class="scrim"></div><div class="mtop"><button id="menu" aria-label="Open menu" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button><a class="brand" href="#branding"><span class="mk"><svg viewBox="0 0 64 64" style="width:32px;height:32px;stroke:none" aria-hidden="true"><defs><linearGradient id="G" x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#0f766e"/><stop offset=".55" stop-color="#0d9488"/><stop offset="1" stop-color="#14b8a6"/></linearGradient></defs><rect width="64" height="64" rx="16" fill="#0d9488"/><path d="M21.5 25.5v13M32 18v28M42.5 25.5v13" style="stroke:#fff;stroke-width:5.2"/></svg></span><span><b class="bn">Relaytone</b><small class="bs">relaytone.onrender.com</small></span></a><a href="#numbers" class="tag">$24.60</a><button class="bell" aria-label="Notifications" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M6 9a6 6 0 0112 0c0 7 3 8 3 8H3s3-1 3-8M10 21h4"/></svg><i></i></button></div>
+<main><header class="top"><div><h1 id="title"></h1><p id="sub"></p></div><div class="bar"><button data-go="numbers" id="bal">Balance $24.60</button><button class="bell" aria-label="Notifications" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M6 9a6 6 0 0112 0c0 7 3 8 3 8H3s3-1 3-8M10 21h4"/></svg><i></i></button></div></header><div id="pages"></div><small>Preview with sample data.</small><p id="note" class="m" role="status"></p></main>
+<div id="alerts" hidden role="dialog" aria-label="Notifications"><h2>Notifications</h2></div>
+<script>
+const $=s=>document.querySelector(s),all=s=>[...document.querySelectorAll(s)];
+const card=(h,b,c='')=>`<div class="card ${c}">${h?`<h2>${h}</h2>`:''}${b}</div>`,g=(...c)=>`<div class="g">${c.join('')}</div>`;
+const field=(l,p='',t='text')=>`<label>${l}<input type="${t}" placeholder="${p}"></label>`,pick=(l,...o)=>`<label>${l}<select>${o.map(x=>`<option>${x}</option>`).join('')}</select></label>`;
+const btn=(t,c='')=>`<button class="${c}" data-demo>${t}</button>`,bar=(...b)=>`<div class="bar">${b.join('')}</div>`,tag=t=>`<span class="tag">${t}</span>`;
+const rows=a=>a.map(r=>`<div class="row"><i class="av" aria-hidden="true" style="font-style:normal">${r[0].replace(/[^A-Za-z ]/g,'').trim().split(' ').map(w=>w[0]).slice(0,2).join('')||'#'}</i><span class="who"><b>${r[0]}</b><small>${r[1]}</small></span>${r[2]||''}</div>`).join('');
+const stats=a=>`<div class="card strip s12">${a.map(x=>`<div><small>${x[0]}</small><p class="big">${x[1]}</p></div>`).join('')}</div>`;
+const tabs=(...t)=>`<div class="bar tabs">${t.map((x,i)=>`<button class="${i?'':'on'}">${x}</button>`).join('')}</div><br>`;
+const contact=pick('Quick-pick contact','Select saved contact','Amara Okafor','Daniel Reyes');
+const panes=(...a)=>a.map((x,i)=>`<div class="pane" ${i?'hidden':''}>${x}</div>`).join(''),P=[],page=(id,path,n,t,h)=>P.push([id,n,t,path,`<div class="grid">${h}</div>`]);
+const wave='<div class="wave" aria-hidden="true"></div>',go=(t,to,c='')=>`<button class="${c}" data-go="${to}">${t}</button>`;
+page('home','M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10','Home','What would you like to do?',
+stats([['Calls today','18'],['Texts today','42'],['Active agents','1'],['Balance','$24.60']])+
+card('Finish setting up',rows([['Verify your business','Needed for agents',go('Start','business')],['Get a number','Done',tag('Done')],['Add your voice','Done',tag('Done')],['Make a test call','Try the dialer',go('Open','dialer')]]),'s12')+
+card('Start something',wave+'<div class="ask"><input aria-label="Task" placeholder="Call Amara about her order">'+go('Open dialer','dialer','p')+'</div>'+bar(go('Send a text','sms'),go('Set up an agent','agents'),go('Add a voice','voice'),go('Get a number','numbers')),'prompt s12')+
+card('Recent activity',rows([['Amara Okafor','Call, 4 min 12 s'],['Kofi Mensah','Text message'],['Daniel Reyes','Call, 2 min 05 s']]),'s4')+
+card('Your voices',rows([['My Voice','Used for calls',tag('Active')],['Calm support','Added 3 Dec',tag('Ready')]])+go('Manage voices','voice'),'s4')+
+card('Your agents',rows([['Front desk','Answers calls',tag('Live')],['Bookings','Confirms visits',tag('Draft')]])+go('Manage agents','agents'),'s4'));
+page('dialer','M5 4h4l2 5-2.5 1.5a11 11 0 005 5L15 13l5 2v4a2 2 0 01-2 2A16 16 0 013 6a2 2 0 012-2','Dialer','Cloned-voice dialer',
+stats([['Calls today','18'],['Minutes talked','64'],['Answer rate','72%'],['Spent today','$1.92']])+
+card('New call','<div class="wave" id="wave" aria-hidden="true"></div>'+contact+g(field('Phone number','+15552345678','tel'),field('Recipient name','Optional'))+field('Opening line','Spoken when they answer')+'<details><summary>Keypad</summary><div class="keys" id="keys"></div><button id="del">Delete last digit</button></details>'+bar('<button class="p" id="call">Start call</button>','<span id="state" class="m" role="status"></span>'),'s7')+
+card('Voice and audio',g(pick('Active voice','My Voice','Preset voice'),pick('Live voice engine','Direct S2S','Seed-VC / RVC stream','Normal call'),pick('Microphone','System default mic'),pick('Call audio output','System default'))+[['Talk mode','Hands-free (auto)','Push-to-talk'],['Microphone','Mic on','Mic off'],['Noise isolation','On','Off']].map(([l,...o])=>`<div class="set"><span>${l}</span>${tabs(...o)}</div>`).join(''),'s5')+
+card('Mid-call voice console',field('Type a line to speak','Say this in my voice')+bar(btn('Speak','p'),btn('Interrupt cloned voice'))+'<br><small>Worker conversion delay (last chunk): shown during a live call</small>','s12')+
+card('Call history and activity',field('Search calls','Phone, name or notes')+rows([['Amara Okafor','Outgoing, 4 min 12 s',btn('Call')],['Daniel Reyes','Incoming, 2 min 05 s',btn('Call')],['Priya Nair','Outgoing, no answer',btn('Call')]]),'s12'));
+page('sms','M21 12a8 8 0 01-8 8H4l2-3a8 8 0 1115-5','Messages','SMS messages',
+'<div class="s12">'+tabs('Inbox','Sent','Outbox','Drafts')+'</div>'+
+card('Messages',panes(rows([['Amara Okafor','Yes, any time after 2 pm.'],['Kofi Mensah','Driver is on the way']]),rows([['Priya Nair','Thank you for your visit',tag('Delivered')]]),rows([['Kofi Mensah','Not sent. Check your balance, then retry.',bar(btn('Retry send'),btn('Edit as draft'),btn('Remove'))]]),'<p class="m">No saved drafts. Choose Save draft to keep a message here.</p>')+btn('Refresh'),'s4')+
+card('Amara Okafor','<div id="thread"><p class="msg">Is my order ready?</p><p class="msg me">Yes, any time after 2 pm.</p></div><div class="ask end"><input aria-label="Reply" placeholder="Write a message"><button class="p" id="send">Send</button>'+btn('Call')+'</div>','s8 chat')+
+card('New message',g(pick('From line','+1 555 014 2200'),contact,field('Recipient phone (E.164)','+15552345678'),field('Recipient name','Optional'))+field('Message','Your message')+bar(btn('Send message','p'),btn('Save draft'),btn('Cancel')),'s12'));
+
+page('agents','M12 3v3M6 6h12a2 2 0 012 2v9a2 2 0 01-2 2H6a2 2 0 01-2-2V8a2 2 0 012-2M9 12h.01M15 12h.01M9 16h6','Agents','Agents',
+card('Your agents',rows([['Front desk','Incoming calls',tag('Live')],['Bookings','Appointments',tag('Draft')]])+btn('Create agent','p'),'s4')+
+card('Front desk',tabs('Setup','Knowledge','Actions','Call logs')+panes(
+g(field('Agent name','Front desk'),field('First message','Hello, how can I help?'))+'<label>Instructions<textarea placeholder="What the agent should do"></textarea></label>'+g(pick('Voice','My Voice','Preset voice'),pick('Language','English','French','Spanish'),pick('Phone number','+1 555 014 2200'))+g(pick('Turn-taking','Balanced','Patient','Quick'),pick('Interruptions','Allowed','Not allowed'),field('Silence timeout (seconds)','8','number'))+g(field('Business hours','Mon to Fri, 9 to 5'),pick('On voicemail','Leave a message','Hang up')),
+rows([['Opening hours and prices','Document, ready',btn('Remove')],['Website','Link, ready',btn('Remove')]])+bar(btn('Add document'),btn('Add link')),
+g(field('Transfer to number','+1','tel'),pick('Transfer when','Caller asks for a person','Agent cannot answer','Caller is upset'))+rows([['Send a follow-up text','After each call',btn('On')],['Collect details','Name and booking time',btn('On')],['Detect voicemail','On outbound calls',btn('On')]])+btn('Add action'),
+rows([['Amara Okafor','Booking made, 2 min 40 s',bar(tag('Success'),btn('Transcript'),btn('Play'))],['Unknown caller','Hung up, 0 min 12 s',bar(tag('Failed'),btn('Transcript'),btn('Play'))]]))+bar(btn('Save agent','p')),'s8')+
+card('Test your agent',wave+'<p class="msg">Hello, how can I help?</p>'+field('Try a message','What time do you open?')+bar(btn('Send test'),btn('Test call','p')),'s4')+
+card('Outbound campaign',g(pick('Contact list','All contacts','Customers'),field('Start at','','datetime-local'))+btn('Schedule batch calls','p'),'s8')+
+card('Cost and safety',g(field('Daily spending limit (USD)','5','number'),field('Opt-out phrase','Stop calling me'))+rows([['Say the caller is speaking with AI','Start of each call',btn('On')],['Ask for recording consent','Before recording',btn('On')],['Honor opt-outs','Block future calls',btn('On')]]),'s12'));
+page('voice','M12 3a3 3 0 00-3 3v6a3 3 0 006 0V6a3 3 0 00-3-3M5 11a7 7 0 0014 0M12 18v3','Voice','Voice studio',
+card('Your private voices',wave+rows([['My Voice','Used for calls',tag('Active')],['Calm support','Added 3 Dec',btn('Set active')]]),'s7')+
+card('Add a voice',field('Voice label','e.g. My Voice')+pick('Default preset voice','Preset 1','Preset 2')+field('Delivery notes','Optional')+field('Recording','','file')+bar(btn('Upload recording','p'),btn('Record'),btn('Save default notes')),'s5')+
+card('Quick-speak scripts',tabs('Greeting','Appointment','Follow-up','Billing','Support')+panes(...[['Greeting','Hello, how can I help today?'],['Appointment','Your visit is confirmed.'],['Follow-up','Just checking in.'],['Billing','Your payment was received.'],['Support','Let me look into that.']].map(x=>rows([[...x,btn('Play')]])))+btn('Add script'),'s12'));
+page('account','M12 12a4 4 0 100-8 4 4 0 000 8M4 21a8 8 0 0116 0','Account','Account settings',
+card('Profile',field('Full name','Your name')+field('Email','you@company.com','email')+field('Phone','+1','tel')+btn('Save profile','p'),'s6')+
+card('Password and security',field('Current password','','password')+field('New password','','password')+btn('Update password','p'),'s6')+
+card('Notifications',rows([['Missed calls','Alert me',btn('On')],['New messages','Alert me',btn('On')],['Low balance','Alert me',btn('On')]]),'s6')+
+card('Workspace',rows([['Business and support','Registration and tickets',go('Open','business')],['Numbers and balance','Lines and credit',go('Open','numbers')],['Brand and subdomain','Logo and portal',go('Open','branding')],['Team access','Staff invites',go('Open','staff')],['Rates and call server','Costs and routing',go('Open','stack')]]),'s6')+
+'<div class="s12">'+btn('Sign out')+'</div>');
+page('business','M3 21h18M5 21V5l7-2v18M12 8h7v13M8 9h1M8 13h1M15 12h1M15 16h1','Business','Business and support',
+card('Business registration','<div id="reg">'+g(field('Registered business name'),field('Registration number'),pick('Country','Nigeria','United States','United Kingdom','Other'),field('Website','https://'),field('Business email','','email'),field('Contact person'))+field('What will you use calls and texts for?')+field('Registration document','','file')+'</div>'+bar('<button class="p" id="submit">Submit for review</button>'),'s8')+
+card('Verification status','<p><span class="tag" id="vstate">Not submitted</span></p><br>'+rows([['Submit details','Business and document'],['Review','We check your details'],['Approved','Agents are unlocked']]),'s4')+
+card('Contact support',g(pick('Topic','Business verification','Billing','Calls and messages','Agents','Other'),field('Subject'))+field('Your email','','email')+'<label>Message<textarea id="tmsg"></textarea></label>'+bar('<button class="p" id="ticket">Send by email</button>'),'s8')+
+card('Your tickets','<div id="tickets"><p class="m">No tickets yet.</p></div>','s4'));
+page('numbers','M3 6h18v12H3zM3 10h18M7 15h4','Numbers','Numbers and balance',
+stats([['Available credit','$24.60'],['Active caller ID','+1 555 014 2200'],['Total topped up','$60.00'],['Total API spend','$35.40']])+
+card('My dedicated phone numbers',rows([['+1 555 014 2200','US, voice and SMS, monthly rental',tag('Active line')],['+44 20 7946 0018','UK, voice, monthly rental',btn('Set active line')]]),'s8')+
+card('Request a balance top-up',field('Amount (USD)','20','number')+field('Note','Optional')+btn('Send request','p')+rows([['Top-up status','$20.00, 18 Dec',tag('Approved')]]),'s4')+
+card('Balance alerts and history',rows([['Funds added','18 Dec','+$20.00'],['Call to Amara','Today','-$0.13']])+btn('Mark all read'),'s8')+
+card('Buy your own number',pick('Provider','SignalWire')+pick('Country','US (+1)','CA (+1)','UK (+44)','AU (+61)')+btn('Search numbers','p'),'s4'));
+page('contacts','M9 11a4 4 0 100-8 4 4 0 000 8M2 21a7 7 0 0114 0M16 4a4 4 0 010 7M18 15a6 6 0 014 6','Contacts','Contacts',
+card('Saved contacts',field('Search','Name or number')+rows([['Amara Okafor','+1 555 201 8890, Okafor Fashion',btn('Call')],['Daniel Reyes','+1 555 330 1024, clinic',btn('Call')],['Priya Nair','+44 7700 900118, travel',btn('Call')],['Kofi Mensah','+233 20 000 0000, logistics',btn('Call')]]),'s8')+
+card('Add contact',field('Name')+field('Phone','+1')+field('Company')+field('Notes')+btn('Save','p'),'s4'));
+page('branding','M12 3a9 9 0 100 18c2 0 1-3 3-3h3c2 0 3-2 3-4 0-6-4-11-9-11M7.5 11h.1M10 7h.1M15 7h.1','Brand','Brand and subdomain',
+card('Personal subdomain address',field('Subdomain','yourname')+'<p class="m">Managed SSL included</p>'+rows([['Your direct portal link','yourname.relaytone.onrender.com',btn('Copy link')]]),'s7')+
+card('Live branded login preview','<p class="big bn">Relaytone</p><p class="m">Private account isolation</p><br>'+field('Email')+btn('Sign In','p'),'s5')+
+card('Portal identity',g(field('Portal or brand name','Relaytone'),field('Subtitle or tagline'),field('Personal welcome message'),field('Brand logo (optional)','','file'),field('Portal theme accent','','color'))+bar(btn('Save brand','p'),btn('Remove logo')),'s12'));
+page('staff','M12 3l8 3v6c0 5-4 8-8 9-4-1-8-4-8-9V6zM9 12l2 2 4-4','Team','Team access',
+card('Staff',rows([['You','Full access',tag('Owner')],['Sam Lee','Invite link',bar(btn('Copy'),btn('Revoke'))]]),'s8')+
+card('Invite staff member',field('Email','name@company.com','email')+btn('Send invite','p'),'s4'));
+page('stack','M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0M16 4v4M10 10v4M18 16v4','Rates','Rates and call server',
+stats([['Tracked workspace spend','$35.40'],['Est. monthly total','$42.00']])+
+card('Routing',pick('Call server','SignalWire'),'s4')+
+card('Estimate',field('Monthly call minutes','800','number')+field('Monthly SMS segments','500','number'),'s4')+
+card('Rates by region (sample)',pick('Region or route','United States','United Kingdom')+rows([['Live voice','Per minute','$0.03'],['SMS segment','Per segment','$0.01'],['Number rental','Per month','$2.00']]),'s4'));
+for(const [group,ids] of [['Calling',['home','dialer','sms','contacts']],['Build',['agents','voice']],['Account',['account','business','numbers','branding','staff','stack']]]){$('#nav').insertAdjacentHTML('beforeend',`<div class="grp">${group}</div>`);for(const id of ids){const [,n,,d,h]=P.find(x=>x[0]===id);$('#nav').insertAdjacentHTML('beforeend',`<a href="#${id}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>${n}</a>`);$('#pages').insertAdjacentHTML('beforeend',`<section id="p-${id}">${h}</section>`)}}
+document.body.insertAdjacentHTML('beforeend','<div class="tabbar">'+['#home','#dialer','#sms','#agents','#account'].map(h=>$('#nav a[href="'+h+'"]').outerHTML).join('')+'</div>');
+const drawer=o=>{document.body.classList.toggle('open',o);$('#menu').setAttribute('aria-expanded',o)};
+$('#menu').onclick=()=>drawer(true);$('.scrim').onclick=()=>drawer(false);$('aside').addEventListener('click',e=>{if(e.target.closest('a'))drawer(false)});addEventListener('keydown',e=>{if(e.key==='Escape')drawer(false)});
+let logo='';const bf=n=>all('#p-branding input')[n];
+function brandUp(){const name=bf(1).value.trim(),slug=bf(0).value.trim(),custom=name&&name!=='Relaytone';
+all('.bn').forEach(e=>e.textContent=name||'Relaytone');all('.bs').forEach(e=>e.textContent=slug?slug+'.relaytone.onrender.com':'relaytone.onrender.com');
+all('.mk').forEach(e=>{e.dataset.d??=e.innerHTML;if(logo){const i=new Image();i.src=logo;i.alt='';e.replaceChildren(i)}else if(custom){const i=document.createElement('i');i.style.fontStyle='normal';i.textContent=name.split(/\s+/).map(w=>w[0]).slice(0,2).join('').toUpperCase();e.replaceChildren(i)}else e.innerHTML=e.dataset.d})}
+document.addEventListener('input',e=>{if(e.target.closest('#p-branding'))brandUp()});
+document.addEventListener('change',e=>{if(e.target.type==='file'&&e.target.closest('#p-branding')&&e.target.files[0]){const r=new FileReader();r.onload=()=>{logo=r.result;brandUp()};r.readAsDataURL(e.target.files[0])}else if(e.target.type==='color')document.documentElement.style.setProperty('--vio',e.target.value)});
+document.addEventListener('click',e=>{if(e.target.textContent==='Remove logo'){logo='';all('#p-branding input[type=file]').forEach(f=>f.value='');brandUp()}});
+$('#alerts').insertAdjacentHTML('beforeend',rows([['Missed call','Priya Nair, 10:14'],['New message','Kofi Mensah'],['Funds added','$20.00 on 18 Dec']])+'<button id="read">Mark all read</button>');
+const notes=o=>{$('#alerts').hidden=!o;all('.bell').forEach(b=>b.setAttribute('aria-expanded',o))};
+document.addEventListener('click',e=>{if(e.target.closest('.bell'))notes($('#alerts').hidden);else if(e.target.id==='read'){all('.bell i').forEach(i=>i.remove());notes(false)}else if(!e.target.closest('#alerts'))notes(false)});
+addEventListener('keydown',e=>{if(e.key==='Escape')notes(false)});addEventListener('hashchange',()=>notes(false));
+function show(){scrollTo(0,0);const p=P.find(x=>'#'+x[0]===location.hash)||P[0];all('section').forEach(e=>e.classList.toggle('on',e.id==='p-'+p[0]));all('nav a,.tabbar a').forEach(a=>a.classList.toggle('on',a.hash==='#'+p[0]));$('#title').textContent=p[2];$('#sub').textContent={dialer:'Call customers in your own voice.',sms:'Send and track texts from your business line.',voice:'Manage your voices and ready-made scripts.',numbers:'Your lines, credit and alerts.',contacts:'The people you call and text.',branding:'Make the portal look like your business.',home:'Jump into calls, texts and agents.',staff:'Choose who can work in this account.',business:'Register your business and get help.',account:'Your profile, security and alerts.',stack:'See what calls and messages cost.',agents:'Set up voice agents that answer calls for your business.'}[p[0]];$('#note').textContent=''}
+addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key==='k'){e.preventDefault();location.hash='home';setTimeout(()=>$('.prompt input').focus())}});addEventListener('hashchange',show);show();all('input[type=color]').forEach(i=>i.value='#5b3df5');brandUp();
+all('.wave').forEach(w=>{for(let i=0;i<48;i++)w.innerHTML+=`<i style="height:${12+Math.abs(Math.sin(i*.7)*Math.sin(i*.23))*46}px;animation-delay:${i%8*.08}s"></i>`});
+for(const n of '123456789*0#'){const b=document.createElement('button');b.textContent=n;b.onclick=()=>{const i=$('#p-dialer input[type=tel]');i.value+=n};$('#keys').append(b)}
+document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
+if(b.parentElement.classList.contains('tabs'))[...b.parentElement.children].forEach(x=>x.classList.toggle('on',x===b));
+if(b.parentElement.classList.contains('tabs')){const i=[...b.parentElement.children].indexOf(b),box=b.closest('.card')||b.closest('section');box.querySelectorAll('.pane').forEach((x,n)=>x.hidden=n!==i)}
+if(b.id==='submit'){const n=$('#reg input').value.trim();$('#vstate').textContent=n?'Submitted (preview only)':'Enter your business name first'}
+if(b.id==='ticket'){const c=b.closest('.card'),[topic,sj]=[c.querySelector('select').value,c.querySelector('input').value.trim()],m=$('#tmsg').value.trim();
+if(!sj||!m){$('#note').textContent='Add a subject and a message first.';return}
+location.href='mailto:?subject='+encodeURIComponent('['+topic+'] '+sj)+'&body='+encodeURIComponent(m+'\n\nReply to: '+c.querySelector('input[type=email]').value);
+const t=$('#tickets');t.querySelector('.m')?.remove();const r=document.createElement('p');r.className='row';r.textContent=sj+' ('+topic+'): email draft opened';t.append(r)}
+if(b.id==='del'){const i=$('#p-dialer input[type=tel]');i.value=i.value.slice(0,-1)}
+if(b.dataset.go)location.hash=b.dataset.go;
+if(b.id==='call'){const on=b.textContent==='Start call';b.textContent=on?'End call':'Start call';$('#wave').classList.toggle('live',on);$('#state').textContent=on?'Simulated call in progress':''}
+if(b.id==='send'){const i=b.closest('.card').querySelector('input');if(i.value.trim()){const p=document.createElement('p');p.className='msg me';p.textContent=i.value;$('#thread').append(p);i.value=''}}
+if('demo'in b.dataset)$('#note').textContent='Preview only: nothing was saved, sent or charged.'});
+</script></body></html>
