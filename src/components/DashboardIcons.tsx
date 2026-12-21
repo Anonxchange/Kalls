@@ -40,6 +40,7 @@ import {
   UsersThree,
   WarningCircle,
   Waveform,
+  WhatsappLogo,
   X,
 } from '@phosphor-icons/react';
 import type { IconProps } from '@phosphor-icons/react';
@@ -100,6 +101,7 @@ function makeDuotone(
 export const DashHomeIcon = makeDuotone(House);
 export const DashDialerIcon = makeDuotone(PhoneCall);
 export const DashMessagesIcon = makeDuotone(ChatTeardropText);
+export const DashWhatsAppIcon = makeDuotone(WhatsappLogo);
 export const DashContactsIcon = makeDuotone(AddressBook);
 export const DashAgentsIcon = makeDuotone(Robot);
 export const DashVoiceIcon = makeDuotone(MicrophoneStage);

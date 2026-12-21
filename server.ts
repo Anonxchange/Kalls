@@ -2218,7 +2218,7 @@ function attachLiveCallAgentBridge(callSid: string, config: SanitizedAgentRuntim
 
   closeLiveCallAgentBridge(callSid);
 
-  const effectiveStt: 'deepgram' | 'assemblyai' =
+  let effectiveStt: 'deepgram' | 'assemblyai' =
     config.sttProvider === 'assemblyai'
       ? aaiKey
         ? 'assemblyai'
@@ -2231,16 +2231,28 @@ function attachLiveCallAgentBridge(callSid: string, config: SanitizedAgentRuntim
   let sttWs: WebSocket | null = null;
   let sttReady = false;
   let connecting = false;
+  let aaiModelIndex = 0;
+  let reconnectAttempts = 0;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let keepAliveTimer: ReturnType<typeof setInterval> | null = null;
+  let dgFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastAudioSentAt = 0;
   let pendingPcm16k: Buffer[] = [];
   let activeTtsAbort: AbortController | null = null;
   let turnChain: Promise<void> = Promise.resolve();
   let lastHandledText = '';
   let lastHandledAt = 0;
   let speaking = false;
-  const history: Array<{ from: 'agent' | 'caller'; text: string }> = [
-    { from: 'agent', text: config.greeting },
-  ];
+  let agentSpeechPlaybackEndAt = 0;
+  const history: Array<{ from: 'agent' | 'caller'; text: string }> = config.greeting
+    ? [{ from: 'agent', text: config.greeting }]
+    : [];
+
+  const aaiModels = [
+    'assemblyai-stt-3-7-realtime-agent',
+    'assemblyai-stt-3-7-realtime',
+    '',
+  ] as const;
 
   const notifyBrowser = (payload: Record<string, unknown>) => {
     const session = browserLiveSessions.get(callSid);
@@ -2258,6 +2270,7 @@ function attachLiveCallAgentBridge(callSid: string, config: SanitizedAgentRuntim
     activeTtsAbort?.abort();
     activeTtsAbort = null;
     speaking = false;
+    agentSpeechPlaybackEndAt = 0;
     const stream = twilioLiveStreams.get(callSid);
     if (stream) {
       stream.pacer.clear();
@@ -2291,7 +2304,13 @@ function attachLiveCallAgentBridge(callSid: string, config: SanitizedAgentRuntim
         const mulaw = clip.mulawBuffer || wavOrPcmToMulaw8k(clip.buffer, 24000);
         stream.pacer.enqueue(mulaw);
         stream.pacer.flushTail();
-        markOutboundEchoGuard(callSid, Math.max(400, Math.round(mulaw.length / 8) + 280));
+        const durationMs = Math.max(400, Math.round(mulaw.length / 8));
+        agentSpeechPlaybackEndAt = Date.now() + durationMs + 300;
+        markOutboundEchoGuard(callSid, durationMs + 280);
+        notifyBrowser({
+          type: 'preview_audio',
+          mulawBase64: mulaw.toString('base64'),
+        });
         return;
       }
 
@@ -2324,6 +2343,7 @@ function attachLiveCallAgentBridge(callSid: string, config: SanitizedAgentRuntim
       const reader = resp.body.getReader();
       let totalBytes = 0;
       let checkedHeader = false;
+      const previewChunks: Buffer[] = [];
       while (!closed && !abortCtrl.signal.aborted) {
         const { done, value } = await reader.read();
         if (done || closed || abortCtrl.signal.aborted) break;
@@ -2339,11 +2359,20 @@ function attachLiveCallAgentBridge(callSid: string, config: SanitizedAgentRuntim
         if (chunk.length > 0) {
           totalBytes += chunk.length;
           twilioLiveStreams.get(callSid)?.pacer.enqueue(chunk);
+          previewChunks.push(chunk);
         }
       }
       if (!closed && !abortCtrl.signal.aborted) {
         twilioLiveStreams.get(callSid)?.pacer.flushTail();
-        markOutboundEchoGuard(callSid, Math.max(400, Math.round(totalBytes / 8) + 260));
+        const durationMs = Math.max(400, Math.round(totalBytes / 8));
+        agentSpeechPlaybackEndAt = Date.now() + durationMs + 300;
+        markOutboundEchoGuard(callSid, durationMs + 260);
+        if (previewChunks.length > 0) {
+          notifyBrowser({
+            type: 'preview_audio',
+            mulawBase64: Buffer.concat(previewChunks).toString('base64'),
+          });
+        }
       }
     } catch {
       // aborted or transient audio error
@@ -2388,24 +2417,40 @@ function attachLiveCallAgentBridge(callSid: string, config: SanitizedAgentRuntim
       .catch(() => {});
   };
 
+  const scheduleReconnect = (delayMs: number) => {
+    if (closed || reconnectTimer) return;
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      if (!closed && !sttWs && !connecting) {
+        openSttSocket();
+      }
+    }, delayMs);
+  };
+
   const openSttSocket = () => {
     if (closed || connecting || sttWs) return;
     connecting = true;
     const silenceMs = Math.round(config.silenceTimeoutSec * 1000);
     const endpointMs = Math.max(250, Math.min(900, Math.round(silenceMs * 0.45)));
+    const fallbackFlushMs = Math.max(700, Math.min(1800, silenceMs));
 
     let url = '';
     let headers: Record<string, string> = {};
-    if (effectiveStt === 'assemblyai' && aaiKey) {
+    const currentProvider = effectiveStt;
+    if (currentProvider === 'assemblyai' && aaiKey) {
+      const selectedModel = aaiModels[Math.min(aaiModelIndex, aaiModels.length - 1)];
       const qs = new URLSearchParams({
         sample_rate: '16000',
         encoding: 'pcm_s16le',
-        speech_model: 'assemblyai-stt-3-7-realtime-agent',
         format_turns: 'true',
       });
+      if (selectedModel) {
+        qs.set('speech_model', selectedModel);
+      }
       url = `wss://streaming.assemblyai.com/v3/ws?${qs.toString()}`;
       headers = { Authorization: aaiKey };
     } else if (dgKey) {
+      effectiveStt = 'deepgram';
       const qs = new URLSearchParams({
         model: 'nova-3',
         encoding: 'linear16',
@@ -2426,17 +2471,47 @@ function attachLiveCallAgentBridge(callSid: string, config: SanitizedAgentRuntim
 
     const wsClient = new WebSocket(url, { headers });
     sttWs = wsClient;
+    let openedOnce = false;
     let dgTurnParts: string[] = [];
+    const aaiKeepAliveSilence = Buffer.alloc(2560); // 80ms @ 16kHz PCM16 silence
+
+    const flushDgTurnParts = () => {
+      if (dgFlushTimer) {
+        clearTimeout(dgFlushTimer);
+        dgFlushTimer = null;
+      }
+      if (dgTurnParts.length === 0) return;
+      const full = dgTurnParts.join(' ').trim();
+      dgTurnParts = [];
+      if (full) {
+        handleCallerTurn(full);
+      }
+    };
 
     wsClient.on('open', () => {
+      if (closed || sttWs !== wsClient) {
+        try {
+          wsClient.close();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      openedOnce = true;
       connecting = false;
       sttReady = true;
+      reconnectAttempts = 0;
+      lastAudioSentAt = Date.now();
       for (const frame of pendingPcm16k) {
         if (wsClient.readyState === WebSocket.OPEN) {
           wsClient.send(frame);
         }
       }
       pendingPcm16k = [];
+      if (keepAliveTimer) {
+        clearInterval(keepAliveTimer);
+        keepAliveTimer = null;
+      }
       if (effectiveStt === 'deepgram') {
         keepAliveTimer = setInterval(() => {
           if (wsClient.readyState === WebSocket.OPEN) {
@@ -2447,6 +2522,17 @@ function attachLiveCallAgentBridge(callSid: string, config: SanitizedAgentRuntim
             }
           }
         }, 5000);
+      } else {
+        keepAliveTimer = setInterval(() => {
+          if (wsClient.readyState === WebSocket.OPEN && Date.now() - lastAudioSentAt >= 3500) {
+            try {
+              wsClient.send(aaiKeepAliveSilence);
+              lastAudioSentAt = Date.now();
+            } catch {
+              // ignore
+            }
+          }
+        }, 4000);
       }
     });
 
@@ -2463,6 +2549,17 @@ function attachLiveCallAgentBridge(callSid: string, config: SanitizedAgentRuntim
             if (parsed.end_of_turn && transcript) {
               handleCallerTurn(transcript);
             }
+          } else if (parsed.error) {
+            if (!openedOnce && aaiModelIndex + 1 < aaiModels.length) {
+              aaiModelIndex += 1;
+            } else if (dgKey) {
+              effectiveStt = 'deepgram';
+            }
+            try {
+              wsClient.close();
+            } catch {
+              // ignore
+            }
           }
         } else {
           const msgType = typeof parsed.type === 'string' ? parsed.type : '';
@@ -2474,16 +2571,14 @@ function attachLiveCallAgentBridge(callSid: string, config: SanitizedAgentRuntim
             }
             if (parsed.is_final && alt) {
               dgTurnParts.push(alt);
+              if (dgFlushTimer) clearTimeout(dgFlushTimer);
+              dgFlushTimer = setTimeout(flushDgTurnParts, fallbackFlushMs);
             }
             if (parsed.speech_final && dgTurnParts.length > 0) {
-              const full = dgTurnParts.join(' ').trim();
-              dgTurnParts = [];
-              handleCallerTurn(full);
+              flushDgTurnParts();
             }
           } else if (msgType === 'UtteranceEnd' && dgTurnParts.length > 0) {
-            const full = dgTurnParts.join(' ').trim();
-            dgTurnParts = [];
-            handleCallerTurn(full);
+            flushDgTurnParts();
           }
         }
       } catch {
@@ -2503,7 +2598,37 @@ function attachLiveCallAgentBridge(callSid: string, config: SanitizedAgentRuntim
         clearInterval(keepAliveTimer);
         keepAliveTimer = null;
       }
+      if (dgFlushTimer) {
+        clearTimeout(dgFlushTimer);
+        dgFlushTimer = null;
+      }
       if (sttWs === wsClient) sttWs = null;
+      if (closed) return;
+
+      if (!openedOnce) {
+        if (effectiveStt === 'assemblyai') {
+          if (aaiModelIndex + 1 < aaiModels.length) {
+            aaiModelIndex += 1;
+            scheduleReconnect(250);
+            return;
+          }
+          if (dgKey) {
+            effectiveStt = 'deepgram';
+            scheduleReconnect(250);
+            return;
+          }
+        } else if (effectiveStt === 'deepgram' && aaiKey) {
+          effectiveStt = 'assemblyai';
+          aaiModelIndex = 0;
+          scheduleReconnect(250);
+          return;
+        }
+      }
+
+      if (reconnectAttempts < 6) {
+        reconnectAttempts += 1;
+        scheduleReconnect(Math.min(3000, 400 * reconnectAttempts));
+      }
     });
   };
 
@@ -2514,17 +2639,23 @@ function attachLiveCallAgentBridge(callSid: string, config: SanitizedAgentRuntim
       if (closed || mulawChunk.length === 0) return;
       const pcm16k = upsampleMulaw8kToPcm16k(mulawChunk);
       if (pcm16k.length === 0) return;
-      if (!sttWs && !connecting) {
+      const agentStillPlaying = speaking || Date.now() < agentSpeechPlaybackEndAt;
+      const frameToSend =
+        agentStillPlaying && !config.interruptionsEnabled
+          ? Buffer.alloc(pcm16k.length)
+          : pcm16k;
+      if (!sttWs && !connecting && !reconnectTimer) {
         openSttSocket();
       }
       if (sttReady && sttWs && sttWs.readyState === WebSocket.OPEN) {
         try {
-          sttWs.send(pcm16k);
+          sttWs.send(frameToSend);
+          lastAudioSentAt = Date.now();
         } catch {
           // ignore transient send error
         }
       } else {
-        pendingPcm16k.push(pcm16k);
+        pendingPcm16k.push(frameToSend);
         if (pendingPcm16k.length > 60) pendingPcm16k.shift();
       }
     },
@@ -2532,6 +2663,14 @@ function attachLiveCallAgentBridge(callSid: string, config: SanitizedAgentRuntim
       closed = true;
       activeTtsAbort?.abort();
       activeTtsAbort = null;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (dgFlushTimer) {
+        clearTimeout(dgFlushTimer);
+        dgFlushTimer = null;
+      }
       if (keepAliveTimer) {
         clearInterval(keepAliveTimer);
         keepAliveTimer = null;
@@ -3321,6 +3460,8 @@ interface BrowserLiveSession {
   rvcReferenceAudioUrl?: string;
   workspaceId?: string;
   ownerUserId?: string;
+  agentConfig: SanitizedAgentRuntimeConfig | null;
+  agentHistory: Array<{ from: 'agent' | 'caller'; text: string }>;
   ttsChain: Promise<void>;
   synthesisEpoch: number;
   activeTtsAbort: AbortController | null;
@@ -12736,7 +12877,6 @@ export class ErrorOverlay {}
             }),
           );
         }
-        activeCallAgentBridges.get(currentCallControlId)?.feedCallerMulaw(guardedMerged);
       };
 
       const telnyxPingTimer = setInterval(() => {
@@ -12879,6 +13019,10 @@ export class ErrorOverlay {}
               return;
             }
             const rawMulaw = Buffer.from(msg.media.payload, 'base64');
+            if (rawMulaw.length > 0) {
+              // Always feed continuous inbound frames (including silence) so Deepgram & AssemblyAI detect end-of-turn
+              activeCallAgentBridges.get(currentCallControlId)?.feedCallerMulaw(rawMulaw);
+            }
             if (CALLER_RETURN_GUARD_MODE === 'legacy' && shouldSuppressCallerReturn(currentCallControlId, rawMulaw)) {
               pendingCallerChunks = [];
               if (callerFlushTimer) {
@@ -12987,7 +13131,6 @@ export class ErrorOverlay {}
             }),
           );
         }
-        activeCallAgentBridges.get(currentCallSid)?.feedCallerMulaw(guardedMerged);
       };
 
       const twilioPingTimer = setInterval(() => {
@@ -13152,6 +13295,10 @@ export class ErrorOverlay {}
               return;
             }
             const rawMulaw = Buffer.from(msg.media.payload, 'base64');
+            if (rawMulaw.length > 0) {
+              // Always feed continuous inbound frames (including silence) so Deepgram & AssemblyAI detect end-of-turn
+              activeCallAgentBridges.get(currentCallSid)?.feedCallerMulaw(rawMulaw);
+            }
             if (CALLER_RETURN_GUARD_MODE === 'legacy' && shouldSuppressCallerReturn(currentCallSid, rawMulaw)) {
               pendingCallerChunks = [];
               if (callerFlushTimer) {
@@ -13419,6 +13566,8 @@ export class ErrorOverlay {}
         rvcReferenceAudioUrl: undefined,
         workspaceId: workspace.id,
         ownerUserId: user.uid,
+        agentConfig: null,
+        agentHistory: [],
         ttsChain: Promise.resolve(),
         synthesisEpoch: 0,
         activeTtsAbort: null,
@@ -13638,6 +13787,24 @@ export class ErrorOverlay {}
           }
         }
 
+        const isLocalAgentTurn =
+          sessionObj.mode === 'local-preview' &&
+          Boolean(sessionObj.agentConfig) &&
+          !opts?.manualTyped;
+        const activeAgent = isLocalAgentTurn ? sessionObj.agentConfig : null;
+        if (isLocalAgentTurn && activeAgent) {
+          sessionObj.agentHistory.push({ from: 'caller', text: phrase });
+          if (sessionObj.agentHistory.length > 16) {
+            sessionObj.agentHistory.splice(0, sessionObj.agentHistory.length - 16);
+          }
+          safeSend({
+            type: 'agent_transcript',
+            speaker: 'caller',
+            text: phrase,
+            sttProvider: sessionObj.sttProvider,
+          });
+        }
+
         safeSend({ type: 'synthesizing', text: phrase });
         sessionObj.ttsInFlightCount += 1;
         const myEpoch = sessionObj.synthesisEpoch;
@@ -13648,22 +13815,73 @@ export class ErrorOverlay {}
           sessionObj.activeTtsAbort = abortCtrl;
           const synthStartedAt = Date.now();
           try {
+            let textToSpeak = phrase;
+            let effectiveVoiceProvider = sessionObj.voiceProvider;
+            let effectiveVoiceId = sessionObj.voiceId;
+            let effectiveBaseVoice = sessionObj.baseVoiceName;
+
+            if (isLocalAgentTurn && activeAgent) {
+              const replyText = await generateVoiceAgentReply({
+                agent: activeAgent,
+                callerText: phrase,
+                history: sessionObj.agentHistory,
+              });
+              if (sessionObj.closed || abortCtrl.signal.aborted || myEpoch !== sessionObj.synthesisEpoch) {
+                safeSend({ type: 'spoken', text: '', aborted: true, pacerRemainingMs: 0 });
+                return;
+              }
+              textToSpeak = replyText || phrase;
+              sessionObj.agentHistory.push({ from: 'agent', text: textToSpeak });
+              if (sessionObj.agentHistory.length > 16) {
+                sessionObj.agentHistory.splice(0, sessionObj.agentHistory.length - 16);
+              }
+              const replyNorm = normalizeTranscriptWords(textToSpeak);
+              if (replyNorm) {
+                const replyNow = Date.now();
+                const estReplyMs = Math.max(1400, Math.min(20000, replyNorm.length * 78 + 800));
+                sessionObj.recentSpokenUtterances.push({
+                  norm: replyNorm,
+                  words: replyNorm.split(' ').filter(Boolean),
+                  spokenAt: replyNow,
+                  playbackEndAt: replyNow + estReplyMs,
+                });
+                if (sessionObj.recentSpokenUtterances.length > 10) {
+                  sessionObj.recentSpokenUtterances.shift();
+                }
+              }
+              safeSend({
+                type: 'agent_transcript',
+                speaker: 'agent',
+                text: textToSpeak,
+                sttProvider: sessionObj.sttProvider,
+                voiceModel: activeAgent.auraVoiceModel,
+              });
+              if (activeAgent.voiceEngine === 'cloned-voice' && activeAgent.voiceProvider && activeAgent.voiceId) {
+                effectiveVoiceProvider = activeAgent.voiceProvider;
+                effectiveVoiceId = activeAgent.voiceId;
+                effectiveBaseVoice = activeAgent.baseVoiceName || sessionObj.baseVoiceName;
+              } else {
+                effectiveVoiceProvider = 'deepgram-aura';
+                effectiveVoiceId = activeAgent.auraVoiceModel || 'aura-2-thalia-en';
+              }
+            }
+
             const hasConfiguredCloneProvider =
-              (sessionObj.voiceProvider === 'deepgram-aura' && Boolean(getDeepgramApiKey())) ||
-              (Boolean(sessionObj.voiceId) &&
-                ((sessionObj.voiceProvider === 'fish-audio' && Boolean(process.env.FISH_AUDIO_API_KEY)) ||
-                  (sessionObj.voiceProvider === 'cartesia' && Boolean(process.env.CARTESIA_API_KEY)) ||
-                  (sessionObj.voiceProvider === 'elevenlabs' && Boolean(process.env.ELEVENLABS_API_KEY)) ||
-                  (sessionObj.voiceProvider === 'self-hosted' && Boolean(process.env.SELF_HOSTED_TTS_URL))));
+              (effectiveVoiceProvider === 'deepgram-aura' && Boolean(getDeepgramApiKey())) ||
+              (Boolean(effectiveVoiceId) &&
+                ((effectiveVoiceProvider === 'fish-audio' && Boolean(process.env.FISH_AUDIO_API_KEY)) ||
+                  (effectiveVoiceProvider === 'cartesia' && Boolean(process.env.CARTESIA_API_KEY)) ||
+                  (effectiveVoiceProvider === 'elevenlabs' && Boolean(process.env.ELEVENLABS_API_KEY)) ||
+                  (effectiveVoiceProvider === 'self-hosted' && Boolean(process.env.SELF_HOSTED_TTS_URL))));
             if (!hasConfiguredCloneProvider) {
               await syncActiveClonedVoiceFromDb();
             }
             const result = await streamTextToCallAndBrowser({
-              text: phrase,
-              voiceProvider: sessionObj.voiceProvider,
-              voiceId: sessionObj.voiceId,
+              text: textToSpeak,
+              voiceProvider: effectiveVoiceProvider,
+              voiceId: effectiveVoiceId,
               stylePrompt: sessionObj.stylePrompt,
-              baseVoiceName: sessionObj.baseVoiceName,
+              baseVoiceName: effectiveBaseVoice,
               callSid: sessionObj.callSid,
               baseUrl: sessionObj.baseUrl,
               browserWs: ws,
@@ -13692,7 +13910,7 @@ export class ErrorOverlay {}
             }
             safeSend({
               type: 'spoken',
-              text: phrase,
+              text: textToSpeak,
               provider: result.provider,
               estimatedCostCents: result.estimatedCostCents,
               audioDurationMs: result.audioDurationMs,
@@ -15549,6 +15767,7 @@ export class ErrorOverlay {}
             wavBase64?: string;
             text?: string;
             micControlMode?: 'auto' | 'ptt';
+            agentConfig?: unknown;
           };
 
           if (msg.type === 'mic_activity') {
@@ -15614,6 +15833,28 @@ export class ErrorOverlay {}
             if (msg.baseVoiceName) sessionObj.baseVoiceName = msg.baseVoiceName;
             if (typeof msg.monitorSelf === 'boolean') sessionObj.monitorSelf = msg.monitorSelf;
             if (typeof msg.echoGuardEnabled === 'boolean') sessionObj.echoGuardEnabled = msg.echoGuardEnabled;
+            if (msg.agentConfig !== undefined) {
+              const parsedAgent = sanitizeAgentRuntimeConfig(msg.agentConfig);
+              const prevId = sessionObj.agentConfig?.id || '';
+              sessionObj.agentConfig = parsedAgent;
+              if (parsedAgent) {
+                if (parsedAgent.id !== prevId || sessionObj.agentHistory.length === 0) {
+                  sessionObj.agentHistory = parsedAgent.greeting
+                    ? [{ from: 'agent', text: parsedAgent.greeting }]
+                    : [];
+                }
+                if (
+                  sessionObj.mode === 'pstn' &&
+                  sessionObj.callSid &&
+                  sessionObj.callSid !== 'local' &&
+                  !activeCallAgentBridges.has(sessionObj.callSid)
+                ) {
+                  attachLiveCallAgentBridge(sessionObj.callSid, parsedAgent);
+                }
+              } else {
+                sessionObj.agentHistory = [];
+              }
+            }
             if (typeof msg.s2sNoiseIsolation === 'boolean') {
               sessionObj.s2sNoiseIsolation = msg.s2sNoiseIsolation;
             }

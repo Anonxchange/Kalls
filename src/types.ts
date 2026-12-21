@@ -450,6 +450,7 @@ export type ActiveTab =
   | 'home'
   | 'dialer'
   | 'sms'
+  | 'whatsapp'
   | 'contacts'
   | 'agents'
   | 'voice'

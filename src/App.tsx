@@ -52,6 +52,7 @@ import {
   DashTeamIcon,
   DashVoiceIcon,
   DashWalletIcon,
+  DashWhatsAppIcon,
 } from './components/DashboardIcons';
 import type {
   ActiveTab,
@@ -2478,6 +2479,7 @@ export default function App() {
         { id: 'home', label: 'Home', icon: DashHomeIcon },
         { id: 'dialer', label: 'Dialer', icon: DashDialerIcon },
         { id: 'sms', label: 'Messages', icon: DashMessagesIcon },
+        { id: 'whatsapp', label: 'WhatsApp', icon: DashWhatsAppIcon },
         { id: 'contacts', label: 'Contacts', icon: DashContactsIcon },
       ],
     },
@@ -2525,6 +2527,10 @@ export default function App() {
     sms: {
       title: 'SMS messages',
       subtitle: 'Send and track texts from your business line.',
+    },
+    whatsapp: {
+      title: 'WhatsApp',
+      subtitle: 'Business messaging and voice workflows on WhatsApp.',
     },
     contacts: {
       title: 'Contacts',
@@ -3069,6 +3075,80 @@ export default function App() {
                 navigateTo('dialer');
               }}
             />
+          )}
+
+          {activeTab === 'whatsapp' && (
+            <div className="rt-grid">
+              <section className="rt-card rt-s12">
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div className="flex items-center gap-3.5">
+                    <div
+                      className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[rgba(14,159,118,.22)] bg-[rgba(14,159,118,.08)] text-[#0e9f76]"
+                      aria-hidden="true"
+                    >
+                      <DashWhatsAppIcon size={24} />
+                    </div>
+                    <div>
+                      <h3 className="m-0">WhatsApp Business channel</h3>
+                      <p className="rt-m mt-1">
+                        Dedicated workspace section ready for WhatsApp Business templates, inbox threads, and AI agent replies.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      className="rt-btn rt-btn-primary"
+                      onClick={() => navigateTo('sms')}
+                    >
+                      Open SMS inbox
+                    </button>
+                    <button
+                      type="button"
+                      className="rt-btn"
+                      onClick={() => navigateTo('contacts')}
+                    >
+                      View contacts
+                    </button>
+                  </div>
+                </div>
+              </section>
+
+              <section className="rt-card rt-s6">
+                <h3>Business line</h3>
+                <p className="rt-m">
+                  Active workspace number:{' '}
+                  <strong className="text-[#0f172a]">{activeLineDisplay}</strong>
+                </p>
+                <div className="rt-bar mt-4">
+                  <button
+                    type="button"
+                    className="rt-btn"
+                    onClick={() => navigateTo('numbers')}
+                  >
+                    Manage numbers
+                  </button>
+                </div>
+              </section>
+
+              <section className="rt-card rt-s6">
+                <h3>Voice & messaging agents</h3>
+                <p className="rt-m">
+                  {agents.length > 0
+                    ? `${agents.length} configured ${agents.length === 1 ? 'agent' : 'agents'} ready to connect when WhatsApp messaging is enabled.`
+                    : 'Create an agent to handle automated customer conversations across channels.'}
+                </p>
+                <div className="rt-bar mt-4">
+                  <button
+                    type="button"
+                    className="rt-btn"
+                    onClick={() => navigateTo('agents')}
+                  >
+                    Configure agents
+                  </button>
+                </div>
+              </section>
+            </div>
           )}
 
           {activeTab === 'agents' && (
