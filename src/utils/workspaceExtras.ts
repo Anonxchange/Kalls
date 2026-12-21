@@ -148,6 +148,42 @@ export function createDefaultAgents(
       ],
       updatedAt: now,
     },
+    {
+      id: 'agent-executive-clone',
+      name: 'Personal assistant',
+      role: 'Handles calls in your cloned voice',
+      voiceEngine: 'cloned-voice',
+      auraVoiceModel: 'aura-2-orion-en',
+      sttProvider: 'deepgram',
+      voiceName: defaultVoiceName || 'My Cloned Voice',
+      phoneNumber: phone,
+      greeting: 'Hey there, thanks for picking up! Just calling to follow up quickly.',
+      instructions:
+        'Speak naturally in a warm, direct tone. Handle the caller goal concisely, answer questions accurately, and confirm next steps before wrapping up.',
+      language: 'English',
+      fallbackAction: 'send_sms_followup',
+      interruptionsEnabled: true,
+      silenceTimeoutSec: 1.0,
+      active: false,
+      knowledge: [
+        {
+          id: 'kb-personal-1',
+          label: 'Follow-up notes',
+          kind: 'faq',
+          detail: 'Offer to text a summary or schedule a quick callback if the caller is busy.',
+          addedAt: now,
+        },
+      ],
+      actions: [
+        {
+          id: 'act-sms-3',
+          label: 'Send call summary text',
+          description: 'Recap key points after hanging up',
+          enabled: true,
+        },
+      ],
+      updatedAt: now,
+    },
   ];
 }
 

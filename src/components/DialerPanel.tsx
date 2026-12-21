@@ -229,10 +229,9 @@ export function DialerPanel({
   const [contactName, setContactName] = useState(prefillName || '');
   const [scriptText, setScriptText] = useState('');
   const [livePhrase, setLivePhrase] = useState('');
-  const [callVoiceMode, setCallVoiceMode] = useState<'cloned' | 'deepgram-aura' | 'voice-agent'>(() =>
+  const [callVoiceMode, setCallVoiceMode] = useState<'normal' | 'cloned' | 'voice-agent'>(() =>
     initialAgentId ? 'voice-agent' : 'cloned',
   );
-  const [selectedAuraVoice, setSelectedAuraVoice] = useState<DeepgramAuraVoiceId>('aura-2-thalia-en');
   const [selectedAgentId, setSelectedAgentId] = useState<string>(() => initialAgentId || agents[0]?.id || '');
   const [agentCallGoal, setAgentCallGoal] = useState<string>('');
   const [agentLiveTurns, setAgentLiveTurns] = useState<Array<{ speaker: 'caller' | 'agent'; text: string }>>([]);
@@ -242,15 +241,13 @@ export function DialerPanel({
     [agents, selectedAgentId],
   );
   const callVoiceModeRef = useRef(callVoiceMode);
-  const selectedAuraVoiceRef = useRef(selectedAuraVoice);
   const selectedCallAgentRef = useRef(selectedCallAgent);
   const agentCallGoalRef = useRef(agentCallGoal);
   useEffect(() => {
     callVoiceModeRef.current = callVoiceMode;
-    selectedAuraVoiceRef.current = selectedAuraVoice;
     selectedCallAgentRef.current = selectedCallAgent;
     agentCallGoalRef.current = agentCallGoal;
-  }, [callVoiceMode, selectedAuraVoice, selectedCallAgent, agentCallGoal]);
+  }, [callVoiceMode, selectedCallAgent, agentCallGoal]);
 
   useEffect(() => {
     if (initialAgentId) {
@@ -2035,20 +2032,23 @@ export function DialerPanel({
         const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
         const modeChoice = callVoiceModeRef.current;
         const agentChoice = selectedCallAgentRef.current;
+        const isNormalCall = modeChoice === 'normal';
         const isAgentCall = modeChoice === 'voice-agent' && Boolean(agentChoice);
-        const effectiveEngine: LiveSpeechEngine | 'agent-autonomous' =
-          isAgentCall ? 'agent-autonomous' : liveEngineRef.current;
-        const effectiveVoiceProvider =
-          modeChoice === 'deepgram-aura'
+        const effectiveEngine: LiveSpeechEngine | 'agent-autonomous' | 'direct-passthrough' =
+          isNormalCall
+            ? 'direct-passthrough'
+            : isAgentCall
+              ? 'agent-autonomous'
+              : liveEngineRef.current;
+        const effectiveVoiceProvider = isNormalCall
+          ? 'direct-mic'
+          : isAgentCall && agentChoice && agentChoice.voiceEngine !== 'cloned-voice'
             ? 'deepgram-aura'
-            : isAgentCall && agentChoice && agentChoice.voiceEngine !== 'cloned-voice'
-              ? 'deepgram-aura'
-              : workspaceRef.current?.voiceProvider || '';
-        const effectiveVoiceId =
-          effectiveVoiceProvider === 'deepgram-aura'
-            ? isAgentCall
-              ? agentChoice?.auraVoiceModel || 'aura-2-thalia-en'
-              : selectedAuraVoiceRef.current
+            : workspaceRef.current?.voiceProvider || '';
+        const effectiveVoiceId = isNormalCall
+          ? ''
+          : effectiveVoiceProvider === 'deepgram-aura'
+            ? agentChoice?.auraVoiceModel || 'aura-2-thalia-en'
             : workspaceRef.current?.voiceId || '';
         const effectiveSttProvider =
           isAgentCall && agentChoice?.sttProvider
@@ -2094,7 +2094,7 @@ export function DialerPanel({
           mode: callMode,
           sttProvider: effectiveSttProvider,
           sttLanguage: sttLanguageRef.current,
-          micControlMode: isAgentCall ? 'auto' : micControlModeRef.current,
+          micControlMode: isNormalCall || isAgentCall ? 'auto' : micControlModeRef.current,
         });
         const ws = new WebSocket(`${proto}//${window.location.host}/api/calls/live-ws?${params.toString()}`);
         liveWsRef.current = ws;
@@ -2111,15 +2111,17 @@ export function DialerPanel({
               engine: effectiveEngine,
               voiceProvider: effectiveVoiceProvider,
               voiceId: effectiveVoiceId,
-              stylePrompt: isAgentCall ? '' : workspaceRef.current?.voiceStylePrompt || '',
+              stylePrompt: isNormalCall || isAgentCall ? '' : workspaceRef.current?.voiceStylePrompt || '',
               baseVoiceName: workspaceRef.current?.baseVoiceName || 'Charon',
-              monitorSelf: callMode === 'local-preview' || isAgentCall || monitorSelfPstnRef.current,
+              monitorSelf: isNormalCall
+                ? headsetModeRef.current || monitorSelfPstnRef.current
+                : callMode === 'local-preview' || isAgentCall || monitorSelfPstnRef.current,
               echoGuardEnabled:
-                !isAgentCall && callMode === 'pstn' && !headsetModeRef.current && echoGuardEnabledRef.current,
+                !isNormalCall && !isAgentCall && callMode === 'pstn' && !headsetModeRef.current && echoGuardEnabledRef.current,
               s2sNoiseIsolation: s2sNoiseIsolationRef.current,
               sttProvider: effectiveSttProvider,
               sttLanguage: sttLanguageRef.current,
-              micControlMode: isAgentCall ? 'auto' : micControlModeRef.current,
+              micControlMode: isNormalCall || isAgentCall ? 'auto' : micControlModeRef.current,
               keyterms: collectSttKeyterms(),
               agentConfig: agentConfigPayload,
             }),
@@ -2128,10 +2130,12 @@ export function DialerPanel({
           if (pendingMic && pendingMic.length > 0) {
             const canFlushPendingMic =
               !micMutedRef.current &&
-              (isAgentCall
-                ? callMode === 'local-preview'
-                : (micControlModeRef.current === 'auto' || pttHeldRef.current) &&
-                  (effectiveEngine === 'streaming-stt-tts' || effectiveEngine === 'rvc-stream'));
+              (isNormalCall
+                ? true
+                : isAgentCall
+                  ? callMode === 'local-preview'
+                  : (micControlModeRef.current === 'auto' || pttHeldRef.current) &&
+                    (effectiveEngine === 'streaming-stt-tts' || effectiveEngine === 'rvc-stream'));
             if (canFlushPendingMic) {
               const msgType = effectiveEngine === 'rvc-stream' ? 'rvc_pcm16' : 'mic_pcm16';
               while (pendingMic.length > 0) {
@@ -2194,7 +2198,9 @@ export function DialerPanel({
               }
             } else if (msg.type === 'stt_ready') {
               sttFallbackRef.current = false;
-              if (msg.provider === 'assemblyai') {
+              if (msg.provider === 'gemini-live') {
+                setSttConfigStatus('Gemini 4 Live · Real-time');
+              } else if (msg.provider === 'assemblyai') {
                 assemblyaiConfiguredRef.current = true;
                 setSttConfigStatus('AssemblyAI 3.7 · Multi');
               } else if (typeof msg.provider === 'string' && msg.provider.startsWith('deepgram-')) {
@@ -2293,6 +2299,19 @@ export function DialerPanel({
                 clearTimeout(speakingSafetyTimerRef.current);
                 speakingSafetyTimerRef.current = null;
               }
+              if (callVoiceModeRef.current === 'voice-agent') {
+                previewSourcesRef.current.forEach((src) => {
+                  try {
+                    src.stop();
+                  } catch {
+                    // ignore
+                  }
+                });
+                previewSourcesRef.current.clear();
+                nextPreviewTimeRef.current = 0;
+                previewDuckUntilRef.current = 0;
+                speakerDuckUntilRef.current = 0;
+              }
               speakingRef.current = false;
               setSpeaking(false);
               setLiveCaption('');
@@ -2317,7 +2336,8 @@ export function DialerPanel({
                     playbackCtxRef.current && nextPreviewTimeRef.current > playbackCtxRef.current.currentTime
                       ? (nextPreviewTimeRef.current - playbackCtxRef.current.currentTime) * 1000
                       : 0;
-                  const tailMs = Math.max(320, Math.min(remainingPreviewMs + 320, 25000));
+                  const padMs = callVoiceModeRef.current === 'voice-agent' ? 180 : 320;
+                  const tailMs = Math.max(padMs, Math.min(remainingPreviewMs + padMs, 25000));
                   const duckUntil = Date.now() + tailMs;
                   previewDuckUntilRef.current = duckUntil;
                   speakerDuckUntilRef.current = duckUntil;
@@ -2505,24 +2525,25 @@ export function DialerPanel({
       );
       const effectiveFromNumber =
         wsOwnedRecord?.phoneNumber || carrierOwned?.phoneNumber || undefined;
-      const usingAuraMode = callVoiceMode === 'deepgram-aura';
+      const usingNormalMode = callVoiceMode === 'normal';
       const usingAgentMode = callVoiceMode === 'voice-agent' && Boolean(selectedCallAgent);
-      const effectiveOpeningGreeting =
-        scriptText.trim() || (usingAgentMode ? selectedCallAgent?.greeting || '' : '');
+      const effectiveOpeningGreeting = usingNormalMode
+        ? ''
+        : scriptText.trim() || (usingAgentMode ? selectedCallAgent?.greeting || '' : '');
       setAgentLiveTurns(
         usingAgentMode && effectiveOpeningGreeting
           ? [{ speaker: 'agent', text: effectiveOpeningGreeting }]
           : [],
       );
-      const effectiveVoiceProvider =
-        usingAuraMode || (usingAgentMode && selectedCallAgent?.voiceEngine !== 'cloned-voice')
+      const effectiveVoiceProvider = usingNormalMode
+        ? 'direct-mic'
+        : usingAgentMode && selectedCallAgent?.voiceEngine !== 'cloned-voice'
           ? 'deepgram-aura'
           : workspace?.voiceProvider;
-      const effectiveVoiceId =
-        effectiveVoiceProvider === 'deepgram-aura'
-          ? usingAgentMode
-            ? selectedCallAgent?.auraVoiceModel || 'aura-2-thalia-en'
-            : selectedAuraVoice
+      const effectiveVoiceId = usingNormalMode
+        ? ''
+        : effectiveVoiceProvider === 'deepgram-aura'
+          ? selectedCallAgent?.auraVoiceModel || 'aura-2-thalia-en'
           : workspace?.voiceId;
       const mergedAgentInstructions =
         usingAgentMode && selectedCallAgent
@@ -2562,14 +2583,18 @@ export function DialerPanel({
         body: JSON.stringify({
           toPhone: dialPhone,
           fromNumber: effectiveFromNumber,
-          voiceMode: usingAgentMode ? 'scripted-tts' : 'cloned-live',
+          voiceMode: usingNormalMode
+            ? 'normal-direct'
+            : usingAgentMode
+              ? 'scripted-tts'
+              : 'cloned-live',
           scriptText: effectiveOpeningGreeting,
-          audioBase64: usingAgentMode ? undefined : openingAudio?.base64,
-          mimeType: usingAgentMode ? undefined : openingAudio?.mimeType,
+          audioBase64: usingNormalMode || usingAgentMode ? undefined : openingAudio?.base64,
+          mimeType: usingNormalMode || usingAgentMode ? undefined : openingAudio?.mimeType,
           telephonyProvider: targetCarrier,
           voiceProvider: effectiveVoiceProvider,
           voiceId: effectiveVoiceId,
-          stylePrompt: usingAgentMode ? undefined : workspace?.voiceStylePrompt,
+          stylePrompt: usingNormalMode || usingAgentMode ? undefined : workspace?.voiceStylePrompt,
           baseVoiceName: workspace?.baseVoiceName,
           previewOnly,
           agentConfig: agentPayload,
@@ -2689,15 +2714,12 @@ export function DialerPanel({
     try {
       const token = await getToken();
       const speakVoiceProvider =
-        callVoiceMode === 'deepgram-aura' ||
-        (callVoiceMode === 'voice-agent' && selectedCallAgent?.voiceEngine !== 'cloned-voice')
+        callVoiceMode === 'voice-agent' && selectedCallAgent?.voiceEngine !== 'cloned-voice'
           ? 'deepgram-aura'
           : workspace?.voiceProvider;
       const speakVoiceId =
         speakVoiceProvider === 'deepgram-aura'
-          ? callVoiceMode === 'voice-agent'
-            ? selectedCallAgent?.auraVoiceModel || 'aura-2-thalia-en'
-            : selectedAuraVoice
+          ? selectedCallAgent?.auraVoiceModel || 'aura-2-thalia-en'
           : workspace?.voiceId;
       const resp = await fetch(`/api/calls/${encodeURIComponent(activeCall.providerCallId)}/speak`, {
         method: 'POST',
@@ -3084,6 +3106,22 @@ export function DialerPanel({
         }
 
         const now = Date.now();
+        // Normal direct call: stream raw 16kHz PCM16 straight to the server with zero VAD/PTT/cloning interference
+        if (callVoiceModeRef.current === 'normal') {
+          updateMicLevelMeter(rms);
+          const wsOpenNormal = Boolean(liveWsRef.current && liveWsRef.current.readyState === WebSocket.OPEN);
+          if (wsOpenNormal) {
+            while (session.pendingWsChunks.length > 0) {
+              const queued = session.pendingWsChunks.shift();
+              if (queued) sendPcmFrameToLiveWs(liveWsRef.current!, 'mic_pcm16', queued);
+            }
+            sendPcmFrameToLiveWs(liveWsRef.current!, 'mic_pcm16', pcm16Bytes);
+          } else {
+            session.pendingWsChunks.push(pcm16Bytes);
+            if (session.pendingWsChunks.length > 40) session.pendingWsChunks.shift();
+          }
+          return;
+        }
         const isLocalAgentPreviewFrame =
           call.mode === 'local-preview' &&
           callVoiceModeRef.current === 'voice-agent' &&
@@ -3128,11 +3166,16 @@ export function DialerPanel({
             activeCallRef.current?.mode === 'local-preview' &&
             callVoiceModeRef.current === 'voice-agent' &&
             Boolean(selectedCallAgentRef.current);
-          const duckedEngine = isLocalAgentPreviewDucked
-            ? 'streaming-stt-tts'
-            : liveEngineRef.current;
           if (
-            duckedEngine === 'streaming-stt-tts' &&
+            isLocalAgentPreviewDucked &&
+            liveWsRef.current?.readyState === WebSocket.OPEN &&
+            now - lastKeepClockAtRef.current >= 160
+          ) {
+            lastKeepClockAtRef.current = now;
+            sendPcmFrameToLiveWs(liveWsRef.current, 'mic_pcm16', keepClockSilenceRef.current);
+          } else if (
+            !isLocalAgentPreviewDucked &&
+            liveEngineRef.current === 'streaming-stt-tts' &&
             (deepgramConfiguredRef.current || assemblyaiConfiguredRef.current) &&
             !sttFallbackRef.current &&
             liveWsRef.current?.readyState === WebSocket.OPEN &&
@@ -3579,7 +3622,7 @@ export function DialerPanel({
     if (
       !activeCall ||
       activeCall.phase !== 'connected' ||
-      callVoiceMode === 'voice-agent' ||
+      callVoiceMode !== 'cloned' ||
       !micRecording ||
       micMuted ||
       micControlMode !== 'ptt'
@@ -4042,10 +4085,10 @@ export function DialerPanel({
     if (calling) return "Starting call...";
     if (activeCall) {
       const modeTag =
-        callVoiceMode === "voice-agent"
-          ? `Agent · ${selectedCallAgent?.name || "AI Agent"}`
-          : callVoiceMode === "deepgram-aura"
-            ? getDeepgramAuraVoiceLabel(selectedAuraVoice)
+        callVoiceMode === "normal"
+          ? "Normal call · Your real voice"
+          : callVoiceMode === "voice-agent"
+            ? `Agent · ${selectedCallAgent?.name || "AI Agent"}`
             : workspace?.voiceName || "Cloned voice";
       if (activeCall.phase === "ringing") {
         return `Ringing ${activeCall.name || activeCall.phone} · ${modeTag}`;
@@ -4074,7 +4117,8 @@ export function DialerPanel({
         className="hidden"
         onEnded={() => {
           if (!headsetModeRef.current && activeCallRef.current?.mode === "local-preview") {
-            const tailUntil = Date.now() + 900;
+            const pad = callVoiceModeRef.current === "voice-agent" ? 250 : 900;
+            const tailUntil = Date.now() + pad;
             previewDuckUntilRef.current = tailUntil;
             speakerDuckUntilRef.current = tailUntil;
           }
@@ -4104,9 +4148,37 @@ export function DialerPanel({
 
       {/* 2. New call — exact HTML .card.s7 */}
       <section className="rt-card rt-s7">
-        <h3>{callVoiceMode === "voice-agent" ? "Autonomous AI Agent call" : "New call"}</h3>
+        <h3>
+          {callVoiceMode === "normal"
+            ? "Normal call"
+            : callVoiceMode === "voice-agent"
+              ? "AI Agents call"
+              : "New call"}
+        </h3>
 
-        {callVoiceMode === "voice-agent" ? (
+        {callVoiceMode === "normal" ? (
+          <div className="mb-3 space-y-2.5">
+            <AcousticWaveBar
+              live={Boolean(activeCall) || micLevel > 0.04 || callerSpeaking}
+              bars={48}
+            />
+            <div className="rounded-[14px] border border-[rgba(15,23,42,.08)] bg-[rgba(15,23,42,.025)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="m-0 text-[13px] font-semibold text-[#0f172a]">
+                  Direct voice · Your natural microphone
+                </p>
+                <p className="m-0 text-[12px] text-[#475569]">
+                  {previewOnly
+                    ? "Audio Test · Check your microphone level live (enable headphones loopback below to hear yourself)."
+                    : "Standard two-way phone call with your real voice — no voice cloning and no AI agent."}
+                </p>
+              </div>
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-[#0e9f76]">
+                {activeCall ? (micMuted ? "Muted" : "Live mic") : "Direct"}
+              </span>
+            </div>
+          </div>
+        ) : callVoiceMode === "voice-agent" ? (
           <div className="mb-3 space-y-2.5">
             <AcousticWaveBar
               live={Boolean(activeCall) || speaking || callerSpeaking || micSpeechDetected}
@@ -4116,13 +4188,17 @@ export function DialerPanel({
               <div className="min-w-0">
                 <p className="m-0 text-[13px] font-semibold text-[#0f172a]">
                   {selectedCallAgent
-                    ? `${selectedCallAgent.name} · ${selectedCallAgent.sttProvider === "assemblyai" ? "AssemblyAI Agent v3" : "Deepgram Nova-3"}`
+                    ? `${selectedCallAgent.name} · ${
+                        selectedCallAgent.voiceEngine === "cloned-voice"
+                          ? workspace?.voiceName || "Cloned voice"
+                          : getDeepgramAuraVoiceLabel(selectedCallAgent.auraVoiceModel)
+                      }`
                     : "Select an AI Agent"}
                 </p>
                 <p className="m-0 text-[12px] text-[#475569]">
                   {previewOnly
-                    ? "Audio Test · Speak or type as the caller — the agent listens and replies autonomously."
-                    : "Hands-off real call · Agent dials, listens, and handles the conversation without you speaking."}
+                    ? "Audio Test · Speak into your mic or type below — the AI Agent listens and talks back fluently."
+                    : "Hands-off real call · Agent dials, listens, and handles the entire call autonomously."}
                 </p>
               </div>
               <span className="text-[11px] font-semibold uppercase tracking-wide text-[#0e9f76]">
@@ -4358,22 +4434,24 @@ export function DialerPanel({
           </label>
         )}
 
-        <label className="block mb-3">
-          <span className="rt-field-label">
-            {callVoiceMode === "voice-agent" ? "Opening greeting" : "Opening line"}
-          </span>
-          <input
-            type="text"
-            className="rt-input"
-            value={scriptText}
-            onChange={(e) => setScriptText(e.target.value)}
-            placeholder={
-              callVoiceMode === "voice-agent"
-                ? selectedCallAgent?.greeting || "Greeting the agent speaks when they answer"
-                : "Spoken when they answer"
-            }
-          />
-        </label>
+        {callVoiceMode !== "normal" && (
+          <label className="block mb-3">
+            <span className="rt-field-label">
+              {callVoiceMode === "voice-agent" ? "Opening greeting" : "Opening line"}
+            </span>
+            <input
+              type="text"
+              className="rt-input"
+              value={scriptText}
+              onChange={(e) => setScriptText(e.target.value)}
+              placeholder={
+                callVoiceMode === "voice-agent"
+                  ? selectedCallAgent?.greeting || "Greeting the agent speaks when they answer"
+                  : "Spoken when they answer"
+              }
+            />
+          </label>
+        )}
 
         <details
           className="rt-details"
@@ -4471,11 +4549,15 @@ export function DialerPanel({
             >
               {calling
                 ? "Starting..."
-                : callVoiceMode === "voice-agent"
+                : callVoiceMode === "normal"
                   ? previewOnly
-                    ? "Test AI Agent"
-                    : "Launch AI Agent call"
-                  : "Start call"}
+                    ? "Test microphone"
+                    : "Start normal call"
+                  : callVoiceMode === "voice-agent"
+                    ? previewOnly
+                      ? "Test AI Agent"
+                      : "Launch AI Agent call"
+                    : "Start call"}
             </button>
           )}
 
@@ -4491,28 +4573,34 @@ export function DialerPanel({
 
         <div className="rt-g">
           <label className="block">
-            <span className="rt-field-label">Voice mode</span>
+            <span className="rt-field-label">Call mode</span>
             <select
               className="rt-input"
               value={callVoiceMode}
               disabled={Boolean(activeCall)}
               onChange={(e) => {
-                const next = e.target.value as "cloned" | "deepgram-aura" | "voice-agent";
+                const next = e.target.value as "normal" | "cloned" | "voice-agent";
                 setCallVoiceMode(next);
                 if (next === "voice-agent" && selectedCallAgent?.greeting && !scriptText.trim()) {
                   setScriptText(selectedCallAgent.greeting);
                 }
               }}
             >
+              <option value="normal">Normal call (direct voice)</option>
               <option value="cloned">Cloned voice</option>
-              <option value="deepgram-aura">Deepgram Aura-2</option>
-              <option value="voice-agent">AI voice agent</option>
+              <option value="voice-agent">AI Agents</option>
             </select>
           </label>
 
           <label className="block">
-            <span className="rt-field-label">Active voice</span>
-            {callVoiceMode === "cloned" ? (
+            <span className="rt-field-label">
+              {callVoiceMode === "voice-agent" ? "Select AI Agent" : "Active voice"}
+            </span>
+            {callVoiceMode === "normal" ? (
+              <div className="rt-input flex items-center text-[13px] text-[#334155] bg-[#f8fafc]">
+                Your real microphone (direct)
+              </div>
+            ) : callVoiceMode === "cloned" ? (
               <select
                 className="rt-input"
                 value={workspace?.activeVoiceDocId || clonedVoices[0]?.id || "default"}
@@ -4533,22 +4621,11 @@ export function DialerPanel({
                   <option value="default">{workspace?.voiceName || "My Voice"}</option>
                 )}
               </select>
-            ) : callVoiceMode === "deepgram-aura" ? (
-              <select
-                className="rt-input"
-                value={selectedAuraVoice}
-                onChange={(e) => setSelectedAuraVoice(e.target.value as DeepgramAuraVoiceId)}
-              >
-                {DEEPGRAM_AURA_VOICES.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.name} ({v.gender})
-                  </option>
-                ))}
-              </select>
             ) : (
               <select
                 className="rt-input"
                 value={selectedCallAgent?.id || ""}
+                disabled={Boolean(activeCall)}
                 onChange={(e) => {
                   setSelectedAgentId(e.target.value);
                   const found = agents.find((a) => a.id === e.target.value);
@@ -4558,11 +4635,18 @@ export function DialerPanel({
                 }}
               >
                 {agents.length > 0 ? (
-                  agents.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name} ({a.sttProvider === "assemblyai" ? "AssemblyAI" : "Deepgram"})
-                    </option>
-                  ))
+                  agents.map((a) => {
+                    const voiceTag =
+                      a.voiceEngine === "cloned-voice"
+                        ? "Cloned voice"
+                        : getDeepgramAuraVoiceLabel(a.auraVoiceModel).replace(" (Deepgram Aura-2)", " · Aura-2");
+                    const sttTag = a.sttProvider === "assemblyai" ? "AssemblyAI" : "Deepgram";
+                    return (
+                      <option key={a.id} value={a.id}>
+                        {a.name} — {voiceTag} ({sttTag})
+                      </option>
+                    );
+                  })
                 ) : (
                   <option value="">No agents configured</option>
                 )}
@@ -4570,7 +4654,7 @@ export function DialerPanel({
             )}
           </label>
 
-          {callVoiceMode !== "voice-agent" && (
+          {callVoiceMode === "cloned" && (
             <>
               <label className="block">
                 <span className="rt-field-label">Live voice engine</span>
@@ -4640,14 +4724,93 @@ export function DialerPanel({
           </label>
         </div>
 
-        {callVoiceMode === "voice-agent" ? (
+        {callVoiceMode === "normal" ? (
+          <>
+            <div className="rt-set">
+              <span>Microphone</span>
+              <div className="rt-tabs">
+                <button
+                  type="button"
+                  className={!micMuted ? "on" : ""}
+                  onClick={() => {
+                    if (activeCall) {
+                      if (micMuted || !micRecording) void handleToggleMicSpeak();
+                    } else {
+                      setMicMuted(false);
+                      micMutedRef.current = false;
+                    }
+                  }}
+                >
+                  Mic on
+                </button>
+                <button
+                  type="button"
+                  className={micMuted ? "on" : ""}
+                  onClick={() => {
+                    if (activeCall) {
+                      if (!micMuted && micRecording) void handleToggleMicSpeak();
+                    } else {
+                      setMicMuted(true);
+                      micMutedRef.current = true;
+                    }
+                  }}
+                >
+                  Mic off
+                </button>
+              </div>
+            </div>
+
+            {previewOnly && (
+              <div className="rt-set">
+                <span>Headphone loopback</span>
+                <div className="rt-tabs">
+                  <button
+                    type="button"
+                    className={monitorSelfPstn ? "on" : ""}
+                    onClick={() => {
+                      setMonitorSelfPstn(true);
+                      monitorSelfPstnRef.current = true;
+                      if (liveWsRef.current?.readyState === WebSocket.OPEN) {
+                        liveWsRef.current.send(JSON.stringify({ type: "config", monitorSelf: true }));
+                      }
+                    }}
+                  >
+                    On
+                  </button>
+                  <button
+                    type="button"
+                    className={!monitorSelfPstn ? "on" : ""}
+                    onClick={() => {
+                      setMonitorSelfPstn(false);
+                      monitorSelfPstnRef.current = false;
+                      if (liveWsRef.current?.readyState === WebSocket.OPEN) {
+                        liveWsRef.current.send(JSON.stringify({ type: "config", monitorSelf: false }));
+                      }
+                    }}
+                  >
+                    Off
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="rt-set">
+              <span>Voice processing</span>
+              <span className="text-[12.5px] font-medium text-[#0e9f76]">
+                Direct passthrough (no AI / no cloning)
+              </span>
+            </div>
+          </>
+        ) : callVoiceMode === "voice-agent" ? (
           <>
             <div className="rt-set">
               <span>Agent listening</span>
               <span className="text-[12.5px] font-medium text-[#0f172a]">
-                {selectedCallAgent?.sttProvider === "assemblyai"
-                  ? "AssemblyAI Agent v3"
-                  : "Deepgram Nova-3"}
+                {activeCall && sttConfigStatus
+                  ? sttConfigStatus
+                  : selectedCallAgent?.sttProvider === "assemblyai"
+                    ? "AssemblyAI Agent v3 (auto fallback)"
+                    : "Deepgram Nova-3 (auto fallback)"}
               </span>
             </div>
 
@@ -4774,127 +4937,131 @@ export function DialerPanel({
         </div>
       </section>
 
-      {/* 4. Mid-call console — Autonomous AI Agent Console vs Cloned Voice Console */}
-      <section className="rt-card rt-s12">
-        <h3>
-          {callVoiceMode === "voice-agent"
-            ? previewOnly
-              ? "AI Agent test console"
-              : "Autonomous AI Agent console"
-            : "Mid-call voice console"}
-        </h3>
-        <label className="block mb-3">
-          <span className="rt-field-label">
+      {/* 4. Mid-call console — Hidden for Normal Call, Autonomous Console for AI Agents, Unchanged for Cloned Voice */}
+      {callVoiceMode !== "normal" && (
+        <section className="rt-card rt-s12">
+          <h3>
             {callVoiceMode === "voice-agent"
-              ? activeCall?.mode === "local-preview" || previewOnly
-                ? "Speak into your mic or type as the caller"
-                : "Whisper instruction to agent (optional — you don't need to speak)"
-              : "Type a line to speak"}
-          </span>
-          <input
-            type="text"
-            className="rt-input"
-            value={livePhrase}
-            onChange={(e) => setLivePhrase(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && livePhrase.trim() && activeCall) {
-                e.preventDefault();
-                void handleMidCallSpeak(livePhrase);
-              }
-            }}
-            placeholder={
-              callVoiceMode === "voice-agent"
+              ? previewOnly
+                ? "AI Agent test console"
+                : "Autonomous AI Agent console"
+              : "Mid-call voice console"}
+          </h3>
+          <label className="block mb-3">
+            <span className="rt-field-label">
+              {callVoiceMode === "voice-agent"
                 ? activeCall?.mode === "local-preview" || previewOnly
-                  ? "Type what a customer would say (e.g. What are your hours?)"
-                  : "e.g. Offer 10% off or ask for their email address"
-                : "Say this in my voice"
-            }
-          />
-        </label>
+                  ? "Speak into your mic or type as the caller"
+                  : "Whisper instruction to agent (optional — you don't need to speak)"
+                : "Type a line to speak"}
+            </span>
+            <input
+              type="text"
+              className="rt-input"
+              value={livePhrase}
+              onChange={(e) => setLivePhrase(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && livePhrase.trim() && activeCall) {
+                  e.preventDefault();
+                  void handleMidCallSpeak(livePhrase);
+                }
+              }}
+              placeholder={
+                callVoiceMode === "voice-agent"
+                  ? activeCall?.mode === "local-preview" || previewOnly
+                    ? "Type what a customer would say (e.g. What are your hours?)"
+                    : "e.g. Offer 10% off or ask for their email address"
+                  : "Say this in my voice"
+              }
+            />
+          </label>
 
-        <div className="rt-bar">
-          <button
-            type="button"
-            className="rt-btn rt-btn-primary"
-            disabled={!activeCall || !livePhrase.trim() || (callVoiceMode !== "voice-agent" && speaking)}
-            onClick={() => void handleMidCallSpeak(livePhrase)}
-          >
-            {callVoiceMode === "voice-agent"
-              ? activeCall?.mode === "local-preview" || previewOnly
-                ? "Send as caller"
-                : "Instruct agent"
-              : speaking
-                ? "Speaking..."
-                : "Speak"}
-          </button>
-          {callVoiceMode !== "voice-agent" && (
-            <>
-              <button
-                type="button"
-                className="rt-btn"
-                disabled={!activeCall || !speaking}
-                onClick={handleBargeIn}
-              >
-                Interrupt cloned voice
-              </button>
-              {activeCall && micRecording && !micMuted && (
+          <div className="rt-bar">
+            <button
+              type="button"
+              className="rt-btn rt-btn-primary"
+              disabled={!activeCall || !livePhrase.trim() || (callVoiceMode !== "voice-agent" && speaking)}
+              onClick={() => void handleMidCallSpeak(livePhrase)}
+            >
+              {callVoiceMode === "voice-agent"
+                ? activeCall?.mode === "local-preview" || previewOnly
+                  ? "Send as caller"
+                  : "Instruct agent"
+                : speaking
+                  ? "Speaking..."
+                  : "Speak"}
+            </button>
+            {callVoiceMode !== "voice-agent" && (
+              <>
                 <button
                   type="button"
                   className="rt-btn"
-                  onClick={handleManualSendMicNow}
+                  disabled={!activeCall || !speaking}
+                  onClick={handleBargeIn}
                 >
-                  Send mic now
+                  Interrupt cloned voice
                 </button>
-              )}
-            </>
-          )}
-        </div>
-
-        {(agentLiveTurns.length > 0 || liveCaption || lastSpokenText) && (
-          <div className="mt-4">
-            {agentLiveTurns.slice(-6).map((turn, idx) => (
-              <p
-                key={`${turn.speaker}-${idx}`}
-                className={turn.speaker === "agent" ? "rt-msg rt-msg-me" : "rt-msg"}
-              >
-                {turn.text}
-              </p>
-            ))}
-            {liveCaption && <p className="rt-msg">{liveCaption}</p>}
-            {!liveCaption && lastSpokenText && agentLiveTurns.length === 0 && (
-              <p className="rt-msg rt-msg-me">{lastSpokenText}</p>
+                {activeCall && micRecording && !micMuted && (
+                  <button
+                    type="button"
+                    className="rt-btn"
+                    onClick={handleManualSendMicNow}
+                  >
+                    Send mic now
+                  </button>
+                )}
+              </>
             )}
           </div>
-        )}
 
-        <small className="rt-m block mt-3">
-          {callVoiceMode === "voice-agent" ? (
-            <>
-              Autonomous engine:{" "}
-              {selectedCallAgent?.sttProvider === "assemblyai"
-                ? "AssemblyAI Agent v3"
-                : "Deepgram Nova-3"}{" "}
-              ·{" "}
-              {activeCall
-                ? activeCall.mode === "local-preview"
-                  ? "Audio test active"
-                  : twilioStreamConnected === true
-                    ? "Live call stream connected"
-                    : "Connecting live call stream"
-                : "Ready for autonomous calls"}
-            </>
-          ) : (
-            <>
-              Worker conversion delay (last chunk):{" "}
-              {conversionDelayMs !== null
-                ? `${conversionDelayMs} ms`
-                : twilioStreamConnected === true
-                  ? "Live stream active"
-                  : "shown during a live call"}
-            </>
+          {(agentLiveTurns.length > 0 || liveCaption || lastSpokenText) && (
+            <div className="mt-4">
+              {agentLiveTurns.slice(-6).map((turn, idx) => (
+                <p
+                  key={`${turn.speaker}-${idx}`}
+                  className={turn.speaker === "agent" ? "rt-msg rt-msg-me" : "rt-msg"}
+                >
+                  {turn.text}
+                </p>
+              ))}
+              {liveCaption && <p className="rt-msg">{liveCaption}</p>}
+              {!liveCaption && lastSpokenText && agentLiveTurns.length === 0 && (
+                <p className="rt-msg rt-msg-me">{lastSpokenText}</p>
+              )}
+            </div>
           )}
-        </small>
-      </section>
+
+          <small className="rt-m block mt-3">
+            {callVoiceMode === "voice-agent" ? (
+              <>
+                Autonomous engine:{" "}
+                {activeCall && sttConfigStatus
+                  ? sttConfigStatus
+                  : selectedCallAgent?.sttProvider === "assemblyai"
+                    ? "AssemblyAI Agent v3"
+                    : "Deepgram Nova-3"}{" "}
+                ·{" "}
+                {activeCall
+                  ? activeCall.mode === "local-preview"
+                    ? "Audio test active"
+                    : twilioStreamConnected === true
+                      ? "Live call stream connected"
+                      : "Connecting live call stream"
+                  : "Ready for autonomous calls"}
+              </>
+            ) : (
+              <>
+                Worker conversion delay (last chunk):{" "}
+                {conversionDelayMs !== null
+                  ? `${conversionDelayMs} ms`
+                  : twilioStreamConnected === true
+                    ? "Live stream active"
+                    : "shown during a live call"}
+              </>
+            )}
+          </small>
+        </section>
+      )}
 
       {/* 5. Call history and activity — exact HTML .card.s12 */}
       <section className="rt-card rt-s12">
