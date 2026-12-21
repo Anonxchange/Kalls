@@ -1,0 +1,3178 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Phone,
+  PhoneIncoming,
+  PhoneOff,
+  MessageSquare,
+  Mic,
+  CreditCard,
+  Users,
+  Shield,
+  SlidersHorizontal,
+  LogOut,
+  Menu,
+  X,
+  Sparkles,
+  AlertTriangle,
+  Palette,
+  Globe,
+  Bell,
+  BellOff,
+  BellRing,
+} from 'lucide-react';
+import {
+  getBrowserNotificationPermission,
+  isBrowserNotificationEnabled,
+  isBrowserNotificationPromptDismissed,
+  requestBrowserNotificationPermission,
+  setBrowserNotificationEnabled,
+  setBrowserNotificationPromptDismissed,
+  showBrowserNotification,
+  type BrowserNotificationPermissionState,
+} from './utils/browserNotifications';
+import { formatCallServerLabel } from './utils/serverLabels';
+import {
+  getSupabaseAccessToken,
+  isSupabaseConfigured,
+  mapSupabaseSessionUser,
+  signInWithEmail,
+  signInWithGoogle,
+  signOutSupabase,
+  signUpWithEmail,
+  supabase,
+  type AuthUser,
+} from './supabase';
+import {
+  isTurnstileConfigured,
+  TurnstileWidget,
+} from './components/TurnstileWidget';
+import { RelaytoneBrandMark } from './components/LandingIcons';
+import type {
+  ActiveTab,
+  BaseVoiceName,
+  BillingRateCard,
+  BrandAccentColor,
+  CallLog,
+  CallStatusEvent,
+  CarrierBalanceSnapshot,
+  ClonedVoice,
+  Contact,
+  IncomingCallEvent,
+  OwnedPhoneNumber,
+  ProviderStatus,
+  PublicPortalBranding,
+  SelectableTelephonyCarrier,
+  SmsMessage,
+  StaffInvite,
+  UsageLedgerEntry,
+  UserNotification,
+  UserWallet,
+  VoiceScript,
+  WalletAlertEvent,
+  WorkspaceConfig,
+  WorkspaceMember,
+} from './types';
+import { DialerPanel } from './components/DialerPanel';
+import { SmsInboxPanel } from './components/SmsInboxPanel';
+import { VoiceStudioPanel } from './components/VoiceStudioPanel';
+import { NumbersBalancePanel } from './components/NumbersBalancePanel';
+import { ContactsPanel } from './components/ContactsPanel';
+import { StaffPanel } from './components/StaffPanel';
+import { StackCostPanel } from './components/StackCostPanel';
+import { BrandingSettingsPanel } from './components/BrandingSettingsPanel';
+import { LandingHomePage } from './components/LandingHomePage';
+import { readJsonResponse } from './utils/http';
+import { playHangupTone, startInboundRingtone, unlockAudio } from './utils/ringtone';
+import {
+  BRAND_THEME_LIST,
+  applyDocumentBranding,
+  getBrandInitials,
+  getBrandTheme,
+  isValidRasterLogoDataUrl,
+  normalizeClientSubdomain,
+} from './utils/brandTheme';
+
+function normalizePhoneDigits(phone?: string): string {
+  const digits = (phone || '').replace(/\D/g, '');
+  if (digits.length === 11 && digits.startsWith('1')) {
+    return digits.slice(1);
+  }
+  return digits;
+}
+
+export default function App() {
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [accessState, setAccessState] = useState<
+    'checking' | 'granted' | 'onboarding' | 'migrations_needed' | 'denied'
+  >('checking');
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>('');
+  const [currentMember, setCurrentMember] = useState<WorkspaceMember | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [authNotice, setAuthNotice] = useState('');
+  const [authMode, setAuthMode] = useState<'signin' | 'signup'>(() => {
+    if (typeof window === 'undefined') return 'signin';
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('signup') || window.location.pathname === '/signup') {
+      return 'signup';
+    }
+    return 'signin';
+  });
+  const [showAuthPortal, setShowAuthPortal] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    const path = window.location.pathname.toLowerCase();
+    return (
+      params.has('auth') ||
+      params.has('signin') ||
+      params.has('signup') ||
+      params.has('invite') ||
+      path === '/login' ||
+      path === '/signin' ||
+      path === '/signup' ||
+      path === '/app'
+    );
+  });
+  const [authEmail, setAuthEmail] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [authName, setAuthName] = useState('');
+  const [captchaToken, setCaptchaToken] = useState('');
+  const [captchaResetKey, setCaptchaResetKey] = useState(0);
+  const [onboardingError, setOnboardingError] = useState('');
+  const [onboardingWorkspaceName, setOnboardingWorkspaceName] = useState('');
+  const [onboardingSubdomain, setOnboardingSubdomain] = useState('');
+  const [onboardingAccentColor, setOnboardingAccentColor] = useState<BrandAccentColor>('teal');
+  const [onboardingInviteToken, setOnboardingInviteToken] = useState('');
+  const [submittingOnboarding, setSubmittingOnboarding] = useState(false);
+  const [migrationMissing, setMigrationMissing] = useState<string[]>([]);
+  const [migrationMessage, setMigrationMessage] = useState('');
+  const [sessionRefreshKey, setSessionRefreshKey] = useState(0);
+  const [portalBranding, setPortalBranding] = useState<PublicPortalBranding | null>(null);
+  const [tenantSubdomainLock, setTenantSubdomainLock] = useState('');
+  const [hasInviteLinkParam, setHasInviteLinkParam] = useState(false);
+  const [portalRedirectNotice, setPortalRedirectNotice] = useState<{
+    tone: 'error' | 'success';
+    message: string;
+    portalUrl?: string;
+    assignedSlug?: string;
+  } | null>(null);
+
+  const [activeTab, setActiveTab] = useState<ActiveTab>('dialer');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  const [workspace, setWorkspace] = useState<WorkspaceConfig | null>(null);
+  const [providerStatus, setProviderStatus] = useState<ProviderStatus | null>(null);
+  const [carrierBalances, setCarrierBalances] = useState<CarrierBalanceSnapshot | null>(null);
+  const [members, setMembers] = useState<WorkspaceMember[]>([]);
+  const [invites, setInvites] = useState<StaffInvite[]>([]);
+  const [contacts, setContacts] = useState<Contact[]>([]);
+  const [smsMessages, setSmsMessages] = useState<SmsMessage[]>([]);
+  const [callLogs, setCallLogs] = useState<CallLog[]>([]);
+  const [scripts, setScripts] = useState<VoiceScript[]>([]);
+  const [clonedVoices, setClonedVoices] = useState<ClonedVoice[]>([]);
+  const [ownedNumbers, setOwnedNumbers] = useState<OwnedPhoneNumber[]>([]);
+  const [wallet, setWallet] = useState<UserWallet | null>(null);
+  const [usageLedger, setUsageLedger] = useState<UsageLedgerEntry[]>([]);
+  const [notifications, setNotifications] = useState<UserNotification[]>([]);
+  const [rateCard, setRateCard] = useState<BillingRateCard | null>(null);
+  const [allWallets, setAllWallets] = useState<UserWallet[]>([]);
+  const [allWorkspaceNumbers, setAllWorkspaceNumbers] = useState<OwnedPhoneNumber[]>([]);
+  const [liveWalletAlert, setLiveWalletAlert] = useState<WalletAlertEvent | null>(null);
+  const [quickTopupSubmitting, setQuickTopupSubmitting] = useState(false);
+  const [quickTopupMessage, setQuickTopupMessage] = useState('');
+
+  const [prefillCall, setPrefillCall] = useState({ phone: '', name: '' });
+  const [prefillSms, setPrefillSms] = useState({ phone: '', name: '' });
+  const [seedingSamples, setSeedingSamples] = useState(false);
+  const [switchingTelephony, setSwitchingTelephony] = useState(false);
+  const [settingUpTelnyx, setSettingUpTelnyx] = useState(false);
+
+  const [incomingCall, setIncomingCall] = useState<IncomingCallEvent | null>(null);
+  const [incomingError, setIncomingError] = useState('');
+  const [answeringIncoming, setAnsweringIncoming] = useState(false);
+  const [lastCallStatus, setLastCallStatus] = useState<(CallStatusEvent & { seq: number }) | null>(null);
+  const [acceptedIncomingCall, setAcceptedIncomingCall] = useState<{
+    logId: string;
+    providerCallId: string;
+    mode: 'pstn' | 'local-preview';
+    phone: string;
+    name: string;
+    startedAt: number;
+    seq: number;
+  } | null>(null);
+
+  const processedWebhookIds = useRef<Set<string>>(new Set());
+  const contactsRef = useRef<Contact[]>([]);
+  const workspaceRef = useRef<WorkspaceConfig | null>(null);
+  const ownedNumbersRef = useRef<OwnedPhoneNumber[]>([]);
+  const incomingCallRef = useRef<IncomingCallEvent | null>(null);
+  const answeringCallIdRef = useRef<string | null>(null);
+  const inboundRingStopRef = useRef<(() => void) | null>(null);
+  const inboundRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const syncedInitialTelephonyRef = useRef(false);
+  const activeTabRef = useRef<ActiveTab>(activeTab);
+  const incomingCallNotifRef = useRef<Notification | null>(null);
+  const lastWalletNotifKeyRef = useRef<string>('');
+
+  const [notifPermission, setNotifPermission] = useState<BrowserNotificationPermissionState>(() =>
+    getBrowserNotificationPermission(),
+  );
+  const [notifEnabled, setNotifEnabled] = useState<boolean>(() => isBrowserNotificationEnabled());
+  const [showNotifPrompt, setShowNotifPrompt] = useState<boolean>(
+    () =>
+      getBrowserNotificationPermission() === 'default' && !isBrowserNotificationPromptDismissed(),
+  );
+  const [notifFeedback, setNotifFeedback] = useState<string>('');
+  const [requestingNotif, setRequestingNotif] = useState<boolean>(false);
+
+  const clearInboundRetry = useCallback(() => {
+    if (inboundRetryTimerRef.current) {
+      clearTimeout(inboundRetryTimerRef.current);
+      inboundRetryTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    contactsRef.current = contacts;
+  }, [contacts]);
+
+  useEffect(() => {
+    workspaceRef.current = workspace;
+  }, [workspace]);
+
+  useEffect(() => {
+    ownedNumbersRef.current = ownedNumbers;
+  }, [ownedNumbers]);
+
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+  }, [activeTab]);
+
+  useEffect(() => {
+    incomingCallRef.current = incomingCall;
+    if (!incomingCall) {
+      clearInboundRetry();
+      if (incomingCallNotifRef.current) {
+        try {
+          incomingCallNotifRef.current.close();
+        } catch {
+          // ignore
+        }
+        incomingCallNotifRef.current = null;
+      }
+    }
+  }, [incomingCall, clearInboundRetry]);
+
+  useEffect(() => {
+    if (!notifFeedback) return;
+    const timer = setTimeout(() => setNotifFeedback(''), 5500);
+    return () => clearTimeout(timer);
+  }, [notifFeedback]);
+
+  useEffect(() => {
+    const syncPermission = () => {
+      const next = getBrowserNotificationPermission();
+      setNotifPermission((prev) => (prev === next ? prev : next));
+      if (next !== 'default') {
+        setShowNotifPrompt(false);
+      }
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') syncPermission();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    let cancelled = false;
+    let permStatus: PermissionStatus | null = null;
+    if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
+      void navigator.permissions
+        .query({ name: 'notifications' as PermissionName })
+        .then((status) => {
+          if (cancelled) return;
+          permStatus = status;
+          status.onchange = syncPermission;
+        })
+        .catch(() => {
+          // ignore unsupported Permissions API queries
+        });
+    }
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (permStatus) permStatus.onchange = null;
+    };
+  }, []);
+
+  const handleEnableBrowserNotifications = useCallback(async () => {
+    if (requestingNotif) return;
+    setRequestingNotif(true);
+    setNotifFeedback('');
+    try {
+      const result = await requestBrowserNotificationPermission();
+      setNotifPermission(result);
+      if (result === 'granted') {
+        setNotifEnabled(true);
+        setShowNotifPrompt(false);
+        setBrowserNotificationPromptDismissed(false);
+        showBrowserNotification({
+          title: 'Notifications enabled',
+          body: `You'll receive alerts for incoming calls and SMS messages in ${workspaceRef.current?.brandName || 'RelayTone'}.`,
+          tag: 'relaytone-notif-enabled',
+        });
+        setNotifFeedback('Browser notifications are now turned on.');
+      } else if (result === 'denied') {
+        setShowNotifPrompt(false);
+        setNotifFeedback(
+          'Notifications are blocked by your browser. Click the site settings icon in the address bar to allow them.',
+        );
+      } else if (result === 'unsupported') {
+        setShowNotifPrompt(false);
+        setNotifFeedback('Browser notifications are not supported in this window.');
+      } else {
+        setNotifFeedback('Notification permission was not granted yet.');
+      }
+    } finally {
+      setRequestingNotif(false);
+    }
+  }, [requestingNotif]);
+
+  const handleDismissNotifPrompt = useCallback(() => {
+    setShowNotifPrompt(false);
+    setBrowserNotificationPromptDismissed(true);
+  }, []);
+
+  const handleHeaderBellClick = useCallback(() => {
+    const current = getBrowserNotificationPermission();
+    setNotifPermission(current);
+    if (current === 'unsupported') {
+      setNotifFeedback('Browser notifications are not supported in this window.');
+      return;
+    }
+    if (current === 'denied') {
+      setNotifFeedback(
+        'Notifications are blocked in your browser settings. Allow notifications for this site to receive alerts.',
+      );
+      return;
+    }
+    if (current === 'default') {
+      setBrowserNotificationPromptDismissed(false);
+      setShowNotifPrompt(true);
+      return;
+    }
+    const next = !notifEnabled;
+    setNotifEnabled(next);
+    setBrowserNotificationEnabled(next);
+    setNotifFeedback(
+      next ? 'Browser notifications turned on.' : 'Browser notifications muted.',
+    );
+  }, [notifEnabled]);
+
+  const stopInboundRing = useCallback(() => {
+    if (inboundRingStopRef.current) {
+      inboundRingStopRef.current();
+      inboundRingStopRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    const handleUnlock = () => unlockAudio();
+    window.addEventListener('pointerdown', handleUnlock, { passive: true });
+    window.addEventListener('keydown', handleUnlock, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', handleUnlock);
+      window.removeEventListener('keydown', handleUnlock);
+      stopInboundRing();
+      clearInboundRetry();
+    };
+  }, [stopInboundRing, clearInboundRetry]);
+
+  const isOwner = useMemo(() => {
+    return Boolean(
+      currentMember?.role === 'owner' ||
+        currentMember?.role === 'admin' ||
+        (workspace?.ownerId && user?.uid && workspace.ownerId === user.uid),
+    );
+  }, [currentMember, workspace, user]);
+
+  const getToken = useCallback(async () => {
+    return getSupabaseAccessToken();
+  }, []);
+
+  // Resolve public white-label portal branding from subdomain (or ?portal=<slug>) before login
+  useEffect(() => {
+    let cancelled = false;
+    const loadPortalBranding = async () => {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const queryInvite = params.get('invite')?.trim() || '';
+        if (queryInvite && !cancelled) {
+          setHasInviteLinkParam(true);
+          setOnboardingInviteToken((prev) => prev || queryInvite);
+        }
+        const queryPortal = params.get('portal')?.trim() || '';
+        const url = queryPortal
+          ? `/api/portal/branding?portal=${encodeURIComponent(queryPortal)}`
+          : '/api/portal/branding';
+        const resp = await fetch(url);
+        if (!resp.ok) return;
+        const data = await readJsonResponse<PublicPortalBranding>(resp);
+        if (!cancelled) {
+          setPortalBranding(data);
+        }
+      } catch {
+        // Non-fatal fallback to default branding
+      }
+    };
+    void loadPortalBranding();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Sync browser tab title & favicon with active personal brand or subdomain login brand
+  useEffect(() => {
+    if (workspace) {
+      applyDocumentBranding(
+        workspace.brandName || workspace.name,
+        workspace.brandLogoUrl,
+        workspace.brandAccentColor,
+      );
+    } else if (portalBranding?.matched) {
+      applyDocumentBranding(
+        portalBranding.brandName,
+        portalBranding.logoUrl,
+        portalBranding.accentColor,
+      );
+    } else {
+      applyDocumentBranding('', '', 'teal');
+    }
+  }, [workspace, portalBranding]);
+
+  useEffect(() => {
+    if (!supabase) {
+      setUser(null);
+      setAuthReady(true);
+      return;
+    }
+
+    let mounted = true;
+    void supabase.auth.getSession().then(({ data }) => {
+      if (!mounted) return;
+      setUser(mapSupabaseSessionUser(data.session));
+      setAuthReady(true);
+    });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!mounted) return;
+      setUser(mapSupabaseSessionUser(session));
+      setAuthReady(true);
+    });
+
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!authReady) return;
+    if (!user) {
+      setAccessState('denied');
+      setActiveWorkspaceId('');
+      setCurrentMember(null);
+      setWorkspace(null);
+      setMembers([]);
+      setInvites([]);
+      setContacts([]);
+      setSmsMessages([]);
+      setCallLogs([]);
+      setScripts([]);
+      setClonedVoices([]);
+      setOwnedNumbers([]);
+      setWallet(null);
+      setUsageLedger([]);
+      setNotifications([]);
+      setRateCard(null);
+      setAllWallets([]);
+      setAllWorkspaceNumbers([]);
+      setLiveWalletAlert(null);
+      setCarrierBalances(null);
+      syncedInitialTelephonyRef.current = false;
+      return;
+    }
+
+    let cancelled = false;
+
+    const bootstrapAccess = async () => {
+      setAccessState('checking');
+      setOnboardingError('');
+      try {
+        const token = await getToken();
+        const resp = await fetch('/api/auth/session', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const data = await readJsonResponse<{
+          error?: string;
+          code?: string;
+          assignedSlug?: string;
+          portalUrl?: string;
+          tenantSubdomainLock?: string;
+          needsMigrations?: boolean;
+          needsOnboarding?: boolean;
+          migrations?: { missingItems?: string[]; message?: string };
+          membership?: {
+            id?: string;
+            user_id?: string;
+            workspace_id?: string;
+            role?: WorkspaceMember['role'];
+            active?: boolean;
+            status?: string;
+            display_name?: string;
+            email?: string;
+          } | null;
+          workspace?: {
+            id?: string;
+            name?: string;
+            owner_id?: string;
+            owner_name?: string;
+            approved?: boolean;
+            approval_status?: 'pending' | 'approved' | 'suspended';
+            phone_number?: string;
+            telephony_provider?: WorkspaceConfig['telephonyProvider'];
+            voice_provider?: WorkspaceConfig['voiceProvider'];
+            voice_id?: string;
+            voice_name?: string;
+            voice_style_prompt?: string;
+            voice_transcript?: string;
+            base_voice_name?: BaseVoiceName;
+            active_voice_doc_id?: string | null;
+            monthly_budget_cents?: number;
+            balance_cents?: number;
+            subdomain_slug?: string | null;
+            brand_name?: string | null;
+            brand_tagline?: string | null;
+            brand_logo_url?: string | null;
+            brand_accent_color?: BrandAccentColor | null;
+            personal_greeting?: string | null;
+            portal_base_domain?: string | null;
+            portal_url?: string | null;
+          } | null;
+        }>(resp);
+
+        if (cancelled) return;
+
+        if (resp.status === 503 && data.needsMigrations) {
+          setMigrationMissing(data.migrations?.missingItems || []);
+          setMigrationMessage(
+            data.error ||
+              data.migrations?.message ||
+              'Supabase migrations have not been applied yet.',
+          );
+          setAccessState('migrations_needed');
+          return;
+        }
+
+        if (resp.status === 403 && data.code === 'PORTAL_SUBDOMAIN_MISMATCH') {
+          const safeUrl =
+            data.portalUrl &&
+            (/^https:\/\/[a-z0-9.-]+$/i.test(data.portalUrl) ||
+              /^http:\/\/[a-z0-9.-]+\.localhost(?::\d{1,5})?$/i.test(data.portalUrl))
+              ? data.portalUrl
+              : undefined;
+          setPortalRedirectNotice({
+            tone: 'error',
+            message:
+              data.error ||
+              'This account is locked to a different private subdomain and cannot be used here.',
+            portalUrl: safeUrl,
+            assignedSlug: data.assignedSlug,
+          });
+          setAccessState('denied');
+          await signOutSupabase();
+          return;
+        }
+
+        if (!resp.ok) {
+          setOnboardingError(data.error || 'Could not verify workspace session.');
+          setAccessState('denied');
+          return;
+        }
+
+        setTenantSubdomainLock(data.tenantSubdomainLock || '');
+
+        if (data.needsOnboarding || !data.membership?.workspace_id) {
+          const firstName = user.displayName.split(' ')[0] || 'My';
+          const defaultStudioName = `${firstName}'s Studio`;
+          setOnboardingWorkspaceName((prev) => prev || defaultStudioName);
+          setOnboardingSubdomain((prev) => prev || normalizeClientSubdomain(firstName));
+          setAccessState('onboarding');
+          return;
+        }
+
+        const isActive =
+          data.membership.active !== false &&
+          data.membership.status !== 'suspended' &&
+          data.membership.status !== 'revoked';
+        if (!isActive) {
+          setAccessState('denied');
+          return;
+        }
+
+        const wsId = data.membership.workspace_id;
+        setCurrentMember({
+          id: data.membership.id || user.uid,
+          uid: data.membership.user_id || user.uid,
+          workspaceId: wsId,
+          email: data.membership.email || user.email,
+          displayName: data.membership.display_name || user.displayName,
+          role: data.membership.role || 'owner',
+          active: true,
+        });
+        setActiveWorkspaceId(wsId);
+
+        if (data.workspace) {
+          const wsName = data.workspace.name || 'My Studio';
+          setWorkspace({
+            id: data.workspace.id || wsId,
+            name: wsName,
+            ownerId: data.workspace.owner_id || user.uid,
+            ownerName: data.workspace.owner_name || user.displayName,
+            approved: Boolean(data.workspace.approved),
+            approvalStatus:
+              data.workspace.approval_status ||
+              (data.workspace.approved ? 'approved' : 'pending'),
+            phoneNumber: data.workspace.phone_number || '',
+            telephonyProvider: data.workspace.telephony_provider || 'signalwire',
+            voiceProvider: data.workspace.voice_provider || 'self-hosted',
+            voiceId: data.workspace.voice_id || '',
+            voiceName: data.workspace.voice_name || 'My Voice',
+            voiceStylePrompt:
+              data.workspace.voice_style_prompt || 'Warm, grounded, conversational tone',
+            voiceTranscript: data.workspace.voice_transcript || '',
+            baseVoiceName: data.workspace.base_voice_name || 'Charon',
+            activeVoiceDocId: data.workspace.active_voice_doc_id || undefined,
+            monthlyBudgetCents: data.workspace.monthly_budget_cents ?? 5000,
+            balanceCents: data.workspace.balance_cents ?? 0,
+            subdomainSlug: data.workspace.subdomain_slug || '',
+            brandName: data.workspace.brand_name || wsName,
+            brandTagline: data.workspace.brand_tagline || '',
+            brandLogoUrl: data.workspace.brand_logo_url || '',
+            brandAccentColor: data.workspace.brand_accent_color || 'teal',
+            personalGreeting: data.workspace.personal_greeting || '',
+            portalBaseDomain: data.workspace.portal_base_domain || '',
+            portalUrl: data.workspace.portal_url || '',
+          });
+        }
+
+        setPortalRedirectNotice(null);
+        setAccessState('granted');
+      } catch (err) {
+        console.error('Access check error:', err);
+        if (!cancelled) {
+          setOnboardingError(err instanceof Error ? err.message : 'Access check failed.');
+          setAccessState('denied');
+        }
+      }
+    };
+
+    void bootstrapAccess();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user, getToken, sessionRefreshKey]);
+
+  const fetchWorkspaceData = useCallback(async () => {
+    if (!user || !activeWorkspaceId) return;
+    try {
+      const token = await getToken();
+      const resp = await fetch('/api/workspace/data', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!resp.ok) return;
+      const data = await readJsonResponse<{
+        workspace?: WorkspaceConfig;
+        currentMember?: WorkspaceMember;
+        members?: WorkspaceMember[];
+        contacts?: Contact[];
+        scripts?: VoiceScript[];
+        clonedVoices?: ClonedVoice[];
+        ownedNumbers?: OwnedPhoneNumber[];
+        smsMessages?: SmsMessage[];
+        callLogs?: CallLog[];
+        invites?: StaffInvite[];
+        wallet?: UserWallet | null;
+        usageLedger?: UsageLedgerEntry[];
+        notifications?: UserNotification[];
+        rateCard?: BillingRateCard | null;
+        allWallets?: UserWallet[];
+        allWorkspaceNumbers?: OwnedPhoneNumber[];
+      }>(resp);
+
+      if (data.workspace) setWorkspace(data.workspace);
+      if (data.currentMember) setCurrentMember(data.currentMember);
+      if (data.members) setMembers(data.members);
+      if (data.contacts) setContacts(data.contacts);
+      if (data.scripts) setScripts(data.scripts);
+      if (data.clonedVoices) setClonedVoices(data.clonedVoices);
+      if (data.ownedNumbers) setOwnedNumbers(data.ownedNumbers);
+      if (data.smsMessages) setSmsMessages(data.smsMessages);
+      if (data.callLogs) setCallLogs(data.callLogs);
+      if (data.invites) setInvites(data.invites);
+      if (data.wallet !== undefined) {
+        setWallet(data.wallet);
+        if (data.wallet && data.wallet.balanceCents > data.wallet.lowBalanceThresholdCents) {
+          setLiveWalletAlert(null);
+        }
+      }
+      if (data.usageLedger) setUsageLedger(data.usageLedger);
+      if (data.notifications) setNotifications(data.notifications);
+      if (data.rateCard !== undefined) setRateCard(data.rateCard);
+      if (data.allWallets) setAllWallets(data.allWallets);
+      if (data.allWorkspaceNumbers) setAllWorkspaceNumbers(data.allWorkspaceNumbers);
+    } catch {
+      // Ignore transient fetch failure
+    }
+  }, [user, activeWorkspaceId, getToken]);
+
+  useEffect(() => {
+    if (!authReady || !user || accessState !== 'granted' || !activeWorkspaceId) return;
+
+    let cancelled = false;
+    const loadStatus = async () => {
+      try {
+        const token = await getToken();
+        const statusResp = await fetch('/api/config/status', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (statusResp.ok && !cancelled) {
+          setProviderStatus(await readJsonResponse<ProviderStatus>(statusResp));
+        }
+        if (isOwner) {
+          const balanceResp = await fetch('/api/billing/balance', {
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          if (balanceResp.ok && !cancelled) {
+            setCarrierBalances(await readJsonResponse<CarrierBalanceSnapshot>(balanceResp));
+          }
+        }
+      } catch {
+        // Ignore transient status fetch failure
+      }
+    };
+    void loadStatus();
+    void fetchWorkspaceData();
+
+    if (!supabase) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const triggerRefresh = () => {
+      if (!cancelled) {
+        void fetchWorkspaceData();
+      }
+    };
+
+    const channel = supabase
+      .channel(`ws_${activeWorkspaceId}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'workspaces', filter: `id=eq.${activeWorkspaceId}` },
+        triggerRefresh,
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'workspace_members',
+          filter: `workspace_id=eq.${activeWorkspaceId}`,
+        },
+        triggerRefresh,
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'contacts',
+          filter: `workspace_id=eq.${activeWorkspaceId}`,
+        },
+        triggerRefresh,
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'voice_scripts',
+          filter: `workspace_id=eq.${activeWorkspaceId}`,
+        },
+        triggerRefresh,
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'cloned_voices',
+          filter: `workspace_id=eq.${activeWorkspaceId}`,
+        },
+        triggerRefresh,
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'phone_numbers',
+          filter: `workspace_id=eq.${activeWorkspaceId}`,
+        },
+        triggerRefresh,
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'sms_messages',
+          filter: `workspace_id=eq.${activeWorkspaceId}`,
+        },
+        triggerRefresh,
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'call_logs',
+          filter: `workspace_id=eq.${activeWorkspaceId}`,
+        },
+        triggerRefresh,
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'staff_invites',
+          filter: `workspace_id=eq.${activeWorkspaceId}`,
+        },
+        triggerRefresh,
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'user_wallets',
+          filter: `workspace_id=eq.${activeWorkspaceId}`,
+        },
+        triggerRefresh,
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'usage_ledger',
+          filter: `workspace_id=eq.${activeWorkspaceId}`,
+        },
+        triggerRefresh,
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'user_notifications',
+          filter: `workspace_id=eq.${activeWorkspaceId}`,
+        },
+        triggerRefresh,
+      )
+      .subscribe();
+
+    return () => {
+      cancelled = true;
+      void supabase?.removeChannel(channel);
+    };
+  }, [authReady, user, accessState, activeWorkspaceId, getToken, fetchWorkspaceData]);
+
+  useEffect(() => {
+    if (
+      syncedInitialTelephonyRef.current ||
+      !authReady ||
+      !user ||
+      accessState !== 'granted' ||
+      !workspace ||
+      !providerStatus
+    ) {
+      return;
+    }
+    syncedInitialTelephonyRef.current = true;
+    if (
+      isOwner &&
+      Boolean(providerStatus.signalwireConfigured) &&
+      providerStatus.selectedTelephonyProvider !== 'signalwire'
+    ) {
+      void (async () => {
+        try {
+          const token = await getToken();
+          const resp = await fetch('/api/config/telephony-provider', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ provider: 'signalwire' }),
+          });
+          if (resp.ok) {
+            setProviderStatus(await readJsonResponse<ProviderStatus>(resp));
+          }
+        } catch {
+          // ignore transient initial carrier sync error
+        }
+      })();
+    }
+  }, [authReady, user, accessState, workspace, providerStatus, isOwner]);
+
+  useEffect(() => {
+    if (!authReady || !user || accessState !== 'granted' || !activeWorkspaceId) return;
+    const controller = new AbortController();
+    const handledIncomingIds = new Set<string>();
+
+    const matchesWorkspaceLine = (toPhone?: string, provider?: string): boolean => {
+      const wsDigits = new Set<string>();
+      for (const n of ownedNumbersRef.current) {
+        if (n.status === 'active') {
+          const d = normalizePhoneDigits(n.phoneNumber);
+          if (d) wsDigits.add(d);
+        }
+      }
+      const primaryPhoneDigits = normalizePhoneDigits(workspaceRef.current?.phoneNumber);
+      if (primaryPhoneDigits) wsDigits.add(primaryPhoneDigits);
+
+      if (provider === 'local-preview') {
+        if (!toPhone || toPhone === 'Workspace Line' || wsDigits.size === 0) return true;
+        return wsDigits.has(normalizePhoneDigits(toPhone));
+      }
+      if (wsDigits.size > 0) {
+        const toDigits = normalizePhoneDigits(toPhone);
+        return Boolean(toDigits) && wsDigits.has(toDigits);
+      }
+      return true;
+    };
+
+    const triggerIncomingCallPopup = (payload: IncomingCallEvent) => {
+      if (!payload.providerCallId) return;
+      if (!matchesWorkspaceLine(payload.toPhone, payload.provider)) return;
+      if (incomingCallRef.current?.providerCallId === payload.providerCallId) return;
+      if (handledIncomingIds.has(payload.providerCallId)) return;
+      handledIncomingIds.add(payload.providerCallId);
+
+      const normalizedFrom = payload.fromPhone.replace(/\D/g, '');
+      const matchedContact = contactsRef.current.find(
+        (c) => c.phone.replace(/\D/g, '') === normalizedFrom,
+      );
+      stopInboundRing();
+      setIncomingError('');
+      inboundRingStopRef.current = startInboundRingtone();
+      const displayCaller = matchedContact?.name || payload.contactName || payload.fromPhone;
+      setIncomingCall({
+        ...payload,
+        contactName: matchedContact?.name || payload.contactName || '',
+      });
+      if (incomingCallNotifRef.current) {
+        try {
+          incomingCallNotifRef.current.close();
+        } catch {
+          // ignore
+        }
+      }
+      incomingCallNotifRef.current = showBrowserNotification({
+        title: 'Incoming Call',
+        body: payload.toPhone
+          ? `${displayCaller} is calling ${payload.toPhone}`
+          : `${displayCaller} is calling`,
+        tag: `call-${payload.providerCallId}`,
+        requireInteraction: true,
+        onClick: () => {
+          setActiveTab('dialer');
+        },
+      });
+    };
+
+    const listenWebhooks = async () => {
+      let backoffMs = 1500;
+      while (!controller.signal.aborted) {
+        try {
+          const token = await getToken();
+          const resp = await fetch('/api/webhooks/stream', {
+            headers: { Authorization: `Bearer ${token}` },
+            signal: controller.signal,
+          });
+          if (!resp.ok || !resp.body) {
+            throw new Error(`Stream status ${resp.status}`);
+          }
+          backoffMs = 1500;
+          const reader = resp.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+
+          while (!controller.signal.aborted) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const frames = buffer.split('\n\n');
+            buffer = frames.pop() || '';
+            for (const frame of frames) {
+              const eventLine = frame.split('\n').find((l) => l.startsWith('event: '));
+              const dataLine = frame.split('\n').find((l) => l.startsWith('data: '));
+              if (!eventLine || !dataLine) continue;
+              const eventType = eventLine.slice(7).trim();
+
+              if (eventType === 'incoming_call') {
+                try {
+                  const payload = JSON.parse(dataLine.slice(6)) as IncomingCallEvent;
+                  triggerIncomingCallPopup(payload);
+                } catch {
+                  // Ignore malformed incoming_call event
+                }
+                continue;
+              }
+
+              if (eventType === 'call_status') {
+                try {
+                  const payload = JSON.parse(dataLine.slice(6)) as CallStatusEvent;
+                  if (!payload.providerCallId) continue;
+                  setLastCallStatus({ ...payload, seq: Date.now() });
+                  if (
+                    incomingCallRef.current &&
+                    incomingCallRef.current.providerCallId === payload.providerCallId &&
+                    (payload.status === 'active' || payload.status === 'completed' || payload.status === 'failed')
+                  ) {
+                    const isAnsweringThisCall =
+                      answeringCallIdRef.current === payload.providerCallId;
+                    stopInboundRing();
+                    if (payload.status === 'active' && isAnsweringThisCall) {
+                      // Let attemptAnswerIncoming finish handing off to the Dialer talk screen
+                      continue;
+                    }
+                    if (payload.status !== 'active') {
+                      answeringCallIdRef.current = null;
+                      clearInboundRetry();
+                      setAnsweringIncoming(false);
+                      playHangupTone();
+                    }
+                    setIncomingCall(null);
+                  }
+                } catch {
+                  // Ignore malformed call_status event
+                }
+                continue;
+              }
+
+              if (eventType === 'wallet') {
+                try {
+                  const payload = JSON.parse(dataLine.slice(6)) as WalletAlertEvent;
+                  if (typeof payload.balanceCents === 'number') {
+                    setWallet((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            balanceCents: payload.balanceCents,
+                            balanceUsd: payload.balanceCents / 100,
+                            lowBalanceNotified: Boolean(payload.lowBalance || prev.lowBalanceNotified),
+                          }
+                        : prev,
+                    );
+                  }
+                  if (payload.lowBalance || payload.exhausted) {
+                    setLiveWalletAlert(payload);
+                    const alertKey = payload.exhausted
+                      ? `zero-${payload.providerCallId || 'wallet'}`
+                      : 'low-balance';
+                    if (lastWalletNotifKeyRef.current !== alertKey) {
+                      lastWalletNotifKeyRef.current = alertKey;
+                      showBrowserNotification({
+                        title: payload.exhausted
+                          ? 'Prepaid balance reached $0.00'
+                          : 'Low prepaid balance',
+                        body: payload.exhausted
+                          ? 'Calling, SMS, and number purchases are paused until you top up.'
+                          : `Balance is $${(payload.balanceCents / 100).toFixed(2)}. Top up soon to avoid interruptions.`,
+                        tag: `wallet-${alertKey}`,
+                        onClick: () => setActiveTab('numbers'),
+                      });
+                    }
+                  } else if (
+                    typeof payload.balanceCents === 'number' &&
+                    typeof payload.lowBalanceThresholdCents === 'number' &&
+                    payload.balanceCents > payload.lowBalanceThresholdCents
+                  ) {
+                    lastWalletNotifKeyRef.current = '';
+                  }
+                  void fetchWorkspaceData();
+                } catch {
+                  // Ignore malformed wallet event
+                }
+                continue;
+              }
+
+              if (eventType !== 'sms') continue;
+              try {
+                const payload = JSON.parse(dataLine.slice(6)) as {
+                  id: string;
+                  fromPhone?: string;
+                  toPhone?: string;
+                  body?: string;
+                  provider?: string;
+                };
+                if (!matchesWorkspaceLine(payload.toPhone, payload.provider)) continue;
+                if (!payload.id || processedWebhookIds.current.has(payload.id)) continue;
+                processedWebhookIds.current.add(payload.id);
+                const senderDigits = normalizePhoneDigits(payload.fromPhone || '');
+                const matchedSender = senderDigits
+                  ? contactsRef.current.find(
+                      (c) => normalizePhoneDigits(c.phone) === senderDigits,
+                    )
+                  : undefined;
+                if (!document.hasFocus() || activeTabRef.current !== 'sms') {
+                  const senderLabel = matchedSender?.name || payload.fromPhone || 'New sender';
+                  const snippet = (payload.body || 'New text message received').trim();
+                  showBrowserNotification({
+                    title: `SMS from ${senderLabel}`,
+                    body: snippet.length > 120 ? `${snippet.slice(0, 117)}...` : snippet,
+                    tag: `sms-${payload.id}`,
+                    onClick: () => {
+                      if (payload.fromPhone) {
+                        setPrefillSms({
+                          phone: payload.fromPhone,
+                          name: matchedSender?.name || '',
+                        });
+                      }
+                      setActiveTab('sms');
+                    },
+                  });
+                }
+                // Server already persisted inbound SMS to Postgres; refresh workspace inbox.
+                void fetchWorkspaceData();
+              } catch {
+                // Ignore malformed SSE event
+              }
+            }
+          }
+        } catch {
+          // Stream aborted or disconnected; retry below if still mounted
+        }
+        if (controller.signal.aborted) break;
+        await new Promise((resolve) => setTimeout(resolve, backoffMs));
+        backoffMs = Math.min(8000, backoffMs + 1500);
+      }
+    };
+
+    const pollPendingIncoming = async () => {
+      try {
+        const token = await getToken();
+        const resp = await fetch('/api/calls/inbound/pending', {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: controller.signal,
+        });
+        if (!resp.ok) return;
+        const data = await readJsonResponse<{ pending?: IncomingCallEvent[] }>(resp);
+        const list = (data.pending || []).filter((item) =>
+          matchesWorkspaceLine(item.toPhone, item.provider),
+        );
+        if (list.length > 0 && !incomingCallRef.current) {
+          triggerIncomingCallPopup(list[0]);
+        }
+      } catch {
+        // Ignore transient poll error
+      }
+    };
+
+    void listenWebhooks();
+    void pollPendingIncoming();
+    const pendingInterval = setInterval(() => {
+      void pollPendingIncoming();
+    }, 2500);
+
+    return () => {
+      controller.abort();
+      clearInterval(pendingInterval);
+    };
+  }, [authReady, user, accessState, activeWorkspaceId, stopInboundRing, fetchWorkspaceData]);
+
+  const handleSignIn = async () => {
+    setAuthError('');
+    setAuthNotice('');
+    setPortalRedirectNotice(null);
+    setSigningIn(true);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Google sign-in failed.');
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleEmailAuth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    setAuthNotice('');
+    setPortalRedirectNotice(null);
+    if (!authEmail.trim() || !authPassword) {
+      setAuthError('Please enter your email and password.');
+      return;
+    }
+    if (authPassword.length < 6) {
+      setAuthError('Password must be at least 6 characters.');
+      return;
+    }
+    if (isTurnstileConfigured && !captchaToken) {
+      setAuthError('Please complete the security verification check before continuing.');
+      return;
+    }
+    const isTenantLockedHost = Boolean(portalBranding?.isTenantSubdomain);
+    const effectiveAuthMode: 'signin' | 'signup' =
+      isTenantLockedHost && !hasInviteLinkParam ? 'signin' : authMode;
+    setSigningIn(true);
+    try {
+      if (effectiveAuthMode === 'signin') {
+        await signInWithEmail(authEmail, authPassword, captchaToken || undefined);
+      } else {
+        const res = await signUpWithEmail(authEmail, authPassword, authName, captchaToken || undefined);
+        if (res.needsEmailConfirmation) {
+          setAuthNotice('Account created! Check your email inbox to confirm your address, then sign in.');
+          setAuthMode('signin');
+        }
+      }
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Authentication failed.');
+    } finally {
+      setSigningIn(false);
+      if (isTurnstileConfigured) {
+        setCaptchaToken('');
+        setCaptchaResetKey((k) => k + 1);
+      }
+    }
+  };
+
+  const handleSignOut = async () => {
+    stopInboundRing();
+    await signOutSupabase();
+  };
+
+  const handleCreateWorkspace = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setOnboardingError('');
+    setSubmittingOnboarding(true);
+    try {
+      const token = await getToken();
+      const cleanName = onboardingWorkspaceName.trim();
+      const cleanSlug = normalizeClientSubdomain(onboardingSubdomain);
+      const resp = await fetch('/api/auth/create-workspace', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          name: cleanName,
+          brandName: cleanName,
+          subdomainSlug: cleanSlug || undefined,
+          accentColor: onboardingAccentColor,
+        }),
+      });
+      const data = await readJsonResponse<{
+        error?: string;
+        portalUrl?: string;
+        workspace?: { subdomain_slug?: string | null };
+      }>(resp);
+      if (!resp.ok) {
+        throw new Error(data.error || 'Could not create your private portal.');
+      }
+      const createdUrl =
+        data.portalUrl && /^https:\/\/[a-z0-9.-]+$/i.test(data.portalUrl)
+          ? data.portalUrl
+          : '';
+      if (createdUrl) {
+        let targetHost = '';
+        try {
+          targetHost = new URL(createdUrl).hostname.toLowerCase();
+        } catch {
+          targetHost = '';
+        }
+        const currentHost = window.location.hostname.toLowerCase();
+        if (targetHost && currentHost && targetHost !== currentHost) {
+          setPortalRedirectNotice({
+            tone: 'success',
+            message: `Your private portal is ready at ${targetHost}. Sign in there to access your workspace.`,
+            portalUrl: createdUrl,
+            assignedSlug: data.workspace?.subdomain_slug || cleanSlug,
+          });
+          await signOutSupabase();
+          return;
+        }
+      }
+      setSessionRefreshKey((k) => k + 1);
+    } catch (err) {
+      setOnboardingError(err instanceof Error ? err.message : 'Could not create your private portal.');
+    } finally {
+      setSubmittingOnboarding(false);
+    }
+  };
+
+  const handleAcceptInvite = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setOnboardingError('');
+    if (!onboardingInviteToken.trim()) {
+      setOnboardingError('Please enter your invite token.');
+      return;
+    }
+    setSubmittingOnboarding(true);
+    try {
+      const token = await getToken();
+      const resp = await fetch('/api/auth/accept-invite', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ token: onboardingInviteToken.trim() }),
+      });
+      const data = await readJsonResponse<{ error?: string }>(resp);
+      if (!resp.ok) {
+        throw new Error(data.error || 'Could not accept invite.');
+      }
+      setSessionRefreshKey((k) => k + 1);
+    } catch (err) {
+      setOnboardingError(err instanceof Error ? err.message : 'Could not accept invite.');
+    } finally {
+      setSubmittingOnboarding(false);
+    }
+  };
+
+  const attemptAnswerIncoming = async (targetCall: IncomingCallEvent, retryAttempt = 0) => {
+    if (!user || !activeWorkspaceId) return;
+    if (retryAttempt === 0) {
+      if (incomingCallRef.current?.providerCallId !== targetCall.providerCallId) return;
+      answeringCallIdRef.current = targetCall.providerCallId;
+      unlockAudio();
+      stopInboundRing();
+      clearInboundRetry();
+      setIncomingError('');
+      setAnsweringIncoming(true);
+    } else if (answeringCallIdRef.current !== targetCall.providerCallId) {
+      return;
+    }
+    try {
+      const token = await getToken();
+      const resp = await fetch(`/api/calls/inbound/${encodeURIComponent(targetCall.providerCallId)}/answer`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (answeringCallIdRef.current !== targetCall.providerCallId) return;
+      if (!resp.ok) {
+        const errData = await readJsonResponse<{ error?: string }>(resp).catch(
+          () => ({}) as { error?: string },
+        );
+        if (resp.status === 409) {
+          setIncomingError(
+            retryAttempt < 20
+              ? 'Caller is on the server verification prompt — auto-connecting as soon as they press a key...'
+              : errData.error ||
+                  'Waiting for caller to press any key on the verification prompt. Click Answer once they press a key.',
+          );
+          if (retryAttempt < 20) {
+            inboundRetryTimerRef.current = setTimeout(() => {
+              void attemptAnswerIncoming(targetCall, retryAttempt + 1);
+            }, 2000);
+            return;
+          }
+          answeringCallIdRef.current = null;
+          setAnsweringIncoming(false);
+          return;
+        }
+        clearInboundRetry();
+        answeringCallIdRef.current = null;
+        setAnsweringIncoming(false);
+        if (resp.status === 402) {
+          setIncomingError(
+            errData.error || 'Insufficient prepaid balance to answer this live call. Please top up.',
+          );
+          return;
+        }
+        if (resp.status === 410) {
+          playHangupTone();
+          setIncomingCall(null);
+          setIncomingError('');
+          return;
+        }
+        setIncomingError(
+          errData.error || `Could not answer incoming call (HTTP ${resp.status}). Please try again.`,
+        );
+        return;
+      }
+
+      const answerData = await readJsonResponse<{ logId?: string }>(resp).catch(
+        () => ({}) as { logId?: string },
+      );
+      if (answeringCallIdRef.current !== targetCall.providerCallId) return;
+      clearInboundRetry();
+      answeringCallIdRef.current = null;
+      const logId = answerData.logId || crypto.randomUUID();
+      const mode = targetCall.provider === 'local-preview' ? 'local-preview' : 'pstn';
+      void fetchWorkspaceData();
+
+      setAcceptedIncomingCall({
+        logId,
+        providerCallId: targetCall.providerCallId,
+        mode,
+        phone: targetCall.fromPhone,
+        name: targetCall.contactName || '',
+        startedAt: Date.now(),
+        seq: Date.now(),
+      });
+      setIncomingCall(null);
+      setIncomingError('');
+      setAnsweringIncoming(false);
+      setActiveTab('dialer');
+    } catch (err) {
+      clearInboundRetry();
+      if (answeringCallIdRef.current === targetCall.providerCallId) {
+        answeringCallIdRef.current = null;
+        setIncomingError(
+          err instanceof Error ? err.message : 'Network error answering call. Please try again.',
+        );
+      }
+      setAnsweringIncoming(false);
+    }
+  };
+
+  const handleAnswerIncoming = async () => {
+    if (!incomingCall) return;
+    await attemptAnswerIncoming(incomingCall, 0);
+  };
+
+  const handleDeclineIncoming = async () => {
+    if (!incomingCall) return;
+    const callToDecline = incomingCall;
+    answeringCallIdRef.current = null;
+    clearInboundRetry();
+    setAnsweringIncoming(false);
+    stopInboundRing();
+    playHangupTone();
+    setIncomingCall(null);
+    setIncomingError('');
+    try {
+      const token = await getToken();
+      await fetch(`/api/calls/inbound/${encodeURIComponent(callToDecline.providerCallId)}/decline`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    } catch {
+      // Ignore decline cleanup error
+    }
+  };
+
+  const handleSelectTelephonyProvider = useCallback(
+    async (nextProvider: 'telnyx' | 'twilio' | 'signalwire') => {
+      if (!user || !activeWorkspaceId) return;
+      setSwitchingTelephony(true);
+      try {
+        const token = await getToken();
+        const resp = await fetch('/api/config/telephony-provider', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ provider: nextProvider }),
+        });
+        if (resp.ok) {
+          setProviderStatus(await readJsonResponse<ProviderStatus>(resp));
+        }
+        if (isOwner) {
+          await fetch('/api/workspace/settings', {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ telephonyProvider: nextProvider }),
+          }).catch(() => {});
+          await fetchWorkspaceData();
+        }
+      } finally {
+        setSwitchingTelephony(false);
+      }
+    },
+    [user, activeWorkspaceId, isOwner, getToken, fetchWorkspaceData],
+  );
+
+  const handleAutoSetupTelnyx = useCallback(async (): Promise<{
+    ok: boolean;
+    error?: string;
+    connectionId?: string;
+    numberLinked?: boolean;
+  }> => {
+    if (!user || !activeWorkspaceId) return { ok: false, error: 'Sign in first.' };
+    setSettingUpTelnyx(true);
+    try {
+      const token = await getToken();
+      const resp = await fetch('/api/config/telnyx/auto-setup', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      const data = await readJsonResponse<
+        ProviderStatus & { ok?: boolean; error?: string; connectionId?: string; numberLinked?: boolean }
+      >(resp);
+      if (!resp.ok) {
+        return { ok: false, error: data.error || 'Could not configure Call Server 1 voice app.' };
+      }
+      setProviderStatus(data);
+      if (isOwner) {
+        await fetch('/api/workspace/settings', {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ telephonyProvider: 'telnyx' }),
+        }).catch(() => {});
+        await fetchWorkspaceData();
+      }
+      return {
+        ok: true,
+        connectionId: data.connectionId,
+        numberLinked: data.numberLinked,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Call Server 1 auto-setup failed.',
+      };
+    } finally {
+      setSettingUpTelnyx(false);
+    }
+  }, [user, activeWorkspaceId, isOwner, getToken, fetchWorkspaceData]);
+
+  const handleAttachTelnyxOutboundProfile = useCallback(
+    async (
+      profileId?: string,
+    ): Promise<{ ok: boolean; error?: string; outboundProfileId?: string }> => {
+      if (!user) return { ok: false, error: 'Sign in first.' };
+      setSettingUpTelnyx(true);
+      try {
+        const token = await getToken();
+        const resp = await fetch('/api/config/telnyx/outbound-profile', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ profileId: (profileId || '').trim() || undefined }),
+        });
+        const data = await readJsonResponse<
+          ProviderStatus & { ok?: boolean; error?: string; outboundProfileId?: string }
+        >(resp);
+        if (!resp.ok) {
+          return { ok: false, error: data.error || 'Could not attach Outbound Voice Profile.' };
+        }
+        setProviderStatus(data);
+        return { ok: true, outboundProfileId: data.outboundProfileId };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to attach Outbound Voice Profile.',
+        };
+      } finally {
+        setSettingUpTelnyx(false);
+      }
+    },
+    [user, getToken],
+  );
+
+  const handleVerifySignalWire = useCallback(async (): Promise<{
+    ok: boolean;
+    message?: string;
+    error?: string;
+  }> => {
+    if (!user) return { ok: false, error: 'Sign in first.' };
+    try {
+      const token = await getToken();
+      const resp = await fetch('/api/config/signalwire/verify', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      const data = await readJsonResponse<{ ok?: boolean; message?: string; error?: string }>(resp);
+      if (!resp.ok || !data.ok) {
+        return { ok: false, error: data.error || 'Call Server 3 verification failed.' };
+      }
+      return { ok: true, message: data.message || 'Call Server 3 credentials verified.' };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to verify Call Server 3 credentials.',
+      };
+    }
+  }, [user, getToken]);
+
+  const handleVerifyRvc = useCallback(async (): Promise<{
+    ok: boolean;
+    message?: string;
+    error?: string;
+  }> => {
+    if (!user) return { ok: false, error: 'Sign in first.' };
+    try {
+      const token = await getToken();
+      const resp = await fetch('/api/config/rvc/verify', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      const data = await readJsonResponse<{ ok?: boolean; message?: string; error?: string }>(resp);
+      if (!resp.ok || !data.ok) {
+        return { ok: false, error: data.error || 'RVC WebSocket check failed.' };
+      }
+      return { ok: true, message: data.message || 'RVC WebSocket connected.' };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to test RVC WebSocket.',
+      };
+    }
+  }, [user, getToken]);
+
+  const handleVerifyDeepgram = useCallback(async (): Promise<{
+    ok: boolean;
+    message?: string;
+    error?: string;
+  }> => {
+    if (!user) return { ok: false, error: 'Sign in first.' };
+    try {
+      const token = await getToken();
+      const resp = await fetch('/api/config/deepgram/verify', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      const data = await readJsonResponse<{ ok?: boolean; message?: string; error?: string }>(resp);
+      if (!resp.ok || !data.ok) {
+        return { ok: false, error: data.error || 'Deepgram check failed.' };
+      }
+      return { ok: true, message: data.message || 'Deepgram Nova-3 streaming STT ready.' };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to verify Deepgram.',
+      };
+    }
+  }, [user, getToken]);
+
+  const handleSelectClonedVoice = useCallback(
+    async (voice: ClonedVoice) => {
+      if (!activeWorkspaceId) return;
+      const token = await getToken();
+      const resp = await fetch(`/api/voice/${encodeURIComponent(voice.id)}/select`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await readJsonResponse<{ error?: string }>(resp);
+      if (!resp.ok) {
+        throw new Error(data.error || 'Could not select voice.');
+      }
+      await fetchWorkspaceData();
+    },
+    [activeWorkspaceId, getToken, fetchWorkspaceData],
+  );
+
+  const handleDeleteClonedVoice = useCallback(
+    async (voiceDocId: string) => {
+      if (!activeWorkspaceId) return;
+      const token = await getToken();
+      const resp = await fetch(`/api/voice/${encodeURIComponent(voiceDocId)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await readJsonResponse<{ error?: string }>(resp);
+      if (!resp.ok) {
+        throw new Error(data.error || 'Could not delete voice.');
+      }
+      await fetchWorkspaceData();
+    },
+    [activeWorkspaceId, getToken, fetchWorkspaceData],
+  );
+
+  const handleSelectActiveNumber = useCallback(
+    async (phoneNumber: string, provider?: SelectableTelephonyCarrier) => {
+      if (!activeWorkspaceId) return;
+      const token = await getToken();
+      const resp = await fetch('/api/numbers/select', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ phoneNumber, provider }),
+      });
+      const data = await readJsonResponse<{ error?: string }>(resp);
+      if (!resp.ok) {
+        throw new Error(data.error || 'Could not select active number.');
+      }
+      await fetchWorkspaceData();
+    },
+    [activeWorkspaceId, getToken, fetchWorkspaceData],
+  );
+
+  const handleReleaseNumber = useCallback(
+    async (numberId: string, _phoneNumber: string) => {
+      if (!activeWorkspaceId) return;
+      const token = await getToken();
+      const resp = await fetch(`/api/numbers/${encodeURIComponent(numberId)}/release`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await readJsonResponse<{ error?: string }>(resp);
+      if (!resp.ok) {
+        throw new Error(data.error || 'Could not release number.');
+      }
+      await fetchWorkspaceData();
+    },
+    [activeWorkspaceId, getToken, fetchWorkspaceData],
+  );
+
+  const refreshCarrierBalances = useCallback(async (): Promise<CarrierBalanceSnapshot | null> => {
+    if (!user) return null;
+    try {
+      const token = await getToken();
+      const resp = await fetch('/api/billing/balance', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!resp.ok) return null;
+      const snap = await readJsonResponse<CarrierBalanceSnapshot>(resp);
+      setCarrierBalances(snap);
+      return snap;
+    } catch {
+      return null;
+    }
+  }, [user, getToken]);
+
+  const handleRequestTopup = useCallback(
+    async (amountCents: number, note?: string) => {
+      if (!activeWorkspaceId) return;
+      const token = await getToken();
+      const resp = await fetch('/api/wallet/request-topup', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ amountCents, note }),
+      });
+      const data = await readJsonResponse<{ error?: string }>(resp);
+      if (!resp.ok) {
+        throw new Error(data.error || 'Could not submit top-up request.');
+      }
+      await fetchWorkspaceData();
+    },
+    [activeWorkspaceId, getToken, fetchWorkspaceData],
+  );
+
+  const handleMarkNotificationsRead = useCallback(
+    async (notificationIds?: string[]) => {
+      if (!activeWorkspaceId) return;
+      const token = await getToken();
+      await fetch('/api/notifications/read', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ notificationIds }),
+      }).catch(() => {});
+      await fetchWorkspaceData();
+    },
+    [activeWorkspaceId, getToken, fetchWorkspaceData],
+  );
+
+  const handleAdminTopup = useCallback(
+    async (targetUserId: string, amountCents: number, note?: string) => {
+      if (!activeWorkspaceId) return;
+      const token = await getToken();
+      const resp = await fetch(`/api/admin/wallets/${encodeURIComponent(targetUserId)}/topup`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ amountCents, note }),
+      });
+      const data = await readJsonResponse<{ error?: string }>(resp);
+      if (!resp.ok) {
+        throw new Error(data.error || 'Could not top up user wallet.');
+      }
+      await fetchWorkspaceData();
+    },
+    [activeWorkspaceId, getToken, fetchWorkspaceData],
+  );
+
+  const handleAdminSetBalance = useCallback(
+    async (
+      targetUserId: string,
+      balanceCents: number,
+      lowBalanceThresholdCents?: number,
+      note?: string,
+    ) => {
+      if (!activeWorkspaceId) return;
+      const token = await getToken();
+      const resp = await fetch(`/api/admin/wallets/${encodeURIComponent(targetUserId)}/balance`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ balanceCents, lowBalanceThresholdCents, note }),
+      });
+      const data = await readJsonResponse<{ error?: string }>(resp);
+      if (!resp.ok) {
+        throw new Error(data.error || 'Could not update user balance.');
+      }
+      await fetchWorkspaceData();
+    },
+    [activeWorkspaceId, getToken, fetchWorkspaceData],
+  );
+
+  const handleQuickRequestTopup = async () => {
+    setQuickTopupSubmitting(true);
+    setQuickTopupMessage('');
+    try {
+      await handleRequestTopup(2000, 'Quick $20 top-up request from low-balance alert banner');
+      setQuickTopupMessage('Top-up request for $20.00 sent to admin.');
+    } catch (err) {
+      setQuickTopupMessage(err instanceof Error ? err.message : 'Could not send top-up request.');
+    } finally {
+      setQuickTopupSubmitting(false);
+    }
+  };
+
+  const handleLoadSamples = async () => {
+    if (!user || !activeWorkspaceId) return;
+    setSeedingSamples(true);
+    try {
+      const token = await getToken();
+      await fetch('/api/workspace/seed-samples', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      await fetchWorkspaceData();
+    } finally {
+      setSeedingSamples(false);
+    }
+  };
+
+  if (!authReady || (user && accessState === 'checking')) {
+    return (
+      <div className="min-h-screen app-glass-canvas flex items-center justify-center p-6">
+        <div className="glass-auth-card rounded-2xl px-6 py-4 flex items-center gap-3 text-sm font-semibold text-[#140f45]">
+          <RelaytoneBrandMark size={26} />
+          <span>Loading workspace...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    const loginBrandName = portalBranding?.matched
+      ? portalBranding.brandName
+      : 'Relaytone';
+    const loginTagline =
+      portalBranding?.matched && portalBranding.tagline
+        ? portalBranding.tagline
+        : 'AI Voice Agents, Browser Calls & Global SMS';
+    const loginGreeting =
+      portalBranding?.matched && portalBranding.personalGreeting
+        ? portalBranding.personalGreeting
+        : portalBranding?.matched
+          ? `Sign in to access ${loginBrandName}'s private phone lines, cloned voices, and messages.`
+          : 'Sign in or create your workspace with dedicated phone numbers, studio-grade voice agents, and global SMS.';
+    const loginTheme = getBrandTheme(portalBranding?.matched ? portalBranding.accentColor : 'teal');
+    const loginLogoUrl = portalBranding?.matched ? portalBranding.logoUrl : '';
+    const isTenantLockedHost = Boolean(portalBranding?.isTenantSubdomain);
+    const shouldShowAuthPortal =
+      showAuthPortal ||
+      isTenantLockedHost ||
+      hasInviteLinkParam ||
+      Boolean(portalRedirectNotice) ||
+      Boolean(authError) ||
+      Boolean(authNotice);
+
+    if (!shouldShowAuthPortal) {
+      return (
+        <LandingHomePage
+          onOpenApp={(mode) => {
+            setAuthMode(mode === 'signup' ? 'signup' : 'signin');
+            setShowAuthPortal(true);
+            window.scrollTo({ top: 0, behavior: 'auto' });
+          }}
+        />
+      );
+    }
+
+    const allowSelfSignup = !isTenantLockedHost || hasInviteLinkParam;
+    const effectiveAuthMode: 'signin' | 'signup' = allowSelfSignup ? authMode : 'signin';
+    const loginSubdomainLabel = portalBranding?.matched && portalBranding.slug
+      ? portalBranding.baseDomain
+        ? `${portalBranding.slug}.${portalBranding.baseDomain}`
+        : `${portalBranding.slug} · Private Portal`
+      : '';
+
+    return (
+      <div className="relative min-h-screen app-glass-canvas flex items-center justify-center p-6 overflow-hidden">
+        <div className="relative z-10 max-w-md w-full glass-auth-card rounded-[28px] p-7 sm:p-8 space-y-6">
+          {!isTenantLockedHost && (
+            <button
+              type="button"
+              onClick={() => setShowAuthPortal(false)}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#5c628a] hover:text-[#140f45] transition-colors cursor-pointer"
+            >
+              <span aria-hidden="true">←</span> Back to home
+            </button>
+          )}
+          <div className="space-y-3">
+            <div className="flex items-center gap-3">
+              {isValidRasterLogoDataUrl(loginLogoUrl) ? (
+                <img
+                  src={loginLogoUrl}
+                  alt={loginBrandName}
+                  className="w-10 h-10 rounded-xl object-cover border border-[#140f45]/10 shrink-0"
+                />
+              ) : portalBranding?.matched ? (
+                <div
+                  className={`w-10 h-10 rounded-xl flex items-center justify-center text-sm font-bold shrink-0 ${loginTheme.badgeBg}`}
+                >
+                  {getBrandInitials(loginBrandName)}
+                </div>
+              ) : (
+                <RelaytoneBrandMark size={40} className="shrink-0" />
+              )}
+              <div className="min-w-0">
+                <div className="font-display text-lg font-extrabold tracking-tight text-[#140f45] truncate">
+                  {loginBrandName}
+                </div>
+                {loginSubdomainLabel && (
+                  <div className="text-xs font-mono text-[#6a7099] truncate">
+                    {loginSubdomainLabel}
+                  </div>
+                )}
+              </div>
+            </div>
+            <h1 className="font-display text-2xl font-extrabold tracking-tight text-[#140f45] leading-tight">
+              {loginTagline}
+            </h1>
+            <p className="text-sm text-[#4e5478] leading-relaxed">{loginGreeting}</p>
+          </div>
+
+          {!isSupabaseConfigured && (
+            <p className="text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-xl p-3">
+              Sign-in is temporarily unavailable while services finish starting. Please try again in a moment.
+            </p>
+          )}
+
+          {portalRedirectNotice && (
+            <div
+              className={`rounded-xl border p-3.5 space-y-2.5 text-sm ${
+                portalRedirectNotice.tone === 'success'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                  : 'bg-amber-50 border-amber-200 text-amber-950'
+              }`}
+            >
+              <p className="leading-relaxed">{portalRedirectNotice.message}</p>
+              {portalRedirectNotice.portalUrl && (
+                <a
+                  href={portalRedirectNotice.portalUrl}
+                  className={`inline-flex h-9 px-3.5 items-center text-xs font-bold rounded-lg transition-colors ${
+                    portalRedirectNotice.tone === 'success'
+                      ? 'bg-[#c9ff5c] hover:bg-[#befa4b] text-[#140f45] border border-[#140f45]/12'
+                      : 'bg-amber-600 hover:bg-amber-700 text-white'
+                  }`}
+                >
+                  Open My Subdomain
+                </a>
+              )}
+            </div>
+          )}
+
+          {authNotice && (
+            <p className="text-sm text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-xl p-3">
+              {authNotice}
+            </p>
+          )}
+
+          {authError && (
+            <p className="text-sm text-rose-800 bg-rose-50 border border-rose-200 rounded-xl p-3">
+              {authError}
+            </p>
+          )}
+
+          <button
+            type="button"
+            onClick={handleSignIn}
+            disabled={signingIn || !isSupabaseConfigured}
+            className="w-full h-11 px-4 inline-flex items-center justify-center gap-2.5 text-sm font-semibold text-[#140f45] bg-white border border-[#140f45]/15 hover:bg-[#f6f7fc] hover:border-[#140f45]/25 disabled:opacity-55 rounded-xl transition-all cursor-pointer shadow-2xs"
+          >
+            <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                fill="#4285F4"
+                d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+              />
+              <path
+                fill="#34A853"
+                d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z"
+              />
+              <path
+                fill="#FBBC05"
+                d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 000 10.76l3.98-3.09z"
+              />
+              <path
+                fill="#EA4335"
+                d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+              />
+            </svg>
+            <span>Continue with Google</span>
+          </button>
+
+          <div className="relative flex items-center py-0.5">
+            <div className="flex-grow border-t border-[#140f45]/10" />
+            <span className="shrink mx-3 text-[11px] font-semibold uppercase tracking-widest text-[#7c82a8]">
+              or
+            </span>
+            <div className="flex-grow border-t border-[#140f45]/10" />
+          </div>
+
+          {allowSelfSignup && (
+            <div className="flex border border-[#140f45]/10 rounded-xl p-1 bg-[#f5f6fb]">
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('signin');
+                  setAuthError('');
+                  setCaptchaToken('');
+                  setCaptchaResetKey((k) => k + 1);
+                }}
+                className={`flex-1 h-9 text-xs font-bold rounded-lg transition-all cursor-pointer ${
+                  effectiveAuthMode === 'signin'
+                    ? 'bg-white text-[#140f45] shadow-xs ring-1 ring-[#140f45]/8'
+                    : 'text-[#5c628a] hover:text-[#140f45]'
+                }`}
+              >
+                Sign In
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('signup');
+                  setAuthError('');
+                  setCaptchaToken('');
+                  setCaptchaResetKey((k) => k + 1);
+                }}
+                className={`flex-1 h-9 text-xs font-bold rounded-lg transition-all cursor-pointer ${
+                  effectiveAuthMode === 'signup'
+                    ? 'bg-white text-[#140f45] shadow-xs ring-1 ring-[#140f45]/8'
+                    : 'text-[#5c628a] hover:text-[#140f45]'
+                }`}
+              >
+                Create Account
+              </button>
+            </div>
+          )}
+
+          <form onSubmit={handleEmailAuth} className="space-y-3.5">
+            {effectiveAuthMode === 'signup' && (
+              <div>
+                <label className="block text-xs font-semibold text-[#2d325a] mb-1.5">Full name</label>
+                <input
+                  type="text"
+                  value={authName}
+                  onChange={(e) => setAuthName(e.target.value)}
+                  placeholder="Alex Rivera"
+                  autoComplete="name"
+                  className={`w-full h-11 px-3.5 text-sm border border-[#140f45]/14 rounded-xl focus:outline-none focus:ring-2 ${loginTheme.ringFocus}`}
+                />
+              </div>
+            )}
+            <div>
+              <label className="block text-xs font-semibold text-[#2d325a] mb-1.5">Email</label>
+              <input
+                type="email"
+                required
+                value={authEmail}
+                onChange={(e) => setAuthEmail(e.target.value)}
+                placeholder="you@company.com"
+                autoComplete="email"
+                className={`w-full h-11 px-3.5 text-sm border border-[#140f45]/14 rounded-xl focus:outline-none focus:ring-2 ${loginTheme.ringFocus}`}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#2d325a] mb-1.5">Password</label>
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={authPassword}
+                onChange={(e) => setAuthPassword(e.target.value)}
+                placeholder="At least 6 characters"
+                autoComplete={effectiveAuthMode === 'signin' ? 'current-password' : 'new-password'}
+                className={`w-full h-11 px-3.5 text-sm border border-[#140f45]/14 rounded-xl focus:outline-none focus:ring-2 ${loginTheme.ringFocus}`}
+              />
+            </div>
+            <TurnstileWidget
+              action={effectiveAuthMode}
+              resetKey={captchaResetKey}
+              onToken={setCaptchaToken}
+            />
+            <button
+              type="submit"
+              disabled={signingIn || !isSupabaseConfigured || (isTurnstileConfigured && !captchaToken)}
+              className={`w-full h-11 px-4 text-sm font-bold disabled:opacity-55 rounded-xl transition-all cursor-pointer shadow-xs ${loginTheme.primaryBg} ${loginTheme.primaryHover} ${loginTheme.primaryText}`}
+            >
+              {signingIn
+                ? 'Please wait...'
+                : effectiveAuthMode === 'signin'
+                  ? 'Sign In with Email'
+                  : 'Create My Private Account'}
+            </button>
+          </form>
+
+          <p className="text-xs text-[#6a7099] leading-relaxed">
+            {isTenantLockedHost
+              ? 'Private team portal — access is restricted to existing members and invited staff.'
+              : 'Your account includes a private subdomain, dedicated phone numbers, studio voice cloning, and isolated call & SMS history.'}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (accessState === 'migrations_needed') {
+    return (
+      <div className="min-h-screen app-glass-canvas flex items-center justify-center p-6">
+        <div className="max-w-md w-full glass-auth-card rounded-[28px] p-8 space-y-5">
+          <div className="space-y-2">
+            <RelaytoneBrandMark size={36} />
+            <h1 className="font-display text-xl font-extrabold text-[#140f45]">
+              Portal Services Initializing
+            </h1>
+            <p className="text-sm text-[#4e5478] leading-relaxed">
+              Signed in as <span className="font-mono font-semibold text-[#140f45]">{user.email}</span>. We are finishing setup for your private portal. Please wait a moment and try again.
+            </p>
+          </div>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setSessionRefreshKey((k) => k + 1)}
+              className="h-10 px-4 text-sm font-bold text-[#140f45] bg-[#c9ff5c] hover:bg-[#befa4b] border border-[#140f45]/12 rounded-xl transition-colors cursor-pointer"
+            >
+              Try Again
+            </button>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="h-10 px-4 text-sm font-semibold text-[#2d325a] bg-white border border-[#140f45]/14 hover:bg-[#f5f6fb] rounded-xl transition-colors cursor-pointer"
+            >
+              Sign Out
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (accessState === 'onboarding') {
+    const onboardingTheme = getBrandTheme(onboardingAccentColor);
+    const onboardingBaseDomain = portalBranding?.baseDomain || '';
+    const previewOnboardingSlug = normalizeClientSubdomain(onboardingSubdomain) || 'your-name';
+    const isTenantOnboardingLocked = Boolean(
+      tenantSubdomainLock || portalBranding?.isTenantSubdomain,
+    );
+
+    return (
+      <div className="relative min-h-screen app-glass-canvas flex items-center justify-center p-6 overflow-hidden">
+        <div className="relative z-10 max-w-lg w-full glass-auth-card rounded-[28px] p-7 sm:p-8 space-y-6">
+          <div className="flex items-start justify-between gap-4">
+            <div className="space-y-2">
+              <div className="flex items-center gap-2.5">
+                <RelaytoneBrandMark size={30} />
+                <span className="font-display text-xs font-extrabold text-[#5b3df5] tracking-wider uppercase">
+                  Workspace Setup
+                </span>
+              </div>
+              <h1 className="font-display text-2xl font-extrabold text-[#140f45]">
+                {isTenantOnboardingLocked ? 'Invite Required' : 'Claim Your Personal Portal'}
+              </h1>
+              <p className="text-sm text-[#4e5478] leading-relaxed">
+                Signed in as <span className="font-mono font-medium text-[#140f45]">{user.email}</span>.{' '}
+                {isTenantOnboardingLocked
+                  ? 'This private subdomain only allows invited team members. Enter your invite token below to join.'
+                  : 'Name your private calling studio and pick your personal subdomain address.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="h-9 px-3 text-xs font-semibold text-[#2d325a] bg-white border border-[#140f45]/14 hover:bg-[#f5f6fb] rounded-xl shrink-0 cursor-pointer"
+            >
+              Sign Out
+            </button>
+          </div>
+
+          {onboardingError && (
+            <p className="text-sm text-rose-800 bg-rose-50 border border-rose-200 rounded-xl p-3">
+              {onboardingError}
+            </p>
+          )}
+
+          {!isTenantOnboardingLocked && (
+            <form onSubmit={handleCreateWorkspace} className="space-y-4 border-b border-[#140f45]/10 pb-6">
+              <div>
+                <label className="block text-xs font-semibold text-[#2d325a] mb-1.5">
+                  Your Brand / Portal Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={80}
+                  value={onboardingWorkspaceName}
+                  onChange={(e) => {
+                    setOnboardingWorkspaceName(e.target.value);
+                    if (!onboardingSubdomain) {
+                      setOnboardingSubdomain(normalizeClientSubdomain(e.target.value));
+                    }
+                  }}
+                  placeholder="Alex Voice Studio"
+                  className={`w-full h-11 px-3.5 text-sm border border-[#140f45]/14 rounded-xl focus:outline-none focus:ring-2 ${onboardingTheme.ringFocus}`}
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#2d325a] mb-1.5">
+                  Your Personal Subdomain
+                </label>
+                <div className="flex items-stretch rounded-xl border border-[#140f45]/14 bg-white overflow-hidden">
+                  <input
+                    type="text"
+                    maxLength={32}
+                    value={onboardingSubdomain}
+                    onChange={(e) => setOnboardingSubdomain(e.target.value.toLowerCase())}
+                    placeholder="alex-studio"
+                    className="flex-1 min-w-0 h-11 px-3.5 text-sm font-mono text-[#140f45] bg-transparent border-0 focus:outline-none"
+                  />
+                  <span className="px-3 flex items-center text-xs font-mono text-[#6a7099] bg-[#f5f6fb] border-l border-[#140f45]/10 whitespace-nowrap">
+                    {onboardingBaseDomain ? `.${onboardingBaseDomain}` : '· private link'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-[#6a7099] mt-1.5">
+                  Your private portal address:{' '}
+                  <span className="font-mono text-[#140f45]">
+                    {onboardingBaseDomain
+                      ? `https://${previewOnboardingSlug}.${onboardingBaseDomain}`
+                      : `${previewOnboardingSlug}`}
+                  </span>
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#2d325a] mb-2">
+                  Theme Accent Color
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  {BRAND_THEME_LIST.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setOnboardingAccentColor(opt.id)}
+                      className={`h-8 px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-all cursor-pointer ${
+                        onboardingAccentColor === opt.id
+                          ? 'border-[#140f45] bg-[#f5f6fb] text-[#140f45] ring-1 ring-[#140f45]'
+                          : 'border-[#140f45]/12 bg-white text-[#4e5478] hover:bg-[#f7f8fc]'
+                      }`}
+                    >
+                      <span
+                        className="w-3 h-3 rounded-full ring-1 ring-[#140f45]/15"
+                        style={{ backgroundColor: opt.swatchHex }}
+                      />
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={submittingOnboarding}
+                className={`w-full h-11 px-4 text-sm font-bold disabled:opacity-55 rounded-xl transition-all cursor-pointer shadow-xs ${onboardingTheme.primaryBg} ${onboardingTheme.primaryHover} ${onboardingTheme.primaryText}`}
+              >
+                {submittingOnboarding ? 'Creating Your Portal...' : 'Launch My Private Portal'}
+              </button>
+            </form>
+          )}
+
+          <form onSubmit={handleAcceptInvite} className="space-y-3">
+            <label className="block text-xs font-semibold text-[#2d325a]">
+              Have an invite token? Join an existing team portal
+            </label>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={onboardingInviteToken}
+                onChange={(e) => setOnboardingInviteToken(e.target.value)}
+                placeholder="Paste invite token"
+                className="flex-1 h-10 px-3.5 text-sm border border-[#140f45]/14 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/25 focus:border-[#5b3df5]"
+              />
+              <button
+                type="submit"
+                disabled={submittingOnboarding}
+                className="h-10 px-4 text-sm font-semibold text-[#140f45] bg-[#f5f6fb] border border-[#140f45]/12 hover:bg-[#eceef9] disabled:opacity-55 rounded-xl whitespace-nowrap cursor-pointer"
+              >
+                Join Portal
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  if (accessState === 'denied') {
+    return (
+      <div className="min-h-screen app-glass-canvas flex items-center justify-center p-6">
+        <div className="max-w-md w-full glass-auth-card rounded-[28px] p-8 space-y-5">
+          <div className="space-y-2">
+            <RelaytoneBrandMark size={36} />
+            <h1 className="font-display text-xl font-extrabold text-[#140f45]">
+              Workspace Access Suspended
+            </h1>
+            <p className="text-sm text-[#4e5478] leading-relaxed">
+              You are signed in as <span className="font-mono font-semibold text-[#140f45]">{user.email}</span>, whose access is currently inactive in this workspace.
+            </p>
+            {onboardingError && (
+              <p className="text-sm text-rose-800 bg-rose-50 border border-rose-200 rounded-xl p-3">
+                {onboardingError}
+              </p>
+            )}
+          </div>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setSessionRefreshKey((k) => k + 1)}
+              className="h-10 px-4 text-sm font-bold text-[#140f45] bg-[#c9ff5c] hover:bg-[#befa4b] border border-[#140f45]/12 rounded-xl transition-colors cursor-pointer"
+            >
+              Check Access Again
+            </button>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="h-10 px-4 text-sm font-semibold text-[#2d325a] bg-white border border-[#140f45]/14 hover:bg-[#f5f6fb] rounded-xl transition-colors cursor-pointer"
+            >
+              Sign Out
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const navItems: Array<{ id: ActiveTab; label: string; icon: typeof Phone }> = [
+    { id: 'dialer', label: 'My Dialer & Calls', icon: Phone },
+    { id: 'sms', label: 'Messages', icon: MessageSquare },
+    { id: 'voice', label: 'My Voice Studio', icon: Mic },
+    { id: 'numbers', label: 'My Numbers & Balance', icon: CreditCard },
+    { id: 'contacts', label: 'My Contacts', icon: Users },
+    { id: 'branding', label: 'My Brand & Subdomain', icon: Palette },
+    { id: 'staff', label: 'Team Access', icon: Shield },
+    { id: 'stack', label: 'Rates & Call Server', icon: SlidersHorizontal },
+  ];
+
+  const activeTheme = getBrandTheme(workspace?.brandAccentColor);
+  const displayBrandName = workspace?.brandName || workspace?.name || 'Relaytone';
+  const displaySubdomain = workspace?.subdomainSlug
+    ? workspace.portalBaseDomain
+      ? `${workspace.subdomainSlug}.${workspace.portalBaseDomain}`
+      : `${workspace.subdomainSlug}`
+    : '';
+  const activeLabel = navItems.find((n) => n.id === activeTab)?.label || 'My Dialer & Calls';
+  const activeLineDisplay = workspace?.phoneNumber || 'No number bought';
+  const walletBalanceCents = wallet ? wallet.balanceCents : (workspace?.balanceCents ?? 0);
+  const walletBalanceUsd =
+    wallet && typeof wallet.balanceUsd === 'number' && Number.isFinite(wallet.balanceUsd)
+      ? wallet.balanceUsd
+      : walletBalanceCents / 100;
+  const lowBalanceThresholdCents = wallet?.lowBalanceThresholdCents ?? 400;
+  const isZeroBalance = Boolean(wallet && walletBalanceUsd <= 0);
+  const isLowBalance = Boolean(wallet && wallet.balanceCents <= lowBalanceThresholdCents);
+  const unreadAlertCount = notifications.filter((n) => !n.read).length;
+  const hasSubCentBalance =
+    Math.abs(Math.abs(walletBalanceUsd) - Math.round(Math.abs(walletBalanceUsd) * 100) / 100) > 0.00005;
+  const balanceDisplay = `$${walletBalanceUsd.toFixed(hasSubCentBalance ? 3 : 2)}`;
+
+  const viewingDifferentSubdomain = Boolean(
+    portalBranding?.matched &&
+      portalBranding.slug &&
+      workspace?.subdomainSlug &&
+      portalBranding.slug.toLowerCase() !== workspace.subdomainSlug.toLowerCase(),
+  );
+
+  return (
+    <div className="min-h-screen app-glass-canvas flex">
+      {mobileNavOpen && (
+        <div
+          aria-hidden="true"
+          onClick={() => setMobileNavOpen(false)}
+          className="fixed inset-0 z-20 bg-[#140f45]/25 backdrop-blur-xs lg:hidden"
+        />
+      )}
+      <aside
+        className={`fixed inset-y-0 left-0 z-30 w-64 glass-sidebar flex flex-col transition-transform lg:static lg:translate-x-0 ${
+          mobileNavOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        <div className="h-16 px-4 border-b border-[#140f45]/[0.07] flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('branding');
+              setMobileNavOpen(false);
+            }}
+            className="flex items-center gap-2.5 min-w-0 text-left group cursor-pointer"
+            title="Customize your personal brand & subdomain"
+          >
+            {isValidRasterLogoDataUrl(workspace?.brandLogoUrl) ? (
+              <img
+                src={workspace?.brandLogoUrl}
+                alt={displayBrandName}
+                className="w-8 h-8 rounded-lg object-cover border border-[#140f45]/10 shrink-0"
+              />
+            ) : workspace?.brandName ? (
+              <div
+                className={`w-8 h-8 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 ${activeTheme.badgeBg}`}
+              >
+                {getBrandInitials(displayBrandName)}
+              </div>
+            ) : (
+              <RelaytoneBrandMark size={32} className="shrink-0" />
+            )}
+            <div className="min-w-0">
+              <div className="font-display text-sm font-extrabold tracking-tight text-[#140f45] truncate group-hover:text-[#5b3df5] transition-colors">
+                {displayBrandName}
+              </div>
+              {displaySubdomain && (
+                <div className="text-[11px] font-mono text-[#6a7099] truncate">
+                  {displaySubdomain}
+                </div>
+              )}
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen(false)}
+            className="lg:hidden p-1.5 text-[#5c628a] hover:text-[#140f45] shrink-0"
+            aria-label="Close navigation"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <nav className="flex-1 p-3 space-y-1">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setActiveTab(item.id);
+                  setMobileNavOpen(false);
+                }}
+                className={`w-full h-10 px-3 flex items-center gap-3 text-sm font-medium rounded-xl transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  active
+                    ? `${activeTheme.softBg} ${activeTheme.softText} font-semibold ring-1 ring-inset ring-[#5b3df5]/15`
+                    : 'text-[#4e5478] hover:bg-[#f4f5fb] hover:text-[#140f45]'
+                }`}
+              >
+                <Icon className={`w-4 h-4 shrink-0 ${active ? activeTheme.iconText : 'text-[#7c82a8]'}`} />
+                <span className="flex-1 text-left">{item.label}</span>
+                {item.id === 'numbers' && unreadAlertCount > 0 && (
+                  <span className="text-[11px] font-mono tabular-nums font-bold text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded-full">
+                    {unreadAlertCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="p-4 border-t border-[#140f45]/[0.07] space-y-1.5 text-xs text-[#6a7099] bg-[#fafbfe]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold text-[#140f45] truncate">
+              {workspace?.voiceName || 'My Voice'}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('numbers');
+                setMobileNavOpen(false);
+              }}
+              className={`font-mono tabular-nums font-bold hover:underline shrink-0 cursor-pointer ${
+                isZeroBalance
+                  ? 'text-rose-700'
+                  : isLowBalance
+                    ? 'text-amber-700'
+                    : activeTheme.iconText
+              }`}
+            >
+              {balanceDisplay}
+            </button>
+          </div>
+          <div className="truncate font-mono tabular-nums text-[#6a7099]">
+            {workspace?.phoneNumber
+              ? `Private Line · ${activeLineDisplay}`
+              : providerStatus?.activeTelephonyProvider
+                ? `${formatCallServerLabel(providerStatus.activeTelephonyProvider)} · ${activeLineDisplay}`
+                : 'Relaytone Voice Studio'}
+          </div>
+        </div>
+      </aside>
+
+      <div className="flex-1 min-w-0 flex flex-col">
+        <header className="sticky top-0 z-20 h-16 glass-header px-4 sm:px-6 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              className="lg:hidden p-2 -ml-2 text-[#4e5478] hover:text-[#140f45]"
+              aria-label="Open navigation"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <div className="text-sm text-[#6a7099] truncate">
+              <span>{displayBrandName}</span>
+              <span className="mx-2 text-[#140f45]/20">/</span>
+              <span className="font-display font-bold text-[#140f45]">{activeLabel}</span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            {contacts.length === 0 && scripts.length === 0 && (
+              <button
+                type="button"
+                onClick={handleLoadSamples}
+                disabled={seedingSamples}
+                className={`hidden sm:inline-flex h-9 px-3 items-center gap-1.5 text-xs font-semibold rounded-xl border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${activeTheme.softBg} ${activeTheme.softText} ${activeTheme.softHover} ${activeTheme.borderSoft}`}
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                {seedingSamples ? 'Loading...' : 'Load Sample Contacts & Scripts'}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('numbers')}
+              className={`h-9 px-3 inline-flex items-center gap-1.5 text-xs font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                isZeroBalance
+                  ? 'text-rose-800 bg-rose-50 hover:bg-rose-100 border border-rose-200'
+                  : isLowBalance
+                    ? 'text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200'
+                    : 'text-[#140f45] glass-control hover:bg-[#f6f7fc]'
+              }`}
+              title="View prepaid wallet balance and owned phone numbers"
+            >
+              <CreditCard
+                className={`w-3.5 h-3.5 ${
+                  isZeroBalance
+                    ? 'text-rose-600'
+                    : isLowBalance
+                      ? 'text-amber-600'
+                      : activeTheme.iconText
+                }`}
+              />
+              <span className="font-mono tabular-nums font-bold">{balanceDisplay}</span>
+              {isZeroBalance && <span className="text-[11px] font-semibold">· Empty</span>}
+              {!isZeroBalance && isLowBalance && (
+                <span className="text-[11px] font-semibold">· Low</span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleHeaderBellClick}
+              className={`relative h-9 w-9 inline-flex items-center justify-center rounded-xl transition-colors shrink-0 cursor-pointer ${
+                notifPermission === 'granted' && notifEnabled
+                  ? 'glass-control hover:bg-[#f6f7fc] text-[#140f45]'
+                  : 'glass-control hover:bg-[#f6f7fc] text-[#6a7099]'
+              }`}
+              title={
+                notifPermission === 'granted'
+                  ? notifEnabled
+                    ? 'Browser notifications on — click to mute'
+                    : 'Browser notifications muted — click to enable'
+                  : notifPermission === 'denied'
+                    ? 'Browser notifications blocked in site settings'
+                    : notifPermission === 'unsupported'
+                      ? 'Browser notifications unavailable in this window'
+                      : 'Enable browser notifications'
+              }
+              aria-label="Browser notifications"
+            >
+              {notifPermission === 'granted' && notifEnabled ? (
+                <BellRing className={`w-4 h-4 ${activeTheme.iconText}`} />
+              ) : notifPermission === 'denied' || (notifPermission === 'granted' && !notifEnabled) ? (
+                <BellOff className="w-4 h-4" />
+              ) : (
+                <Bell className="w-4 h-4" />
+              )}
+              {notifPermission === 'default' && (
+                <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#5b3df5]" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('dialer')}
+              className={`h-9 px-3.5 inline-flex items-center gap-1.5 text-xs font-bold rounded-xl transition-all whitespace-nowrap shrink-0 cursor-pointer shadow-2xs ${activeTheme.primaryBg} ${activeTheme.primaryHover} ${activeTheme.primaryText}`}
+            >
+              <Phone className="w-3.5 h-3.5" />
+              New Call
+            </button>
+
+            <div className="hidden md:flex items-center gap-2 text-xs text-[#4e5478] pl-2.5 border-l border-[#140f45]/10">
+              <span className="max-w-[160px] truncate">{user.email}</span>
+              <span className="text-[#7c82a8]">({isOwner ? 'Owner' : 'Member'})</span>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="h-9 px-2.5 inline-flex items-center gap-1.5 text-xs font-semibold text-[#2d325a] hover:text-[#140f45] glass-control hover:bg-[#f6f7fc] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title="Sign out"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Sign Out</span>
+            </button>
+          </div>
+        </header>
+
+        <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto space-y-5">
+          {viewingDifferentSubdomain &&
+            workspace?.portalUrl &&
+            /^https?:\/\//i.test(workspace.portalUrl) && (
+            <div className="glass-card rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-[#4e5478]">
+              <div className="flex items-center gap-2">
+                <Globe className="w-4 h-4 text-[#5b3df5] shrink-0" />
+                <span>
+                  You are signed in to your private portal <strong className="text-[#140f45]">{displayBrandName}</strong>. Your personal address is{' '}
+                  <span className="font-mono font-semibold text-[#140f45]">{workspace.portalUrl}</span>.
+                </span>
+              </div>
+              <a
+                href={workspace.portalUrl}
+                className={`h-7 px-3 inline-flex items-center font-bold rounded-lg ${activeTheme.primaryBg} ${activeTheme.primaryHover} ${activeTheme.primaryText}`}
+              >
+                Open My Subdomain
+              </a>
+            </div>
+          )}
+
+          {workspace && (!workspace.approved || workspace.approvalStatus !== 'approved') && (
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                <div className="space-y-1 text-xs text-amber-950">
+                  <p className="font-display font-bold text-sm text-amber-950">Account Activation Pending</p>
+                  <p className="leading-relaxed text-amber-900/90">
+                    Your private portal is awaiting activation before live calling, SMS, and phone number purchases are unlocked. You can personalize your branding, subdomain, voices, and contacts right away.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void fetchWorkspaceData()}
+                className="h-8 px-3 text-xs font-semibold text-amber-950 bg-white border border-amber-300 hover:bg-amber-100 rounded-lg shrink-0 cursor-pointer"
+              >
+                Check Status
+              </button>
+            </div>
+          )}
+
+          {(isLowBalance || liveWalletAlert?.exhausted) && wallet && (
+            <div
+              className={`rounded-xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                isZeroBalance || liveWalletAlert?.exhausted
+                  ? 'bg-rose-50 border-rose-200 text-rose-950'
+                  : 'bg-amber-50 border-amber-200 text-amber-950'
+              }`}
+            >
+              <div className="flex items-start gap-3">
+                <AlertTriangle
+                  className={`w-5 h-5 shrink-0 mt-0.5 ${
+                    isZeroBalance || liveWalletAlert?.exhausted ? 'text-rose-600' : 'text-amber-600'
+                  }`}
+                />
+                <div className="space-y-0.5 text-xs">
+                  <p className="font-display font-bold text-sm">
+                    {liveWalletAlert?.exhausted && liveWalletAlert?.providerCallId
+                      ? 'Call Ended Automatically — Prepaid Balance Reached $0.00'
+                      : isZeroBalance
+                        ? 'Prepaid Balance Exhausted ($0.00) — Calling, SMS & Number Purchases Paused'
+                        : `Low Prepaid Balance Alert (${balanceDisplay} remaining)`}
+                  </p>
+                  <p className="opacity-90">
+                    {isZeroBalance
+                      ? 'Your account cannot spend more than its prepaid credit. Request a top-up so the administrator can add funds to your balance.'
+                      : `Your balance has reached or dropped below the $${(lowBalanceThresholdCents / 100).toFixed(2)} alert threshold. Request a top-up soon to avoid mid-call cutoffs.`}
+                  </p>
+                  {wallet.topupRequested && (
+                    <p className="font-medium pt-0.5">
+                      Top-up request active for{' '}
+                      <span className="font-mono tabular-nums font-bold">
+                        ${((wallet.topupRequestedAmountCents || 2000) / 100).toFixed(2)}
+                      </span>{' '}
+                      — waiting for balance update.
+                    </p>
+                  )}
+                  {quickTopupMessage && <p className="font-medium pt-0.5">{quickTopupMessage}</p>}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {!wallet.topupRequested && (
+                  <button
+                    type="button"
+                    disabled={quickTopupSubmitting}
+                    onClick={() => void handleQuickRequestTopup()}
+                    className={`h-8 px-3 text-xs font-bold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                      isZeroBalance || liveWalletAlert?.exhausted
+                        ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                        : 'bg-amber-600 hover:bg-amber-700 text-white'
+                    }`}
+                  >
+                    {quickTopupSubmitting ? 'Sending...' : 'Request $20 Top-Up'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('numbers')}
+                  className="h-8 px-3 text-xs font-semibold bg-white border border-[#140f45]/15 text-[#140f45] hover:bg-[#f6f7fc] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  Open Wallet
+                </button>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'dialer' && (
+            <DialerPanel
+              workspace={workspace}
+              providerStatus={providerStatus}
+              ownedNumbers={ownedNumbers}
+              clonedVoices={clonedVoices}
+              onSelectClonedVoice={handleSelectClonedVoice}
+              contacts={contacts}
+              callLogs={callLogs}
+              scripts={scripts}
+              prefillPhone={prefillCall.phone}
+              prefillName={prefillCall.name}
+              onClearPrefill={() => setPrefillCall({ phone: '', name: '' })}
+              lastCallStatus={lastCallStatus}
+              acceptedIncomingCall={acceptedIncomingCall}
+              onClearAcceptedIncoming={() => setAcceptedIncomingCall(null)}
+              onSelectTelephonyProvider={handleSelectTelephonyProvider}
+              switchingTelephony={switchingTelephony}
+              onAutoSetupTelnyx={handleAutoSetupTelnyx}
+              onAttachTelnyxOutboundProfile={handleAttachTelnyxOutboundProfile}
+              settingUpTelnyx={settingUpTelnyx}
+              getToken={getToken}
+              onCreateCallLog={async () => {
+                await fetchWorkspaceData();
+                return crypto.randomUUID();
+              }}
+              onUpdateCallLog={async (callId, patch) => {
+                const token = await getToken();
+                await fetch(`/api/calls/${encodeURIComponent(callId)}/telemetry`, {
+                  method: 'PATCH',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${token}`,
+                  },
+                  body: JSON.stringify(patch),
+                }).catch(() => {});
+                void fetchWorkspaceData();
+              }}
+            />
+          )}
+
+          {activeTab === 'sms' && (
+            <SmsInboxPanel
+              workspace={workspace}
+              currentUserId={user.uid}
+              providerStatus={providerStatus}
+              ownedNumbers={ownedNumbers}
+              rateCard={rateCard}
+              contacts={contacts}
+              messages={smsMessages}
+              prefillPhone={prefillSms.phone}
+              prefillName={prefillSms.name}
+              onClearPrefill={() => setPrefillSms({ phone: '', name: '' })}
+              onSelectTelephonyProvider={handleSelectTelephonyProvider}
+              switchingTelephony={switchingTelephony}
+              getToken={getToken}
+              onRefreshWorkspace={fetchWorkspaceData}
+              onJumpToCall={(phone, name) => {
+                setPrefillCall({ phone, name });
+                setActiveTab('dialer');
+              }}
+            />
+          )}
+
+          {activeTab === 'voice' && (
+            <VoiceStudioPanel
+              isOwner={isOwner}
+              workspace={workspace}
+              wallet={wallet}
+              rateCard={rateCard}
+              providerStatus={providerStatus}
+              clonedVoices={clonedVoices}
+              scripts={scripts}
+              getToken={getToken}
+              onSaveVoiceProfile={async (patch) => {
+                const token = await getToken();
+                const resp = await fetch('/api/workspace/settings', {
+                  method: 'PATCH',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${token}`,
+                  },
+                  body: JSON.stringify(patch),
+                });
+                const data = await readJsonResponse<{ error?: string }>(resp);
+                if (!resp.ok) throw new Error(data.error || 'Could not update settings.');
+                await fetchWorkspaceData();
+              }}
+              onSelectClonedVoice={handleSelectClonedVoice}
+              onDeleteClonedVoice={handleDeleteClonedVoice}
+              onCreateScript={async (sc) => {
+                const token = await getToken();
+                const resp = await fetch('/api/scripts', {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${token}`,
+                  },
+                  body: JSON.stringify(sc),
+                });
+                const data = await readJsonResponse<{ error?: string }>(resp);
+                if (!resp.ok) throw new Error(data.error || 'Could not create script.');
+                await fetchWorkspaceData();
+              }}
+              onDeleteScript={async (scriptId) => {
+                const token = await getToken();
+                const resp = await fetch(`/api/scripts/${encodeURIComponent(scriptId)}`, {
+                  method: 'DELETE',
+                  headers: { Authorization: `Bearer ${token}` },
+                });
+                const data = await readJsonResponse<{ error?: string }>(resp);
+                if (!resp.ok) throw new Error(data.error || 'Could not delete script.');
+                await fetchWorkspaceData();
+              }}
+              onRefreshWorkspace={fetchWorkspaceData}
+            />
+          )}
+
+          {activeTab === 'numbers' && (
+            <NumbersBalancePanel
+              isOwner={isOwner}
+              currentUserId={user.uid}
+              workspace={workspace}
+              providerStatus={providerStatus}
+              ownedNumbers={ownedNumbers}
+              callLogs={callLogs}
+              smsMessages={smsMessages}
+              carrierBalances={carrierBalances}
+              wallet={wallet}
+              usageLedger={usageLedger}
+              notifications={notifications}
+              rateCard={rateCard}
+              allWallets={allWallets}
+              allWorkspaceNumbers={allWorkspaceNumbers}
+              onRefreshBalances={refreshCarrierBalances}
+              onRefreshWorkspace={fetchWorkspaceData}
+              getToken={getToken}
+              onSelectActiveNumber={handleSelectActiveNumber}
+              onReleaseNumber={handleReleaseNumber}
+              onRequestTopup={handleRequestTopup}
+              onMarkNotificationsRead={handleMarkNotificationsRead}
+              onAdminTopup={handleAdminTopup}
+              onAdminSetBalance={handleAdminSetBalance}
+            />
+          )}
+
+          {activeTab === 'contacts' && (
+            <ContactsPanel
+              contacts={contacts}
+              onCreateContact={async (payload) => {
+                const token = await getToken();
+                const resp = await fetch('/api/contacts', {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${token}`,
+                  },
+                  body: JSON.stringify(payload),
+                });
+                const data = await readJsonResponse<{ error?: string }>(resp);
+                if (!resp.ok) throw new Error(data.error || 'Could not save contact.');
+                await fetchWorkspaceData();
+              }}
+              onDeleteContact={async (id) => {
+                const token = await getToken();
+                const resp = await fetch(`/api/contacts/${encodeURIComponent(id)}`, {
+                  method: 'DELETE',
+                  headers: { Authorization: `Bearer ${token}` },
+                });
+                const data = await readJsonResponse<{ error?: string }>(resp);
+                if (!resp.ok) throw new Error(data.error || 'Could not delete contact.');
+                await fetchWorkspaceData();
+              }}
+              onCallContact={(phone, name) => {
+                setPrefillCall({ phone, name });
+                setActiveTab('dialer');
+              }}
+              onSmsContact={(phone, name) => {
+                setPrefillSms({ phone, name });
+                setActiveTab('sms');
+              }}
+            />
+          )}
+
+          {activeTab === 'branding' && (
+            <BrandingSettingsPanel
+              isOwner={isOwner}
+              workspace={workspace}
+              getToken={getToken}
+              onSaved={fetchWorkspaceData}
+            />
+          )}
+
+          {activeTab === 'staff' && (
+            <StaffPanel
+              isOwner={isOwner}
+              currentUid={user.uid}
+              members={members}
+              invites={invites}
+              onInviteStaff={async (email, name) => {
+                const token = await getToken();
+                const resp = await fetch('/api/staff/invite', {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${token}`,
+                  },
+                  body: JSON.stringify({ email, name }),
+                });
+                const data = await readJsonResponse<{ invite?: StaffInvite; error?: string }>(resp);
+                if (!resp.ok) throw new Error(data.error || 'Could not create invite.');
+                await fetchWorkspaceData();
+                return { token: data.invite?.token };
+              }}
+              onRevokeInvite={async (inviteId) => {
+                const token = await getToken();
+                const resp = await fetch(`/api/staff/invites/${encodeURIComponent(inviteId)}/revoke`, {
+                  method: 'POST',
+                  headers: { Authorization: `Bearer ${token}` },
+                });
+                const data = await readJsonResponse<{ error?: string }>(resp);
+                if (!resp.ok) throw new Error(data.error || 'Could not revoke invite.');
+                await fetchWorkspaceData();
+              }}
+              onToggleMemberActive={async (memberId, active) => {
+                const token = await getToken();
+                const resp = await fetch(`/api/staff/members/${encodeURIComponent(memberId)}/active`, {
+                  method: 'PATCH',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${token}`,
+                  },
+                  body: JSON.stringify({ active }),
+                });
+                const data = await readJsonResponse<{ error?: string }>(resp);
+                if (!resp.ok) throw new Error(data.error || 'Could not update member.');
+                await fetchWorkspaceData();
+              }}
+            />
+          )}
+
+          {activeTab === 'stack' && (
+            <StackCostPanel
+              providerStatus={providerStatus}
+              callLogs={callLogs}
+              smsMessages={smsMessages}
+              rateCard={rateCard}
+              onSelectTelephonyProvider={handleSelectTelephonyProvider}
+              switchingTelephony={switchingTelephony}
+              onAutoSetupTelnyx={handleAutoSetupTelnyx}
+              onAttachTelnyxOutboundProfile={handleAttachTelnyxOutboundProfile}
+              onVerifySignalWire={handleVerifySignalWire}
+              onVerifyRvc={handleVerifyRvc}
+              onVerifyDeepgram={handleVerifyDeepgram}
+              settingUpTelnyx={settingUpTelnyx}
+            />
+          )}
+        </main>
+      </div>
+
+      {incomingCall && (
+        <div className="fixed inset-0 z-50 bg-[#140f45]/35 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md glass-auth-card rounded-[24px] p-6 space-y-5">
+            <div className="flex items-start justify-between gap-4">
+              <div className="flex items-center gap-3.5">
+                <div className="w-12 h-12 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center animate-pulse shrink-0">
+                  <PhoneIncoming className="w-6 h-6" />
+                </div>
+                <div>
+                  <span className="text-xs font-bold uppercase tracking-wider text-emerald-700">
+                    Incoming Call · Ringing
+                  </span>
+                  <h3 className="font-display text-lg font-extrabold text-[#140f45] mt-0.5">
+                    {incomingCall.contactName || incomingCall.fromPhone}
+                  </h3>
+                  <p className="text-sm font-mono tabular-nums text-[#4e5478]">
+                    {incomingCall.fromPhone}
+                  </p>
+                </div>
+              </div>
+              <span className="text-xs font-semibold text-[#4e5478] bg-[#f5f6fb] border border-[#140f45]/10 px-2.5 py-1 rounded-lg">
+                {formatCallServerLabel(incomingCall.provider)}
+              </span>
+            </div>
+
+            <div className="text-xs text-[#4e5478] bg-[#f7f8fc] border border-[#140f45]/10 rounded-xl px-3.5 py-2.5">
+              Calling line: <span className="font-mono font-semibold text-[#140f45]">{incomingCall.toPhone || activeLineDisplay}</span> · Answer to talk in <strong className="text-[#140f45]">{workspace?.voiceName || 'My Voice'}</strong>.
+            </div>
+
+            {incomingError && (
+              <div className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2.5 leading-relaxed">
+                {incomingError}
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={handleDeclineIncoming}
+                className="h-11 px-4 inline-flex items-center justify-center gap-2 text-sm font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-xl transition-colors cursor-pointer"
+              >
+                <PhoneOff className="w-4 h-4" />
+                Decline
+              </button>
+              <button
+                type="button"
+                disabled={answeringIncoming}
+                onClick={handleAnswerIncoming}
+                className="h-11 px-4 inline-flex items-center justify-center gap-2 text-sm font-bold text-[#140f45] bg-[#c9ff5c] hover:bg-[#befa4b] border border-[#140f45]/12 disabled:opacity-60 rounded-xl transition-colors cursor-pointer"
+              >
+                <Phone className="w-4 h-4" />
+                {answeringIncoming ? 'Answering...' : 'Answer'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {!incomingCall && ((showNotifPrompt && notifPermission === 'default') || notifFeedback) && (
+        <div className="fixed bottom-5 right-5 z-40 flex flex-col items-end gap-2.5 w-[calc(100vw-2.5rem)] max-w-sm pointer-events-none">
+          {notifFeedback && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="pointer-events-auto w-full bg-[#140f45] text-white rounded-xl shadow-xl px-4 py-3 text-xs flex items-start gap-2.5"
+            >
+              <Bell className="w-4 h-4 text-[#c9ff5c] shrink-0 mt-0.5" />
+              <span className="leading-relaxed flex-1">{notifFeedback}</span>
+              <button
+                type="button"
+                onClick={() => setNotifFeedback('')}
+                className="text-white/60 hover:text-white shrink-0 cursor-pointer"
+                aria-label="Close message"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {showNotifPrompt && notifPermission === 'default' && (
+            <div
+              role="dialog"
+              aria-live="polite"
+              aria-label="Enable browser notifications"
+              className="pointer-events-auto w-full glass-auth-card rounded-2xl p-4 space-y-3"
+            >
+              <div className="flex items-start gap-3">
+                <div
+                  className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${activeTheme.softBg} ${activeTheme.iconText}`}
+                >
+                  <Bell className="w-5 h-5" />
+                </div>
+                <div className="flex-1 min-w-0 space-y-1">
+                  <div className="flex items-start justify-between gap-2">
+                    <h3 className="font-display text-sm font-bold text-[#140f45]">Enable Notifications</h3>
+                    <button
+                      type="button"
+                      onClick={handleDismissNotifPrompt}
+                      className="text-[#7c82a8] hover:text-[#140f45] p-0.5 rounded-md transition-colors cursor-pointer"
+                      aria-label="Dismiss notification prompt"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <p className="text-xs text-[#4e5478] leading-relaxed">
+                    Get instant browser alerts for incoming calls, new SMS messages, and low-balance warnings even when this tab is in the background.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={handleDismissNotifPrompt}
+                  className="h-9 px-3 text-xs font-semibold text-[#4e5478] hover:text-[#140f45] hover:bg-[#f5f6fb] rounded-xl transition-colors cursor-pointer"
+                >
+                  Not now
+                </button>
+                <button
+                  type="button"
+                  disabled={requestingNotif}
+                  onClick={() => void handleEnableBrowserNotifications()}
+                  className={`h-9 px-3.5 text-xs font-bold rounded-xl transition-colors disabled:opacity-60 cursor-pointer ${activeTheme.primaryBg} ${activeTheme.primaryHover} ${activeTheme.primaryText}`}
+                >
+                  {requestingNotif ? 'Requesting...' : 'Allow Notifications'}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

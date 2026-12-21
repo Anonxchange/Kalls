@@ -1,0 +1,37 @@
+services:
+  - type: web
+    name: kall-app
+    runtime: node
+    plan: starter
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PUBLIC_BASE_URL
+        value: https://app.relaytones.com
+      - key: PORTAL_BASE_DOMAIN
+        value: relaytones.com
+      - key: ALLOWED_HOSTS
+        value: www.relaytones.com,app.relaytones.com,fargo.relaytones.com,noviq.relaytones.com,zenvo.relaytones.com
+      - key: TELEPHONY_PROVIDER
+        value: signalwire
+      - key: VITE_SUPABASE_URL
+        sync: false
+      - key: VITE_SUPABASE_ANON_KEY
+        sync: false
+      - key: SEED_VC_WS_URL
+        sync: false
+      - key: SEED_VC_API_KEY
+        sync: false
+      - key: SIGNALWIRE_PROJECT_ID
+        sync: false
+      - key: SIGNALWIRE_API_TOKEN
+        sync: false
+      - key: SIGNALWIRE_SPACE_URL
+        sync: false
+      - key: SIGNALWIRE_FROM_NUMBER
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
