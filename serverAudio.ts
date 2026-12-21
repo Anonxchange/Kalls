@@ -148,6 +148,16 @@ export function resamplePcm16Mono(samples: Int16Array, fromRate: number, toRate:
     }
     return out;
   }
+  if (fromRate === 16000 && toRate === 8000) {
+    // Clean 2:1 anti-aliased box-averaged downsample for smooth 16kHz mic -> 8kHz telephony audio
+    const outLen = Math.floor(samples.length / 2);
+    const out = new Int16Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      const idx = i * 2;
+      out[i] = Math.round((samples[idx] + samples[idx + 1]) / 2);
+    }
+    return out;
+  }
   const ratio = fromRate / toRate;
   const outLen = Math.max(1, Math.floor(samples.length / ratio));
   const out = new Int16Array(outLen);
@@ -313,6 +323,49 @@ export class TwilioStreamPacer {
       offset += 160;
     }
     this.remainder = combined.subarray(offset);
+    this.ensureRunning();
+  }
+
+  /**
+   * Continuous real-time mic passthrough (Normal call):
+   * - Buffers a 60ms (3-frame) jitter cushion before starting drain so 32ms mic frames
+   *   never cause 20ms pacer stop/start jitter.
+   * - Caps queue backlog at 200ms (10 frames) so mic-vs-timer clock drift never accumulates
+   *   lag or bursty fidgeting over long conversations.
+   * - Never injects mid-speech fade dips.
+   */
+  enqueueDirect(mulawBuf: Buffer): void {
+    if (this.stopped || (!this.streamSid && this.provider === 'twilio') || mulawBuf.length === 0) return;
+    if (this.ws.readyState !== this.ws.OPEN) return;
+
+    let inputBuf = mulawBuf;
+    const isColdStart =
+      !this.timer &&
+      this.frameQueue.length === 0 &&
+      this.remainder.length === 0 &&
+      (this.lastSentAtMs === 0 || Date.now() - this.lastSentAtMs > 260);
+    if (isColdStart) {
+      inputBuf = applyMulawEdgeFade(mulawBuf, { fadeInSamples: Math.min(40, mulawBuf.length) });
+    }
+    this.atIdleBoundary = false;
+
+    const combined = this.remainder.length > 0 ? Buffer.concat([this.remainder, inputBuf]) : inputBuf;
+    let offset = 0;
+    while (offset + 160 <= combined.length) {
+      this.frameQueue.push(combined.subarray(offset, offset + 160));
+      offset += 160;
+    }
+    this.remainder = combined.subarray(offset);
+
+    // Smoothly bound clock-drift backlog to <= 10 frames (200ms), trimming to 5 frames (100ms)
+    if (this.frameQueue.length > 10) {
+      this.frameQueue.splice(0, this.frameQueue.length - 5);
+    }
+
+    // Prime 3 frames (60ms) before starting drain from idle so 32ms mic arrivals never starve the 20ms clock
+    if (!this.timer && this.frameQueue.length < 3) {
+      return;
+    }
     this.ensureRunning();
   }
 
