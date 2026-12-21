@@ -1,17 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  AlertCircle,
-  Check,
-  CheckCircle2,
-  Copy,
-  Globe,
-  Image as ImageIcon,
-  Loader2,
-  Palette,
-  Sparkles,
-  Trash2,
-  Upload,
-} from 'lucide-react';
 import type { BrandAccentColor, WorkspaceConfig } from '../types';
 import { readJsonResponse } from '../utils/http';
 import {
@@ -51,11 +38,8 @@ async function resizeImageFileToPngDataUrl(file: File): Promise<string> {
     canvas.width = size;
     canvas.height = size;
     const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      throw new Error('Browser canvas unavailable.');
-    }
+    if (!ctx) throw new Error('Browser canvas unavailable.');
 
-    // Center-crop square fit with clean transparency
     const minSide = Math.min(img.width, img.height);
     const sx = Math.max(0, (img.width - minSide) / 2);
     const sy = Math.max(0, (img.height - minSide) / 2);
@@ -126,16 +110,9 @@ export function BrandingSettingsPanel({
 
   const computedPortalUrl = useMemo(() => {
     if (!normalizedSlug) return workspace?.portalUrl || currentOrigin;
-    if (baseDomain) {
-      return `https://${normalizedSlug}.${baseDomain}`;
-    }
+    if (baseDomain) return `https://${normalizedSlug}.${baseDomain}`;
     return `${currentOrigin}/?portal=${encodeURIComponent(normalizedSlug)}`;
   }, [normalizedSlug, baseDomain, workspace?.portalUrl, currentOrigin]);
-
-  const displaySubdomainHost = useMemo(() => {
-    const slug = normalizedSlug || 'your-name';
-    return baseDomain ? `${slug}.${baseDomain}` : `${slug} (portal link)`;
-  }, [normalizedSlug, baseDomain]);
 
   useEffect(() => {
     if (!isOwner) return;
@@ -163,7 +140,6 @@ export function BrandingSettingsPanel({
         );
         const data = await readJsonResponse<{
           available?: boolean;
-          slug?: string;
           reason?: string;
           previewUrl?: string;
         }>(resp);
@@ -184,9 +160,7 @@ export function BrandingSettingsPanel({
           });
         }
       } catch {
-        if (!cancelled) {
-          setSlugStatus({ state: 'idle', message: '' });
-        }
+        if (!cancelled) setSlugStatus({ state: 'idle', message: '' });
       } finally {
         if (!cancelled) setCheckingSlug(false);
       }
@@ -199,11 +173,8 @@ export function BrandingSettingsPanel({
   }, [normalizedSlug, isOwner, getToken, workspace?.subdomainSlug]);
 
   const theme = getBrandTheme(accentColor);
-  const previewBrandName = brandName.trim() || 'My Voice Studio';
-  const previewTagline =
-    brandTagline.trim() || 'Private Voice Calling, Cloned Voices & Dedicated SMS';
-  const previewGreeting =
-    personalGreeting.trim() || `Sign in to access ${previewBrandName}.`;
+  const previewBrandName = brandName.trim() || 'Relaytone';
+  const previewTagline = brandTagline.trim() || 'Private account isolation';
 
   const handleLogoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -215,7 +186,7 @@ export function BrandingSettingsPanel({
     try {
       const dataUrl = await resizeImageFileToPngDataUrl(file);
       setLogoUrl(dataUrl);
-      setStatusMsg('Logo ready — click Save Personal Branding to apply it across your portal.');
+      setStatusMsg('Logo ready — click Save brand to apply it.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not process logo image.');
     } finally {
@@ -229,7 +200,7 @@ export function BrandingSettingsPanel({
       setCopiedUrl(true);
       setTimeout(() => setCopiedUrl(false), 2000);
     } catch {
-      setErrorMsg('Could not copy link automatically. Please select and copy it manually.');
+      setErrorMsg('Could not copy link automatically.');
     }
   };
 
@@ -241,11 +212,11 @@ export function BrandingSettingsPanel({
 
     const cleanBrand = brandName.trim();
     if (!cleanBrand) {
-      setErrorMsg('Please enter your personal brand or portal name.');
+      setErrorMsg('Please enter your portal or brand name.');
       return;
     }
     if (normalizedSlug && normalizedSlug.length < 3) {
-      setErrorMsg('Your subdomain must be at least 3 characters.');
+      setErrorMsg('Subdomain must be at least 3 characters.');
       return;
     }
     if (slugStatus.state === 'unavailable') {
@@ -272,14 +243,10 @@ export function BrandingSettingsPanel({
         }),
       });
       const data = await readJsonResponse<{ workspace?: WorkspaceConfig; error?: string }>(resp);
-      if (!resp.ok) {
-        throw new Error(data.error || 'Could not save branding settings.');
-      }
+      if (!resp.ok) throw new Error(data.error || 'Could not save branding settings.');
 
       await onSaved();
-      setStatusMsg(
-        'Personal branding & subdomain saved! Your portal header, browser tab, and branded login screen now reflect your identity.',
-      );
+      setStatusMsg('Brand and subdomain saved.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not save personal branding.');
     } finally {
@@ -288,382 +255,182 @@ export function BrandingSettingsPanel({
   };
 
   return (
-    <div className="space-y-6">
-      {statusMsg && (
-        <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-sm text-emerald-950">
-          <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0 text-emerald-700" />
-          <span>{statusMsg}</span>
-        </div>
-      )}
+    <div className="rt-grid">
+      {/* 1. Personal subdomain address — exact HTML .card.s7 */}
+      <section className="rt-card rt-s7">
+        <h3>Personal subdomain address</h3>
 
-      {errorMsg && (
-        <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-950">
-          <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-rose-700" />
-          <span>{errorMsg}</span>
-        </div>
-      )}
+        <label className="block mb-2">
+          <span className="rt-field-label">Subdomain</span>
+          <input
+            type="text"
+            className="rt-input"
+            disabled={!isOwner}
+            value={subdomainSlug}
+            onChange={(e) => setSubdomainSlug(e.target.value.toLowerCase())}
+            placeholder="yourname"
+            maxLength={32}
+          />
+        </label>
 
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        {/* Left: Personal Subdomain & Brand Form */}
-        <form
-          onSubmit={handleSave}
-          className="xl:col-span-7 bg-white border border-[#140f45]/10 rounded-xl p-6 space-y-6"
-        >
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h2 className="text-lg font-semibold text-[#140f45]">
-                My Personal Portal &amp; Subdomain
-              </h2>
-              <p className="text-xs text-[#6a7099] mt-0.5">
-                Customize how your private calling space looks, including your dedicated subdomain address, brand name, logo, and theme color.
-              </p>
-            </div>
-            <Palette className={`w-5 h-5 shrink-0 ${theme.iconText}`} />
+        <p className="rt-m mb-3">
+          {checkingSlug
+            ? 'Checking availability...'
+            : slugStatus.state === 'available'
+              ? `${slugStatus.message} · Managed SSL included`
+              : slugStatus.state === 'unavailable'
+                ? slugStatus.message
+                : 'Managed SSL included'}
+        </p>
+
+        <div className="rt-row rt-row-first">
+          <span className="rt-av">PL</span>
+          <div className="rt-row-who">
+            <b>Your direct portal link</b>
+            <small>{computedPortalUrl}</small>
           </div>
+          <button type="button" className="rt-btn" onClick={() => void handleCopyPortalUrl()}>
+            {copiedUrl ? 'Copied' : 'Copy link'}
+          </button>
+        </div>
+      </section>
 
-          {/* Dedicated Subdomain Address */}
-          <div className="p-4 rounded-xl bg-[#f7f8fc] border border-[#140f45]/10 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <label
-                htmlFor="portal-subdomain-input"
-                className="text-xs font-semibold text-[#1f1a57] flex items-center gap-1.5"
-              >
-                <Globe className="w-3.5 h-3.5 text-[#6a7099]" />
-                Personal Subdomain Address
-              </label>
-              <span className="text-[11px] font-medium text-[#6a7099]">
-                Managed SSL included
-              </span>
-            </div>
+      {/* 2. Live branded login preview — exact HTML .card.s5 */}
+      <section className="rt-card rt-s5">
+        <h3>Live branded login preview</h3>
 
-            <div className="flex items-stretch rounded-lg border border-[#140f45]/14 bg-white overflow-hidden focus-within:ring-2 focus-within:ring-[#5b3df5]/25">
-              <input
-                id="portal-subdomain-input"
-                type="text"
-                disabled={!isOwner}
-                value={subdomainSlug}
-                onChange={(e) => setSubdomainSlug(e.target.value.toLowerCase())}
-                placeholder="alex-voice"
-                maxLength={32}
-                className="flex-1 min-w-0 h-10 px-3 text-sm font-mono text-[#140f45] bg-transparent focus:outline-none disabled:bg-[#f7f8fc]"
-              />
-              <span className="px-3 flex items-center text-xs font-mono text-[#6a7099] bg-[#f2f4fb] border-l border-[#140f45]/10 whitespace-nowrap">
-                {baseDomain ? `.${baseDomain}` : '· private subdomain'}
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex items-center gap-1.5">
-                {checkingSlug ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#6a7099]" />
-                    <span className="text-[#6a7099]">Checking availability...</span>
-                  </>
-                ) : slugStatus.state === 'available' ? (
-                  <>
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
-                    <span className="text-emerald-700 font-medium">{slugStatus.message}</span>
-                  </>
-                ) : slugStatus.state === 'unavailable' ? (
-                  <>
-                    <AlertCircle className="w-3.5 h-3.5 text-rose-700" />
-                    <span className="text-rose-700 font-medium">{slugStatus.message}</span>
-                  </>
-                ) : (
-                  <span className="text-[#6a7099]">
-                    3–32 lowercase letters, numbers, or hyphens.
-                  </span>
-                )}
-              </div>
-            </div>
-
-            {computedPortalUrl && (
-              <div className="pt-2 border-t border-[#140f45]/10 flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <span className="text-[11px] text-[#6a7099] block">Your Direct Portal Link</span>
-                  <span className="text-xs font-mono text-[#1f1a57] break-all">
-                    {computedPortalUrl}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void handleCopyPortalUrl()}
-                  className="h-8 px-3 inline-flex items-center gap-1.5 text-xs font-medium text-[#2d325a] bg-white border border-[#140f45]/14 hover:bg-[#eef0fa] rounded-lg shrink-0"
-                >
-                  {copiedUrl ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-emerald-700" />
-                      Copied
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" />
-                      Copy Link
-                    </>
-                  )}
-                </button>
-              </div>
+        <div className="flex items-center gap-3 mb-2">
+          <span className="rt-av">
+            {isValidRasterLogoDataUrl(logoUrl) ? (
+              <img src={logoUrl} alt={previewBrandName} />
+            ) : (
+              getBrandInitials(previewBrandName)
             )}
+          </span>
+          <div className="min-w-0">
+            <p className="rt-big !m-0 truncate">{previewBrandName}</p>
+            <p className="rt-m truncate">{previewTagline}</p>
           </div>
+        </div>
 
-          {/* Brand Name & Tagline */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-semibold text-[#2d325a] mb-1.5">
-                Portal / Brand Name
-              </label>
+        <label className="block mt-3 mb-3">
+          <span className="rt-field-label">Email</span>
+          <input type="email" className="rt-input" readOnly placeholder="you@company.com" />
+        </label>
+
+        <button
+          type="button"
+          className="rt-btn rt-btn-primary"
+          style={{ backgroundColor: theme.swatchHex, borderColor: theme.swatchHex }}
+        >
+          Sign In
+        </button>
+      </section>
+
+      {/* 3. Portal identity — exact HTML .card.s12 */}
+      <section className="rt-card rt-s12">
+        <h3>Portal identity</h3>
+
+        <form onSubmit={handleSave}>
+          <div className="rt-g">
+            <label className="block">
+              <span className="rt-field-label">Portal or brand name</span>
               <input
                 type="text"
+                className="rt-input"
                 required
                 disabled={!isOwner}
                 maxLength={80}
                 value={brandName}
                 onChange={(e) => setBrandName(e.target.value)}
-                placeholder="Alex Voice Studio"
-                className={`w-full h-10 px-3 text-sm border border-[#140f45]/14 rounded-lg focus:outline-none focus:ring-2 ${theme.ringFocus} disabled:bg-[#f7f8fc]`}
+                placeholder="Relaytone"
               />
-              <p className="text-[11px] text-[#6a7099] mt-1">
-                Shown in the sidebar, browser tab, and your private sign-in page.
-              </p>
-            </div>
+            </label>
 
-            <div>
-              <label className="block text-xs font-semibold text-[#2d325a] mb-1.5">
-                Subtitle / Tagline
-              </label>
+            <label className="block">
+              <span className="rt-field-label">Subtitle or tagline</span>
               <input
                 type="text"
+                className="rt-input"
                 disabled={!isOwner}
                 maxLength={140}
                 value={brandTagline}
                 onChange={(e) => setBrandTagline(e.target.value)}
                 placeholder="Private Voice Calling & SMS Desk"
-                className={`w-full h-10 px-3 text-sm border border-[#140f45]/14 rounded-lg focus:outline-none focus:ring-2 ${theme.ringFocus} disabled:bg-[#f7f8fc]`}
               />
-              <p className="text-[11px] text-[#6a7099] mt-1">
-                Displayed as the headline on your personal sign-in page.
-              </p>
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-[#2d325a] mb-1.5">
-              Personal Welcome Message
             </label>
-            <input
-              type="text"
-              disabled={!isOwner}
-              maxLength={180}
-              value={personalGreeting}
-              onChange={(e) => setPersonalGreeting(e.target.value)}
-              placeholder="Sign in to access your private lines, cloned voices, and messages."
-              className={`w-full h-10 px-3 text-sm border border-[#140f45]/14 rounded-lg focus:outline-none focus:ring-2 ${theme.ringFocus} disabled:bg-[#f7f8fc]`}
-            />
-          </div>
 
-          {/* Logo Upload */}
-          <div className="space-y-2.5">
-            <label className="block text-xs font-semibold text-[#2d325a]">
-              Brand Logo (Optional)
+            <label className="block">
+              <span className="rt-field-label">Personal welcome message</span>
+              <input
+                type="text"
+                className="rt-input"
+                disabled={!isOwner}
+                maxLength={180}
+                value={personalGreeting}
+                onChange={(e) => setPersonalGreeting(e.target.value)}
+                placeholder="Sign in to access your private lines"
+              />
             </label>
-            <div className="flex flex-wrap items-center gap-4">
-              <div className="w-14 h-14 rounded-xl border border-[#140f45]/10 bg-[#f7f8fc] flex items-center justify-center overflow-hidden shrink-0">
-                {isValidRasterLogoDataUrl(logoUrl) ? (
-                  <img
-                    src={logoUrl}
-                    alt={`${previewBrandName} logo`}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <div
-                    className={`w-full h-full flex items-center justify-center font-bold text-base ${theme.badgeBg}`}
-                  >
-                    {getBrandInitials(previewBrandName)}
-                  </div>
-                )}
-              </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  onChange={handleLogoFileChange}
-                  className="hidden"
-                />
-                <button
-                  type="button"
-                  disabled={!isOwner || uploadingLogo}
-                  onClick={() => fileInputRef.current?.click()}
-                  className="h-9 px-3.5 inline-flex items-center gap-1.5 text-xs font-medium text-[#2d325a] bg-white border border-[#140f45]/14 hover:bg-[#f6f7fc] disabled:opacity-50 rounded-lg"
-                >
-                  {uploadingLogo ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Upload className="w-3.5 h-3.5" />
-                  )}
-                  Upload PNG / JPG
-                </button>
-                {logoUrl && (
-                  <button
-                    type="button"
-                    disabled={!isOwner}
-                    onClick={() => setLogoUrl('')}
-                    className="h-9 px-3 inline-flex items-center gap-1.5 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-lg"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    Remove Logo
-                  </button>
-                )}
-              </div>
-            </div>
-            <p className="text-[11px] text-[#6a7099] flex items-center gap-1.5">
-              <ImageIcon className="w-3.5 h-3.5 text-[#858bb3]" />
-              Automatically cropped to 128×128 PNG for crisp sidebar and browser tab icons.
-            </p>
-          </div>
-
-          {/* Accent Color Picker */}
-          <div className="space-y-2.5">
-            <label className="block text-xs font-semibold text-[#2d325a]">
-              Portal Theme Accent
+            <label className="block">
+              <span className="rt-field-label">Brand logo (optional)</span>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                disabled={!isOwner || uploadingLogo}
+                onChange={handleLogoFileChange}
+                className="rt-input"
+              />
             </label>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-              {BRAND_THEME_LIST.map((option) => {
-                const selected = option.id === accentColor;
-                return (
-                  <button
-                    key={option.id}
-                    type="button"
-                    disabled={!isOwner}
-                    onClick={() => setAccentColor(option.id)}
-                    className={`h-10 px-3 rounded-lg border text-xs font-medium flex items-center gap-2.5 transition-all ${
-                      selected
-                        ? 'border-[#140f45] bg-[#f7f8fc] text-[#140f45] ring-1 ring-[#140f45]'
-                        : 'border-[#140f45]/10 bg-white text-[#2d325a] hover:bg-[#f6f7fc]'
-                    }`}
-                  >
-                    <span
-                      className="w-4 h-4 rounded-full shrink-0 border border-[#140f45]/15"
-                      style={{ backgroundColor: option.swatchHex }}
-                    />
-                    <span className="truncate">{option.label}</span>
-                  </button>
-                );
-              })}
-            </div>
+
+            <label className="block">
+              <span className="rt-field-label">Portal theme accent</span>
+              <select
+                className="rt-input"
+                disabled={!isOwner}
+                value={accentColor}
+                onChange={(e) => setAccentColor(e.target.value as BrandAccentColor)}
+              >
+                {BRAND_THEME_LIST.map((option) => (
+                  <option key={option.id} value={option.id}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
           </div>
 
-          <div className="pt-2 border-t border-[#140f45]/[0.07] flex items-center justify-between gap-3">
-            <span className="text-xs text-[#6a7099]">
-              {isOwner
-                ? 'Changes apply immediately across your portal and subdomain login page.'
-                : 'Only the account owner can modify portal branding.'}
-            </span>
+          <div className="rt-bar mt-2">
             <button
               type="submit"
+              className="rt-btn rt-btn-primary"
               disabled={!isOwner || saving || checkingSlug || slugStatus.state === 'unavailable'}
-              className={`h-10 px-5 inline-flex items-center gap-2 text-sm font-bold rounded-xl transition-colors disabled:opacity-50 ${theme.primaryBg} ${theme.primaryHover} ${theme.primaryText}`}
             >
-              {saving ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Sparkles className="w-4 h-4" />
-              )}
-              {saving ? 'Saving...' : 'Save Personal Branding'}
+              {saving ? 'Saving...' : 'Save brand'}
             </button>
+            {logoUrl && (
+              <button
+                type="button"
+                className="rt-btn"
+                disabled={!isOwner}
+                onClick={() => setLogoUrl('')}
+              >
+                Remove logo
+              </button>
+            )}
+            {(statusMsg || errorMsg) && (
+              <span
+                className={`text-xs font-medium ${errorMsg ? 'text-rose-700' : 'text-emerald-700'}`}
+                role="status"
+              >
+                {errorMsg || statusMsg}
+              </span>
+            )}
           </div>
         </form>
-
-        {/* Right: Live White-Label Login & Header Preview */}
-        <div className="xl:col-span-5 space-y-4">
-          <div className="bg-white border border-[#140f45]/10 rounded-xl p-5 space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-semibold text-[#140f45]">
-                  Live Branded Login Preview
-                </h3>
-                <p className="text-xs text-[#6a7099]">
-                  What appears when opening your personal subdomain link.
-                </p>
-              </div>
-              <span className="text-[11px] font-mono text-[#6a7099] bg-[#f2f4fb] px-2 py-1 rounded-md truncate max-w-[180px]">
-                {displaySubdomainHost}
-              </span>
-            </div>
-
-            {/* Simulated Browser Frame */}
-            <div className="rounded-xl border border-[#140f45]/10 bg-[#f7f8fc] overflow-hidden">
-              <div className="px-3 py-2 bg-[#f2f4fb] border-b border-[#140f45]/10 flex items-center gap-2">
-                <div className="flex items-center gap-1">
-                  <span className="w-2.5 h-2.5 rounded-full bg-[#d6daf0]" />
-                  <span className="w-2.5 h-2.5 rounded-full bg-[#d6daf0]" />
-                  <span className="w-2.5 h-2.5 rounded-full bg-[#d6daf0]" />
-                </div>
-                <div className="flex-1 bg-white border border-[#140f45]/10 rounded px-2.5 py-1 text-[11px] font-mono text-[#4e5478] truncate">
-                  {computedPortalUrl}
-                </div>
-              </div>
-
-              <div className="p-5 flex justify-center bg-[#fafbfe] bg-[radial-gradient(60%_50%_at_80%_0%,rgba(91,61,245,0.08),transparent_72%)]">
-                <div className="w-full max-w-xs glass-auth-card rounded-2xl p-5 space-y-4">
-                  <div className="flex items-center gap-2.5">
-                    {isValidRasterLogoDataUrl(logoUrl) ? (
-                      <img
-                        src={logoUrl}
-                        alt={previewBrandName}
-                        className="w-8 h-8 rounded-lg object-cover border border-[#140f45]/10 shrink-0"
-                      />
-                    ) : (
-                      <div
-                        className={`w-8 h-8 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 ${theme.badgeBg}`}
-                      >
-                        {getBrandInitials(previewBrandName)}
-                      </div>
-                    )}
-                    <div className="min-w-0">
-                      <div className="text-sm font-bold text-[#140f45] truncate">
-                        {previewBrandName}
-                      </div>
-                      <div className="text-[11px] font-mono text-[#6a7099] truncate">
-                        {displaySubdomainHost}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="space-y-1">
-                    <div className="text-base font-semibold text-[#140f45] leading-snug">
-                      {previewTagline}
-                    </div>
-                    <p className="text-xs text-[#6a7099] leading-relaxed">{previewGreeting}</p>
-                  </div>
-
-                  <div className="space-y-2">
-                    <div className="h-8 rounded-lg border border-[#140f45]/10 bg-[#f7f8fc] px-2.5 flex items-center text-[11px] text-[#858bb3]">
-                      you@domain.com
-                    </div>
-                    <div className="h-8 rounded-lg border border-[#140f45]/10 bg-[#f7f8fc] px-2.5 flex items-center text-[11px] text-[#858bb3]">
-                      ••••••••••
-                    </div>
-                    <div
-                      className={`h-8 rounded-lg flex items-center justify-center text-xs font-bold ${theme.primaryBg} ${theme.primaryText}`}
-                    >
-                      Sign In
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div className="text-xs text-[#4e5478] bg-[#f7f8fc] border border-[#140f45]/10 rounded-lg p-3.5 space-y-1.5 leading-relaxed">
-              <div className="font-semibold text-[#1f1a57]">Private Account Isolation</div>
-              <p>
-                Your dedicated phone numbers, cloned voices, contacts, SMS threads, call history, and prepaid balance are completely private to your account — no other user can view or access your data.
-              </p>
-            </div>
-          </div>
-        </div>
-      </div>
+      </section>
     </div>
   );
 }

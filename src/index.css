@@ -2988,5 +2988,124 @@ html {
   }
 }
 
+/* Exact HTML Dialer & Utility Primitives matching relaytone-dashboard.html */
+.rt-m {
+  color: var(--rt-mute);
+  font-size: 13px;
+}
 
+.rt-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+}
 
+.rt-g {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  gap: 12px;
+  margin-bottom: 12px;
+  align-items: start;
+}
+
+.rt-keys {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-bottom: 10px;
+  max-width: 300px;
+}
+
+.rt-keys button {
+  height: 52px;
+  border-radius: 13px;
+  border: 1px solid var(--rt-line);
+  background: rgba(255, 255, 255, 0.72);
+  color: var(--rt-ink);
+  font: 700 18px 'Manrope', system-ui, sans-serif;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.rt-keys button:hover {
+  border-color: #c9c0fb;
+  background: #ffffff;
+}
+
+.rt-set {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--rt-line);
+  padding: 10px 0;
+}
+
+.rt-set > span {
+  font-weight: 700;
+  font-size: 13.5px;
+  color: var(--rt-ink);
+}
+
+.rt-details {
+  margin-bottom: 14px;
+}
+
+.rt-details > summary {
+  cursor: pointer;
+  font-weight: 700;
+  font-size: 13.5px;
+  color: var(--rt-vio);
+  margin-bottom: 10px;
+  user-select: none;
+}
+
+.rt-msg {
+  background: rgba(255, 255, 255, 0.78);
+  padding: 9px 13px;
+  border-radius: 13px;
+  max-width: 82%;
+  margin-bottom: 8px;
+  font-size: 13px;
+  color: var(--rt-ink);
+  border: 1px solid var(--rt-line);
+}
+
+.rt-msg-me {
+  background: #ece8fe;
+  margin-left: auto;
+}
+
+.rt-chat {
+  min-height: 360px;
+}
+
+.rt-ask {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.rt-ask input {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+}
+
+.rt-ask-end {
+  margin: auto 0 0;
+  padding-top: 12px;
+}
+
+@media (max-width: 820px) {
+  .rt-ask {
+    flex-wrap: wrap;
+  }
+}

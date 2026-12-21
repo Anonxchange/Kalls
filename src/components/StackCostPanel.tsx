@@ -1,7 +1,6 @@
 import { useMemo, useState } from 'react';
-import { DollarSign } from 'lucide-react';
 import type { BillingRateCard, CallLog, ProviderStatus, SmsMessage } from '../types';
-import { formatCallServerLabel, formatVoiceEngineLabel } from '../utils/serverLabels';
+import { formatVoiceEngineLabel } from '../utils/serverLabels';
 
 interface StackCostPanelProps {
   providerStatus: ProviderStatus | null;
@@ -44,8 +43,6 @@ export function StackCostPanel({
   callLogs,
   smsMessages,
   rateCard,
-  onSelectTelephonyProvider,
-  switchingTelephony,
   onAutoSetupTelnyx,
   onAttachTelnyxOutboundProfile,
   onVerifySignalWire,
@@ -53,25 +50,13 @@ export function StackCostPanel({
   onVerifyDeepgram,
   settingUpTelnyx,
 }: StackCostPanelProps) {
-  const [monthlyMinutes, setMonthlyMinutes] = useState(1500);
-  const [monthlySms, setMonthlySms] = useState(2000);
-  const [telnyxSetupMsg, setTelnyxSetupMsg] = useState<{ tone: 'ok' | 'err'; text: string } | null>(
-    null,
-  );
-  const [signalwireVerifyMsg, setSignalwireVerifyMsg] = useState<{
-    tone: 'ok' | 'err';
-    text: string;
-  } | null>(null);
+  const [monthlyMinutes, setMonthlyMinutes] = useState(800);
+  const [monthlySms, setMonthlySms] = useState(500);
+  const [selectedRegionIdx, setSelectedRegionIdx] = useState(0);
+
+  const [verifyMsg, setVerifyMsg] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [verifyingSignalwire, setVerifyingSignalwire] = useState(false);
-  const [rvcVerifyMsg, setRvcVerifyMsg] = useState<{
-    tone: 'ok' | 'err';
-    text: string;
-  } | null>(null);
   const [verifyingRvc, setVerifyingRvc] = useState(false);
-  const [deepgramVerifyMsg, setDeepgramVerifyMsg] = useState<{
-    tone: 'ok' | 'err';
-    text: string;
-  } | null>(null);
   const [verifyingDeepgram, setVerifyingDeepgram] = useState(false);
   const [telnyxProfileIdInput, setTelnyxProfileIdInput] = useState('');
 
@@ -94,47 +79,42 @@ export function StackCostPanel({
     return [
       {
         name: 'United States & Canada (+1)',
-        fit: 'Local 10DLC SMS + Live Cloned Voice (includes carrier passthrough)',
-        callRate: `$${liveCallUsd.toFixed(2)} / min`,
-        voiceRate: `$${scriptedCallUsd.toFixed(2)} / min scripted`,
-        smsRate: `$${smsUsCaUsd.toFixed(3)} / seg`,
-        didCost: '$2.99 / mo',
+        callRate: `$${liveCallUsd.toFixed(2)}`,
+        voiceRate: `$${scriptedCallUsd.toFixed(2)}`,
+        smsRate: `$${smsUsCaUsd.toFixed(3)}`,
+        didCost: '$2.99',
         monthlyTotal: 2.99 + monthlyMinutes * liveCallUsd + monthlySms * smsUsCaUsd,
       },
       {
         name: 'US / Canada Toll-Free (+1 8xx)',
-        fit: 'High-deliverability nationwide Toll-Free line',
-        callRate: `$${liveCallUsd.toFixed(2)} / min`,
-        voiceRate: `$${scriptedCallUsd.toFixed(2)} / min scripted`,
-        smsRate: `$${smsUsCaUsd.toFixed(3)} / seg`,
-        didCost: '$4.99 / mo',
+        callRate: `$${liveCallUsd.toFixed(2)}`,
+        voiceRate: `$${scriptedCallUsd.toFixed(2)}`,
+        smsRate: `$${smsUsCaUsd.toFixed(3)}`,
+        didCost: '$4.99',
         monthlyTotal: 4.99 + monthlyMinutes * liveCallUsd + monthlySms * smsUsCaUsd,
       },
       {
         name: 'United Kingdom (+44)',
-        fit: 'UK local voice + carrier-rated UK mobile SMS',
-        callRate: `$${liveCallUsd.toFixed(2)} / min`,
-        voiceRate: `$${scriptedCallUsd.toFixed(2)} / min scripted`,
-        smsRate: `$${smsUkUsd.toFixed(3)} / seg`,
-        didCost: '$4.99 / mo',
+        callRate: `$${liveCallUsd.toFixed(2)}`,
+        voiceRate: `$${scriptedCallUsd.toFixed(2)}`,
+        smsRate: `$${smsUkUsd.toFixed(3)}`,
+        didCost: '$4.99',
         monthlyTotal: 4.99 + monthlyMinutes * liveCallUsd + monthlySms * smsUkUsd,
       },
       {
         name: 'Australia (+61)',
-        fit: 'AU local voice + carrier-rated AU mobile SMS',
-        callRate: `$${liveCallUsd.toFixed(2)} / min`,
-        voiceRate: `$${scriptedCallUsd.toFixed(2)} / min scripted`,
-        smsRate: `$${smsAuUsd.toFixed(3)} / seg`,
-        didCost: '$4.99 / mo',
+        callRate: `$${liveCallUsd.toFixed(2)}`,
+        voiceRate: `$${scriptedCallUsd.toFixed(2)}`,
+        smsRate: `$${smsAuUsd.toFixed(3)}`,
+        didCost: '$4.99',
         monthlyTotal: 4.99 + monthlyMinutes * liveCallUsd + monthlySms * smsAuUsd,
       },
       {
         name: 'International Destinations (Global)',
-        fit: 'Cross-border voice & international carrier SMS routes',
-        callRate: `$${liveCallUsd.toFixed(2)} / min`,
-        voiceRate: `$${scriptedCallUsd.toFixed(2)} / min scripted`,
-        smsRate: `$${smsIntlUsd.toFixed(3)} / seg`,
-        didCost: '$4.99 / mo',
+        callRate: `$${liveCallUsd.toFixed(2)}`,
+        voiceRate: `$${scriptedCallUsd.toFixed(2)}`,
+        smsRate: `$${smsIntlUsd.toFixed(3)}`,
+        didCost: '$4.99',
         monthlyTotal: 4.99 + monthlyMinutes * liveCallUsd + monthlySms * smsIntlUsd,
       },
     ];
@@ -149,361 +129,274 @@ export function StackCostPanel({
     monthlySms,
   ]);
 
+  const activeRegion = stackComparisons[selectedRegionIdx] || stackComparisons[0];
+
   return (
-    <div className="space-y-6">
-      <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="bg-white border border-[#140f45]/10 rounded-xl p-5">
-          <p className="text-xs font-medium text-[#6a7099]">Tracked Workspace Spend</p>
-          <p className="text-2xl font-semibold font-mono tabular-nums text-[#140f45] mt-1">
-            ${actualSpendDollars.toFixed(4)}
-          </p>
-          <p className="text-xs text-[#6a7099] mt-1">
-            {callLogs.length} calls · {smsMessages.length} SMS logged
-          </p>
+    <div className="rt-grid">
+      {/* 1. Top 2-KPI strip — exact HTML .card.strip.s12 */}
+      <div className="rt-card rt-strip rt-s12">
+        <div>
+          <small>Tracked workspace spend</small>
+          <p className="rt-big">${actualSpendDollars.toFixed(2)}</p>
         </div>
-        <div className="bg-white border border-[#140f45]/10 rounded-xl p-5 space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs font-medium text-[#6a7099]">Routing Server</p>
-            <span className="px-2 py-0.5 text-[11px] font-medium rounded-md bg-[#f2f4fb] text-[#1f1a57]">
-              Call Server
+        <div>
+          <small>Est. monthly total</small>
+          <p className="rt-big">${activeRegion.monthlyTotal.toFixed(2)}</p>
+        </div>
+      </div>
+
+      {/* 2. Routing — exact HTML .card.s4 */}
+      <section className="rt-card rt-s4">
+        <h3>Routing</h3>
+
+        <label className="block mb-3">
+          <span className="rt-field-label">Call server</span>
+          <select className="rt-input" value="signalwire" disabled>
+            <option value="signalwire">
+              {providerStatus?.signalwireConfigured ? 'SignalWire (Connected)' : 'SignalWire'}
+            </option>
+          </select>
+        </label>
+
+        <div className="mb-3">
+          <div className="rt-row rt-row-first">
+            <div className="rt-row-who">
+              <b>Voice engine</b>
+              <small>
+                {formatVoiceEngineLabel(providerStatus?.activeVoiceProvider || 'gemini-voice-design')}
+              </small>
+            </div>
+            <span className="rt-tag rt-tag-ok">Ready</span>
+          </div>
+          <div className="rt-row">
+            <div className="rt-row-who">
+              <b>Deepgram STT</b>
+              <small>Streaming (~150–300ms)</small>
+            </div>
+            <span className={providerStatus?.deepgramConfigured ? 'rt-tag rt-tag-ok' : 'rt-tag'}>
+              {providerStatus?.deepgramConfigured ? 'Ready' : 'Not set'}
             </span>
           </div>
-          <p className="text-lg font-semibold text-[#140f45]">
-            {providerStatus?.signalwireConfigured
-              ? 'Call Server (Connected)'
-              : 'Call Server (setup required)'}
-          </p>
-          <p className="text-xs text-[#6a7099] leading-relaxed">
-            Call Server:{' '}
-            {providerStatus?.signalwireConfigured
-              ? 'Ready · Dedicated number required per account (buy under Numbers & Balance)'
-              : 'Not set'}
-          </p>
-          {providerStatus?.telnyxSmsConfigured && !providerStatus?.telnyxConnectionIdConfigured && onAutoSetupTelnyx && (
-            <div className="pt-1 space-y-1.5">
+          <div className="rt-row">
+            <div className="rt-row-who">
+              <b>AssemblyAI STT</b>
+              <small>Agent v3 (~250–300ms)</small>
+            </div>
+            <span className={providerStatus?.assemblyaiConfigured ? 'rt-tag rt-tag-ok' : 'rt-tag'}>
+              {providerStatus?.assemblyaiConfigured ? 'Ready' : 'Not set'}
+            </span>
+          </div>
+        </div>
+
+        <div className="rt-bar">
+          {providerStatus?.signalwireConfigured && onVerifySignalWire && (
+            <button
+              type="button"
+              className="rt-btn rt-btn-sm"
+              disabled={verifyingSignalwire}
+              onClick={async () => {
+                setVerifyingSignalwire(true);
+                setVerifyMsg(null);
+                try {
+                  const res = await onVerifySignalWire();
+                  setVerifyMsg(
+                    res.ok
+                      ? { tone: 'ok', text: res.message || 'Call server verified.' }
+                      : { tone: 'err', text: res.error || 'Call server check failed.' },
+                  );
+                } finally {
+                  setVerifyingSignalwire(false);
+                }
+              }}
+            >
+              {verifyingSignalwire ? 'Verifying...' : 'Verify server'}
+            </button>
+          )}
+          {providerStatus?.deepgramConfigured && onVerifyDeepgram && (
+            <button
+              type="button"
+              className="rt-btn rt-btn-sm"
+              disabled={verifyingDeepgram}
+              onClick={async () => {
+                setVerifyingDeepgram(true);
+                setVerifyMsg(null);
+                try {
+                  const res = await onVerifyDeepgram();
+                  setVerifyMsg(
+                    res.ok
+                      ? { tone: 'ok', text: res.message || 'Deepgram STT verified.' }
+                      : { tone: 'err', text: res.error || 'Deepgram check failed.' },
+                  );
+                } finally {
+                  setVerifyingDeepgram(false);
+                }
+              }}
+            >
+              {verifyingDeepgram ? 'Testing...' : 'Verify STT'}
+            </button>
+          )}
+          {(providerStatus?.seedVcConfigured || providerStatus?.rvcConfigured) && onVerifyRvc && (
+            <button
+              type="button"
+              className="rt-btn rt-btn-sm"
+              disabled={verifyingRvc}
+              onClick={async () => {
+                setVerifyingRvc(true);
+                setVerifyMsg(null);
+                try {
+                  const res = await onVerifyRvc();
+                  setVerifyMsg(
+                    res.ok
+                      ? { tone: 'ok', text: res.message || 'Voice worker verified.' }
+                      : { tone: 'err', text: res.error || 'Voice worker check failed.' },
+                  );
+                } finally {
+                  setVerifyingRvc(false);
+                }
+              }}
+            >
+              {verifyingRvc ? 'Testing...' : 'Verify worker'}
+            </button>
+          )}
+          {providerStatus?.telnyxSmsConfigured &&
+            !providerStatus?.telnyxConnectionIdConfigured &&
+            onAutoSetupTelnyx && (
               <button
                 type="button"
+                className="rt-btn rt-btn-sm"
                 disabled={Boolean(settingUpTelnyx)}
                 onClick={async () => {
-                  setTelnyxSetupMsg(null);
                   const res = await onAutoSetupTelnyx();
-                  setTelnyxSetupMsg(
+                  setVerifyMsg(
                     res.ok
-                      ? {
-                          tone: 'ok',
-                          text: res.connectionId
-                            ? `Voice App ready (ID: ${res.connectionId})`
-                            : 'Call Server 1 Voice App linked.',
-                        }
+                      ? { tone: 'ok', text: 'Voice App linked.' }
                       : { tone: 'err', text: res.error || 'Auto-setup failed.' },
                   );
                 }}
-                className="px-2.5 py-1 text-[11px] font-medium bg-[#c9ff5c] text-[#140f45] hover:bg-[#befa4b] font-bold disabled:opacity-50 rounded-md transition-colors"
               >
-                {settingUpTelnyx ? 'Linking Voice App...' : 'Auto-Create & Link Voice App'}
+                Link Voice App
               </button>
-              {telnyxSetupMsg && (
-                <p
-                  className={`text-[11px] ${
-                    telnyxSetupMsg.tone === 'ok' ? 'text-emerald-700' : 'text-rose-700'
-                  }`}
-                >
-                  {telnyxSetupMsg.text}
-                </p>
-              )}
-            </div>
-          )}
-          {providerStatus?.telnyxConfigured &&
-            providerStatus?.telnyxOutboundProfileAssigned === false &&
-            onAttachTelnyxOutboundProfile && (
-              <div className="pt-1 space-y-1.5">
-                <p className="text-[11px] text-amber-800">
-                  Needs Outbound Voice Profile attached to Call Server 1 Voice App:
-                </p>
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="text"
-                    value={telnyxProfileIdInput}
-                    onChange={(e) => setTelnyxProfileIdInput(e.target.value)}
-                    placeholder="Outbound Profile ID (optional)"
-                    className="flex-1 min-w-0 h-7 px-2 text-[11px] font-mono bg-[#f7f8fc] border border-[#140f45]/14 rounded text-[#140f45] focus:outline-none focus:ring-1 focus:ring-[#5b3df5]/25"
-                  />
-                  <button
-                    type="button"
-                    disabled={Boolean(settingUpTelnyx)}
-                    onClick={async () => {
-                      setTelnyxSetupMsg(null);
-                      const res = await onAttachTelnyxOutboundProfile(telnyxProfileIdInput);
-                      if (res.ok) {
-                        setTelnyxProfileIdInput('');
-                        setTelnyxSetupMsg({
-                          tone: 'ok',
-                          text: `Outbound Voice Profile attached (${res.outboundProfileId || 'ready'}).`,
-                        });
-                      } else {
-                        setTelnyxSetupMsg({
-                          tone: 'err',
-                          text: res.error || 'Could not attach Outbound Profile.',
-                        });
-                      }
-                    }}
-                    className="h-7 px-2.5 text-[11px] font-medium bg-[#c9ff5c] text-[#140f45] hover:bg-[#befa4b] font-bold disabled:opacity-50 rounded transition-colors whitespace-nowrap shrink-0"
-                  >
-                    {settingUpTelnyx ? 'Attaching...' : 'Attach Profile'}
-                  </button>
-                </div>
-                {telnyxSetupMsg && (
-                  <p
-                    className={`text-[11px] ${
-                      telnyxSetupMsg.tone === 'ok' ? 'text-emerald-700' : 'text-rose-700'
-                    }`}
-                  >
-                    {telnyxSetupMsg.text}
-                  </p>
-                )}
-              </div>
             )}
-          {providerStatus?.signalwireConfigured && onVerifySignalWire && (
-            <div className="pt-1 space-y-1.5">
+        </div>
+
+        {providerStatus?.telnyxConfigured &&
+          providerStatus?.telnyxOutboundProfileAssigned === false &&
+          onAttachTelnyxOutboundProfile && (
+            <div className="rt-ask mt-3 mb-0">
+              <input
+                type="text"
+                className="rt-input"
+                value={telnyxProfileIdInput}
+                onChange={(e) => setTelnyxProfileIdInput(e.target.value)}
+                placeholder="Outbound Profile ID"
+              />
               <button
                 type="button"
-                disabled={verifyingSignalwire}
+                className="rt-btn rt-btn-sm"
+                disabled={Boolean(settingUpTelnyx)}
                 onClick={async () => {
-                  setVerifyingSignalwire(true);
-                  setSignalwireVerifyMsg(null);
-                  try {
-                    const res = await onVerifySignalWire();
-                    setSignalwireVerifyMsg(
-                      res.ok
-                        ? {
-                            tone: 'ok',
-                            text: res.message || 'Call Server credentials verified.',
-                          }
-                        : {
-                            tone: 'err',
-                            text: res.error || 'Call Server authentication failed.',
-                          },
-                    );
-                  } finally {
-                    setVerifyingSignalwire(false);
-                  }
+                  const res = await onAttachTelnyxOutboundProfile(telnyxProfileIdInput);
+                  if (res.ok) setTelnyxProfileIdInput('');
+                  setVerifyMsg(
+                    res.ok
+                      ? { tone: 'ok', text: 'Outbound profile attached.' }
+                      : { tone: 'err', text: res.error || 'Attach failed.' },
+                  );
                 }}
-                className="px-2.5 py-1 text-[11px] font-medium bg-[#140f45] text-white hover:bg-[#221b69] disabled:opacity-50 rounded-md transition-colors"
               >
-                {verifyingSignalwire ? 'Verifying Call Server...' : 'Verify Call Server'}
+                Attach
               </button>
-              {signalwireVerifyMsg && (
-                <p
-                  className={`text-[11px] leading-relaxed ${
-                    signalwireVerifyMsg.tone === 'ok' ? 'text-emerald-700' : 'text-rose-700'
-                  }`}
-                >
-                  {signalwireVerifyMsg.text}
-                </p>
-              )}
             </div>
           )}
-        </div>
-        <div className="bg-white border border-[#140f45]/10 rounded-xl p-5 space-y-2">
-          <div>
-            <p className="text-xs font-medium text-[#6a7099]">Cloned Voice Engine</p>
-            <p className="text-lg font-semibold text-[#140f45] mt-1">
-              {formatVoiceEngineLabel(providerStatus?.activeVoiceProvider || 'gemini-voice-design')}
-            </p>
-            <p className="text-xs text-[#6a7099] mt-1">
-              {providerStatus?.voiceCloneConfigured
-                ? 'Custom voice cloning active'
-                : 'Standard Voice Engine active until a HD/Ultra key is added'}
-            </p>
-          </div>
-          <div className="pt-2 border-t border-[#140f45]/[0.07] space-y-2">
-            <div className="space-y-1.5">
-              <p className="text-xs text-[#4e5478]">
-                Streaming STT (Deepgram):{' '}
-                <span className="font-medium text-[#140f45]">
-                  {providerStatus?.deepgramConfigured ? 'Ready (~150–300ms)' : 'Not set'}
-                </span>
-              </p>
-              <p className="text-xs text-[#4e5478]">
-                Streaming STT (AssemblyAI):{' '}
-                <span className="font-medium text-[#140f45]">
-                  {providerStatus?.assemblyaiConfigured ? 'Ready (~250–300ms)' : 'Not set'}
-                </span>
-              </p>
-              {providerStatus?.deepgramConfigured && onVerifyDeepgram && (
-                <div className="space-y-1">
-                  <button
-                    type="button"
-                    disabled={verifyingDeepgram}
-                    onClick={async () => {
-                      setVerifyingDeepgram(true);
-                      setDeepgramVerifyMsg(null);
-                      try {
-                        const res = await onVerifyDeepgram();
-                        setDeepgramVerifyMsg(
-                          res.ok
-                            ? {
-                                tone: 'ok',
-                                text: res.message || 'Streaming STT node ready.',
-                              }
-                            : { tone: 'err', text: res.error || 'Streaming STT check failed.' },
-                        );
-                      } finally {
-                        setVerifyingDeepgram(false);
-                      }
-                    }}
-                    className="px-2.5 py-1 text-[11px] font-medium bg-[#c9ff5c] text-[#140f45] hover:bg-[#befa4b] font-bold disabled:opacity-50 rounded-md transition-colors"
-                  >
-                    {verifyingDeepgram ? 'Testing STT...' : 'Verify Streaming STT'}
-                  </button>
-                  {deepgramVerifyMsg && (
-                    <p
-                      className={`text-[11px] leading-relaxed ${
-                        deepgramVerifyMsg.tone === 'ok' ? 'text-emerald-700' : 'text-rose-700'
-                      }`}
-                    >
-                      {deepgramVerifyMsg.text}
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
 
-            <div className="space-y-1.5">
-              <p className="text-xs text-[#4e5478]">
-                Seed-VC / RVC Stream:{' '}
-                <span className="font-medium text-[#140f45]">
-                  {providerStatus?.seedVcConfigured || providerStatus?.rvcConfigured ? 'Ready' : 'Not set'}
-                </span>
-              </p>
-              {(providerStatus?.seedVcConfigured || providerStatus?.rvcConfigured) && onVerifyRvc && (
-                <div className="space-y-1">
-                  <button
-                    type="button"
-                    disabled={verifyingRvc}
-                    onClick={async () => {
-                      setVerifyingRvc(true);
-                      setRvcVerifyMsg(null);
-                      try {
-                        const res = await onVerifyRvc();
-                        setRvcVerifyMsg(
-                          res.ok
-                            ? { tone: 'ok', text: res.message || 'Voice worker WebSocket connected.' }
-                            : { tone: 'err', text: res.error || 'Voice worker connection failed.' },
-                        );
-                      } finally {
-                        setVerifyingRvc(false);
-                      }
-                    }}
-                    className="px-2.5 py-1 text-[11px] font-medium bg-[#140f45] text-white hover:bg-[#221b69] disabled:opacity-50 rounded-md transition-colors"
-                  >
-                    {verifyingRvc ? 'Testing Voice Worker...' : 'Verify Voice Worker'}
-                  </button>
-                  {rvcVerifyMsg && (
-                    <p
-                      className={`text-[11px] leading-relaxed ${
-                        rvcVerifyMsg.tone === 'ok' ? 'text-emerald-700' : 'text-rose-700'
-                      }`}
-                    >
-                      {rvcVerifyMsg.text}
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
+        {verifyMsg && (
+          <p
+            className={`text-xs font-medium mt-2 ${
+              verifyMsg.tone === 'ok' ? 'text-emerald-700' : 'text-rose-700'
+            }`}
+          >
+            {verifyMsg.text}
+          </p>
+        )}
       </section>
 
-      <section className="bg-white border border-[#140f45]/10 rounded-xl p-6 space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div>
-            <h2 className="text-lg font-semibold text-[#140f45] flex items-center gap-2">
-              <DollarSign className="w-4 h-4 text-[#5b3df5]" />
-              Call Server Rate Card &amp; Monthly Estimator
-            </h2>
-            <p className="text-sm text-[#6a7099]">
-              Live wallet rates including Call Server carrier fees and platform margin. Custom voice cloning includes{' '}
-              <span className="font-medium text-[#1f1a57]">{freeVoiceCloneLimit} free voices</span>{' '}
-              outside default presets, then{' '}
-              <span className="font-mono font-medium text-[#1f1a57]">${voiceCloneExtraUsd.toFixed(3)}/clone</span>.
-            </p>
-          </div>
-        </div>
+      {/* 3. Estimate — exact HTML .card.s4 */}
+      <section className="rt-card rt-s4">
+        <h3>Estimate</h3>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 p-4 rounded-xl bg-[#f7f8fc] border border-[#140f45]/10">
-          <div>
-            <div className="flex justify-between text-sm mb-2">
-              <span className="font-medium text-[#2d325a]">Monthly Call Minutes</span>
-              <span className="font-mono tabular-nums font-semibold text-[#140f45]">
-                {monthlyMinutes.toLocaleString()} min
-              </span>
+        <label className="block mb-3">
+          <span className="rt-field-label">Monthly call minutes</span>
+          <input
+            type="number"
+            min={0}
+            step={50}
+            className="rt-input"
+            value={monthlyMinutes}
+            onChange={(e) => setMonthlyMinutes(Math.max(0, Number(e.target.value) || 0))}
+          />
+        </label>
+
+        <label className="block mb-3">
+          <span className="rt-field-label">Monthly SMS segments</span>
+          <input
+            type="number"
+            min={0}
+            step={50}
+            className="rt-input"
+            value={monthlySms}
+            onChange={(e) => setMonthlySms(Math.max(0, Number(e.target.value) || 0))}
+          />
+        </label>
+
+        <p className="rt-m">
+          Includes {freeVoiceCloneLimit} free custom voices, then ${voiceCloneExtraUsd.toFixed(3)} per extra clone.
+        </p>
+      </section>
+
+      {/* 4. Rates by region — exact HTML .card.s4 */}
+      <section className="rt-card rt-s4">
+        <h3>Rates by region</h3>
+
+        <label className="block mb-3">
+          <span className="rt-field-label">Region or route</span>
+          <select
+            className="rt-input"
+            value={selectedRegionIdx}
+            onChange={(e) => setSelectedRegionIdx(Number(e.target.value))}
+          >
+            {stackComparisons.map((r, i) => (
+              <option key={r.name} value={i}>
+                {r.name}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <div>
+          <div className="rt-row rt-row-first">
+            <span className="rt-av">LV</span>
+            <div className="rt-row-who">
+              <b>Live voice</b>
+              <small>Per minute</small>
             </div>
-            <input
-              type="range"
-              min={100}
-              max={10000}
-              step={100}
-              value={monthlyMinutes}
-              onChange={(e) => setMonthlyMinutes(Number(e.target.value))}
-              className="w-full accent-teal-700"
-            />
+            <span className="text-sm font-mono tabular-nums font-bold">{activeRegion.callRate}</span>
           </div>
-
-          <div>
-            <div className="flex justify-between text-sm mb-2">
-              <span className="font-medium text-[#2d325a]">Monthly SMS Segments</span>
-              <span className="font-mono tabular-nums font-semibold text-[#140f45]">
-                {monthlySms.toLocaleString()} seg
-              </span>
+          <div className="rt-row">
+            <span className="rt-av">SS</span>
+            <div className="rt-row-who">
+              <b>SMS segment</b>
+              <small>Per segment</small>
             </div>
-            <input
-              type="range"
-              min={100}
-              max={20000}
-              step={100}
-              value={monthlySms}
-              onChange={(e) => setMonthlySms(Number(e.target.value))}
-              className="w-full accent-teal-700"
-            />
+            <span className="text-sm font-mono tabular-nums font-bold">{activeRegion.smsRate}</span>
           </div>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-[#140f45]/10 text-xs font-medium text-[#6a7099]">
-                <th className="py-2.5 pr-4">Region / Route</th>
-                <th className="py-2.5 px-4">Live Voice</th>
-                <th className="py-2.5 px-4">SMS Segment</th>
-                <th className="py-2.5 px-4">Number Rental</th>
-                <th className="py-2.5 pl-4 text-right">Est. Monthly Total</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#140f45]/[0.07] text-sm">
-              {stackComparisons.map((row, idx) => (
-                <tr key={row.name} className={idx === 0 ? 'bg-[#5b3df5]/[0.05]' : ''}>
-                  <td className="py-3 pr-4">
-                    <div className="font-medium text-[#140f45]">{row.name}</div>
-                    <div className="text-xs text-[#6a7099]">{row.fit}</div>
-                  </td>
-                  <td className="py-3 px-4 font-mono tabular-nums text-[#2d325a] whitespace-nowrap">
-                    <div>{row.callRate}</div>
-                    <div className="text-[11px] text-[#6a7099]">{row.voiceRate}</div>
-                  </td>
-                  <td className="py-3 px-4 font-mono tabular-nums text-[#2d325a] whitespace-nowrap">
-                    {row.smsRate}
-                  </td>
-                  <td className="py-3 px-4 font-mono tabular-nums text-[#2d325a] whitespace-nowrap">
-                    {row.didCost}
-                  </td>
-                  <td className="py-3 pl-4 text-right font-mono tabular-nums font-semibold text-[#140f45] whitespace-nowrap">
-                    ${row.monthlyTotal.toFixed(2)} / mo
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <div className="rt-row">
+            <span className="rt-av">NR</span>
+            <div className="rt-row-who">
+              <b>Number rental</b>
+              <small>Per month</small>
+            </div>
+            <span className="text-sm font-mono tabular-nums font-bold">{activeRegion.didCost}</span>
+          </div>
         </div>
       </section>
     </div>

@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { UserPlus, ShieldCheck, Ban, CheckCircle2, AlertCircle, Copy, Check } from 'lucide-react';
 import type { StaffInvite, WorkspaceMember } from '../types';
+import { getContactPortraitUrl, getPersonInitials } from './DashboardIcons';
 
 interface StaffPanelProps {
   isOwner: boolean;
@@ -38,20 +38,21 @@ export function StaffPanel({
     }
   };
 
-  const handleInvite = async () => {
+  const handleInvite = async (e: React.FormEvent) => {
+    e.preventDefault();
     setErrorMsg('');
     setSuccessMsg('');
-    if (!email.trim() || !email.includes('@') || !name.trim()) {
-      setErrorMsg('Enter both the staff member’s email address and full name.');
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setErrorMsg('Enter a valid email address.');
       return;
     }
+    const resolvedName = name.trim() || cleanEmail.split('@')[0];
     setInviting(true);
     try {
-      const res = await onInviteStaff(email.trim().toLowerCase(), name.trim());
-      const tokenNote = res?.token ? ` Share invite token: ${res.token}` : '';
-      setSuccessMsg(
-        `Invite created for ${email.trim().toLowerCase()}. They can sign in with Email or Google and paste their invite token.${tokenNote}`,
-      );
+      const res = await onInviteStaff(cleanEmail, resolvedName);
+      const tokenNote = res?.token ? ` Token: ${res.token}` : '';
+      setSuccessMsg(`Invite created for ${cleanEmail}.${tokenNote}`);
       setEmail('');
       setName('');
     } catch (err) {
@@ -61,156 +62,134 @@ export function StaffPanel({
     }
   };
 
+  const pendingAndPastInvites = isOwner ? invites : [];
+
   return (
-    <div className="space-y-6">
-      {isOwner && (
-        <section className="bg-white border border-[#140f45]/10 rounded-xl p-6 space-y-4">
+    <div className="rt-grid">
+      {/* Left: Staff & invites — exact HTML .card.s8 */}
+      <section className={`rt-card ${isOwner ? 'rt-s8' : 'rt-s12'}`}>
+        <h3>Staff</h3>
+
+        {members.length === 0 && pendingAndPastInvites.length === 0 ? (
+          <p className="rt-m">No team members yet.</p>
+        ) : (
           <div>
-            <h2 className="text-lg font-semibold text-[#140f45]">Invite Staff Member</h2>
-            <p className="text-sm text-[#6a7099]">
-              Create a team invite by email. Your teammate can sign in with Email/Password or Google and enter the invite token to join.
-            </p>
-          </div>
-
-          {errorMsg && (
-            <div className="flex items-center gap-2 text-sm text-rose-700">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{errorMsg}</span>
-            </div>
-          )}
-          {successMsg && (
-            <div className="flex items-center gap-2 text-sm text-emerald-700 break-all">
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>{successMsg}</span>
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <input
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Staff name (e.g. Jordan Lee)"
-              className="h-10 px-3 text-sm bg-white border border-[#140f45]/10 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/25"
-            />
-            <input
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="staff@yourcompany.com"
-              className="h-10 px-3 text-sm bg-white border border-[#140f45]/10 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/25"
-            />
-            <button
-              type="button"
-              onClick={handleInvite}
-              disabled={inviting}
-              className="h-10 px-4 inline-flex items-center justify-center gap-2 text-sm font-medium text-[#140f45] bg-[#c9ff5c] hover:bg-[#befa4b] font-bold disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
-            >
-              <UserPlus className="w-4 h-4" />
-              {inviting ? 'Inviting...' : 'Create Staff Invite'}
-            </button>
-          </div>
-        </section>
-      )}
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <section className="bg-white border border-[#140f45]/10 rounded-xl overflow-hidden">
-          <div className="p-4 sm:px-6 border-b border-[#140f45]/10">
-            <h3 className="text-base font-semibold text-[#140f45]">Active Team Seats ({members.length})</h3>
-          </div>
-          <div className="divide-y divide-[#140f45]/[0.07]">
-            {members.map((m) => (
-              <div key={m.id} className="p-4 sm:px-6 flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-medium text-[#140f45] truncate">{m.displayName}</span>
-                    <span className="text-xs text-[#6a7099]">· {m.role}</span>
-                  </div>
-                  <p className="text-xs text-[#6a7099] truncate">{m.email}</p>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <span
-                    className={`inline-flex items-center gap-1 text-xs font-medium ${
-                      m.active ? 'text-emerald-700' : 'text-[#858bb3]'
-                    }`}
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                    {m.active ? 'Active' : 'Suspended'}
+            {members.map((m, idx) => {
+              const portrait = getContactPortraitUrl(m.displayName);
+              const isSelf = m.uid === currentUid;
+              return (
+                <div key={m.id} className={idx === 0 ? 'rt-row rt-row-first' : 'rt-row'}>
+                  <span className="rt-av">
+                    {portrait ? (
+                      <img src={portrait} alt={m.displayName} />
+                    ) : (
+                      getPersonInitials(m.displayName)
+                    )}
                   </span>
-                  {isOwner && m.uid !== currentUid && (
-                    <button
-                      type="button"
-                      onClick={() => onToggleMemberActive(m.id, !m.active)}
-                      className="h-8 px-2.5 text-xs font-medium text-[#2d325a] bg-[#f2f4fb] hover:bg-[#e4e7f5] rounded-md whitespace-nowrap"
-                    >
-                      {m.active ? 'Suspend' : 'Restore'}
-                    </button>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {isOwner && (
-          <section className="bg-white border border-[#140f45]/10 rounded-xl overflow-hidden">
-            <div className="p-4 sm:px-6 border-b border-[#140f45]/10">
-              <h3 className="text-base font-semibold text-[#140f45]">Pending & Past Invites ({invites.length})</h3>
-            </div>
-            {invites.length === 0 ? (
-              <div className="p-8 text-center text-sm text-[#6a7099]">
-                No staff invitations yet. Add an email above to grant staff access.
-              </div>
-            ) : (
-              <div className="divide-y divide-[#140f45]/[0.07]">
-                {invites.map((inv) => (
-                  <div key={inv.id} className="p-4 sm:px-6 flex items-center justify-between gap-3">
-                    <div className="min-w-0 space-y-1">
-                      <p className="text-sm font-medium text-[#140f45] truncate">{inv.name}</p>
-                      <p className="text-xs text-[#6a7099] truncate">
-                        {inv.email} · {inv.status}
-                      </p>
-                      {inv.status === 'pending' && inv.token && (
-                        <div className="flex items-center gap-1.5 text-[11px] font-mono text-[#4e5478]">
-                          <span className="truncate max-w-[190px]">Token: {inv.token}</span>
-                          <button
-                            type="button"
-                            onClick={() => void handleCopyToken(inv.id, inv.token!)}
-                            className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] bg-[#f2f4fb] hover:bg-[#e4e7f5] rounded text-[#2d325a]"
-                            title="Copy invite token"
-                          >
-                            {copiedId === inv.id ? (
-                              <>
-                                <Check className="w-3 h-3 text-emerald-700" />
-                                Copied
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="w-3 h-3" />
-                                Copy
-                              </>
-                            )}
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                    {inv.status === 'pending' && (
+                  <div className="rt-row-who">
+                    <b>{isSelf ? `${m.displayName} (You)` : m.displayName}</b>
+                    <small>
+                      {m.email} · {m.active ? (m.role === 'owner' ? 'Full access' : 'Active') : 'Suspended'}
+                    </small>
+                  </div>
+                  <div className="rt-bar">
+                    <span className={m.active ? 'rt-tag' : 'rt-tag rt-tag-warn'}>
+                      {m.role === 'owner' ? 'Owner' : m.active ? 'Staff' : 'Suspended'}
+                    </span>
+                    {isOwner && !isSelf && (
                       <button
                         type="button"
-                        onClick={() => onRevokeInvite(inv.id)}
-                        className="h-8 px-2.5 inline-flex items-center gap-1 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-md whitespace-nowrap shrink-0"
+                        className="rt-btn rt-btn-sm"
+                        onClick={() => void onToggleMemberActive(m.id, !m.active)}
                       >
-                        <Ban className="w-3 h-3" />
-                        Revoke
+                        {m.active ? 'Suspend' : 'Restore'}
                       </button>
                     )}
                   </div>
-                ))}
-              </div>
-            )}
-          </section>
+                </div>
+              );
+            })}
+
+            {pendingAndPastInvites.map((inv, idx) => {
+              const portrait = getContactPortraitUrl(inv.name);
+              const isFirstOverall = members.length === 0 && idx === 0;
+              return (
+                <div key={inv.id} className={isFirstOverall ? 'rt-row rt-row-first' : 'rt-row'}>
+                  <span className="rt-av">
+                    {portrait ? <img src={portrait} alt={inv.name} /> : getPersonInitials(inv.name)}
+                  </span>
+                  <div className="rt-row-who">
+                    <b>{inv.name}</b>
+                    <small>
+                      {inv.email} · {inv.status === 'pending' ? 'Invite link' : inv.status}
+                    </small>
+                  </div>
+                  {inv.status === 'pending' ? (
+                    <div className="rt-bar">
+                      {inv.token && (
+                        <button
+                          type="button"
+                          className="rt-btn"
+                          onClick={() => void handleCopyToken(inv.id, inv.token!)}
+                        >
+                          {copiedId === inv.id ? 'Copied' : 'Copy'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="rt-btn"
+                        onClick={() => void onRevokeInvite(inv.id)}
+                      >
+                        Revoke
+                      </button>
+                    </div>
+                  ) : (
+                    <span className="rt-tag">{inv.status}</span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         )}
-      </div>
+      </section>
+
+      {/* Right: Invite staff member — exact HTML .card.s4 */}
+      {isOwner && (
+        <section className="rt-card rt-s4">
+          <h3>Invite staff member</h3>
+
+          <form onSubmit={handleInvite} className="space-y-3">
+            <label className="block">
+              <span className="rt-field-label">Full name</span>
+              <input
+                type="text"
+                className="rt-input"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Jordan Lee"
+              />
+            </label>
+
+            <label className="block">
+              <span className="rt-field-label">Email</span>
+              <input
+                type="email"
+                className="rt-input"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="name@company.com"
+              />
+            </label>
+
+            {errorMsg && <p className="text-xs text-rose-700 font-medium">{errorMsg}</p>}
+            {successMsg && <p className="text-xs text-emerald-700 font-medium break-all">{successMsg}</p>}
+
+            <button type="submit" className="rt-btn rt-btn-primary" disabled={inviting}>
+              {inviting ? 'Sending...' : 'Send invite'}
+            </button>
+          </form>
+        </section>
+      )}
     </div>
   );
 }

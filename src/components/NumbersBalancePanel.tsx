@@ -1,14 +1,4 @@
 import { useMemo, useState } from 'react';
-import {
-  AlertCircle,
-  Bell,
-  CheckCircle2,
-  CreditCard,
-  Phone,
-  Search,
-  ShoppingBag,
-  Trash2,
-} from 'lucide-react';
 import type {
   AvailablePhoneNumber,
   BillingRateCard,
@@ -25,6 +15,7 @@ import type {
 } from '../types';
 import { readJsonResponse } from '../utils/http';
 import { formatCallServerLabel } from '../utils/serverLabels';
+import { getPersonInitials } from './DashboardIcons';
 
 interface NumbersBalancePanelProps {
   isOwner: boolean;
@@ -91,19 +82,19 @@ function formatTimestamp(iso?: string | null): string {
 function formatLedgerType(eventType: UsageLedgerEntry['eventType']): string {
   switch (eventType) {
     case 'topup':
-      return 'Top-Up';
+      return 'Funds added';
     case 'call':
-      return 'Voice Call';
+      return 'Voice call';
     case 'sms':
-      return 'SMS';
+      return 'SMS message';
     case 'number_purchase':
-      return 'Number Buy';
+      return 'Number purchase';
     case 'voice_tts':
-      return 'Voice Clone / AI';
+      return 'Voice clone / AI';
     case 'refund':
       return 'Refund';
     case 'adjustment':
-      return 'DB Adjust';
+      return 'Balance update';
     default:
       return eventType;
   }
@@ -119,7 +110,6 @@ export function NumbersBalancePanel({
   wallet,
   usageLedger,
   notifications,
-  rateCard,
   onRefreshWorkspace,
   getToken,
   onSelectActiveNumber,
@@ -133,6 +123,7 @@ export function NumbersBalancePanel({
   const [numberType, setNumberType] = useState<'local' | 'tollfree'>('local');
   const [areaCode, setAreaCode] = useState('');
   const [contains, setContains] = useState('');
+  const [historyTab, setHistoryTab] = useState<'history' | 'alerts'>('history');
 
   const [searchingNumbers, setSearchingNumbers] = useState(false);
   const [searchResults, setSearchResults] = useState<AvailablePhoneNumber[]>([]);
@@ -159,33 +150,13 @@ export function NumbersBalancePanel({
 
   const walletBalanceCents = wallet?.balanceCents ?? workspace?.balanceCents ?? 0;
   const hasToppedUp = (wallet?.totalToppedUpCents ?? 0) > 0;
-  const lowThresholdCents = wallet?.lowBalanceThresholdCents ?? rateCard?.lowBalanceThresholdCents ?? 400;
-  const isZeroBalance = walletBalanceCents <= 0;
-  const isLowBalance = walletBalanceCents <= lowThresholdCents;
-  const liveCallRateCents = rateCard?.liveCallCentsPerMin ?? 8;
-  const smsRateCents = rateCard?.smsCentsUsCa ?? rateCard?.smsCentsPerSegment ?? 1.2;
-  const smsUkRateCents = rateCard?.smsCentsUk ?? 5.5;
-  const smsAuRateCents = rateCard?.smsCentsAu ?? 6.8;
-  const smsIntlRateCents = rateCard?.smsCentsIntl ?? 8.5;
-  const freeVoiceCloneLimit = rateCard?.freeVoiceCloneLimit ?? 5;
-  const voiceCloneExtraCents = rateCard?.voiceCloneExtraCents ?? 0.4;
-  const exactBalanceCents =
-    typeof wallet?.balanceUsd === 'number' && Number.isFinite(wallet.balanceUsd)
-      ? wallet.balanceUsd * 100
-      : walletBalanceCents;
-  const estRemainingLiveMins = Math.floor(exactBalanceCents / Math.max(0.1, liveCallRateCents));
-  const estRemainingSms = Math.floor(exactBalanceCents / Math.max(0.1, smsRateCents));
   const activeCallerId = workspace?.phoneNumber || '';
 
   const trackedUsageCents = useMemo(() => {
     const callCents = callLogs.reduce((sum, c) => sum + (Number(c.estimatedCostCents) || 0), 0);
     const smsCents = smsMessages.reduce((sum, s) => sum + (Number(s.costCents) || 0), 0);
-    const numbersMonthlyCents = activeOwnedNumbers.reduce(
-      (sum, n) => sum + (Number(n.monthlyCostCents) || 0),
-      0,
-    );
-    return { callCents, smsCents, numbersMonthlyCents };
-  }, [callLogs, smsMessages, activeOwnedNumbers]);
+    return callCents + smsCents;
+  }, [callLogs, smsMessages]);
 
   const handleSubmitTopupRequest = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -200,9 +171,7 @@ export function NumbersBalancePanel({
     try {
       const amountCents = Math.round(parsedUsd * 100);
       await onRequestTopup(amountCents, topupNote.trim());
-      setStatusMsg(
-        `Top-up request for ${formatUsd(amountCents)} submitted. Your balance will update automatically once credited.`,
-      );
+      setStatusMsg(`Top-up request for ${formatUsd(amountCents)} submitted.`);
       setTopupNote('');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not submit top-up request.');
@@ -236,15 +205,10 @@ export function NumbersBalancePanel({
         message?: string;
         error?: string;
       }>(resp);
-      if (!resp.ok) {
-        throw new Error(data.error || 'Could not search available numbers.');
-      }
+      if (!resp.ok) throw new Error(data.error || 'Could not search available numbers.');
       setSearchResults(data.results || []);
       if ((data.results || []).length === 0) {
-        setStatusMsg(
-          data.message ||
-            'No matching numbers found for this country. Try clearing the area code or digits filter.',
-        );
+        setStatusMsg(data.message || 'No matching numbers found. Try clearing filters.');
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Number search failed.');
@@ -258,13 +222,13 @@ export function NumbersBalancePanel({
     setStatusMsg('');
     if (!hasToppedUp) {
       setErrorMsg(
-        `Top up required: You must top up your account before buying ${item.phoneNumber} (${formatUsd(item.monthlyCostCents)}). Use "Request a Balance Top-Up" above first.`,
+        `Top up your balance before buying ${item.phoneNumber} (${formatUsd(item.monthlyCostCents)}).`,
       );
       return;
     }
     if (walletBalanceCents < item.monthlyCostCents) {
       setErrorMsg(
-        `Insufficient balance (${formatUsd(walletBalanceCents)}) to buy ${item.phoneNumber} (${formatUsd(item.monthlyCostCents)}). Request a top-up above first.`,
+        `Insufficient balance (${formatUsd(walletBalanceCents)}) to buy ${item.phoneNumber} (${formatUsd(item.monthlyCostCents)}).`,
       );
       return;
     }
@@ -292,15 +256,10 @@ export function NumbersBalancePanel({
       if (!resp.ok || !data.phoneNumber) {
         throw new Error(data.error || 'Could not purchase phone number.');
       }
-
       await onRefreshWorkspace?.();
       setSearchResults((prev) => prev.filter((n) => n.phoneNumber !== item.phoneNumber));
-      const newBal =
-        typeof data.walletBalanceCents === 'number'
-          ? ` Remaining balance: ${formatUsd(data.walletBalanceCents)}.`
-          : '';
       setStatusMsg(
-        `Purchased ${data.phoneNumber} on ${formatCallServerLabel(data.provider || item.provider)} as your dedicated number.${newBal}`,
+        `Purchased ${data.phoneNumber} on ${formatCallServerLabel(data.provider || item.provider)}.`,
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Number purchase failed.');
@@ -310,563 +269,351 @@ export function NumbersBalancePanel({
   };
 
   return (
-    <div className="space-y-6">
-      {statusMsg && (
-        <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-sm text-emerald-950">
-          <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0 text-emerald-700" />
-          <span>{statusMsg}</span>
+    <div className="rt-grid">
+      {/* 1. Top KPI strip — exact HTML .card.strip.s12 */}
+      <div className="rt-card rt-strip rt-s12">
+        <div>
+          <small>Available credit</small>
+          <p className="rt-big">{formatWalletUsd(wallet?.balanceUsd, walletBalanceCents)}</p>
         </div>
-      )}
-
-      {errorMsg && (
-        <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-950">
-          <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-rose-700" />
-          <span>{errorMsg}</span>
+        <div>
+          <small>Active caller ID</small>
+          <p className="rt-big" style={{ fontSize: '19px', lineHeight: '34px' }}>
+            {activeCallerId || 'No number yet'}
+          </p>
         </div>
-      )}
-
-      {/* Row 1: Personal Prepaid Wallet + Notifications */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <section className="lg:col-span-7 bg-white border border-[#140f45]/10 rounded-xl p-6 space-y-5">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h2 className="text-lg font-semibold text-[#140f45]">My Prepaid Balance &amp; Usage</h2>
-              <p className="text-xs text-[#6a7099] mt-0.5">
-                API usage is metered in real time. Hard cap stops calling, SMS, and purchases at $0.00.
-              </p>
-            </div>
-            <CreditCard className="w-5 h-5 text-[#5b3df5] shrink-0" />
-          </div>
-
-          <div
-            className={`p-4 rounded-xl border flex flex-wrap items-baseline justify-between gap-4 ${
-              isZeroBalance
-                ? 'bg-rose-50 border-rose-200'
-                : isLowBalance
-                  ? 'bg-amber-50 border-amber-200'
-                  : 'bg-[#f7f8fc] border-[#140f45]/10'
-            }`}
-          >
-            <div>
-              <span className="text-xs font-medium text-[#4e5478]">Available Credit</span>
-              <div
-                className={`text-3xl font-bold tracking-tight font-mono tabular-nums mt-0.5 ${
-                  isZeroBalance
-                    ? 'text-rose-700'
-                    : isLowBalance
-                      ? 'text-amber-800'
-                      : 'text-[#140f45]'
-                }`}
-              >
-                {formatWalletUsd(wallet?.balanceUsd, walletBalanceCents)}
-              </div>
-              <div className="text-xs text-[#4e5478] mt-1 font-mono tabular-nums">
-                Alert threshold: {formatUsd(lowThresholdCents)} · ~{estRemainingLiveMins} min call or ~{estRemainingSms} US/CA SMS left
-              </div>
-            </div>
-            <div className="text-right">
-              <span className="text-xs text-[#6a7099]">My Active Caller ID</span>
-              <div className="text-sm font-mono tabular-nums font-semibold text-[#140f45] mt-0.5">
-                {activeCallerId || 'No number bought yet'}
-              </div>
-              <div className="text-[11px] text-[#6a7099] mt-0.5 font-mono tabular-nums">
-                Call {formatUsd(liveCallRateCents)}/min · SMS {formatUsd(smsRateCents)} US/CA ({formatUsd(smsUkRateCents)} UK / {formatUsd(smsAuRateCents)} AU / {formatUsd(smsIntlRateCents)} Intl)
-              </div>
-              <div className="text-[11px] text-[#6a7099] font-mono tabular-nums">
-                Voice clone: {freeVoiceCloneLimit} free, then {formatUsd(voiceCloneExtraCents)}/clone
-              </div>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
-            <div className="p-3 rounded-lg border border-[#140f45]/10">
-              <div className="text-[#6a7099]">Total Topped Up</div>
-              <div className="font-mono tabular-nums font-semibold text-[#140f45] mt-0.5">
-                {formatUsd(wallet?.totalToppedUpCents ?? 0)}
-              </div>
-            </div>
-            <div className="p-3 rounded-lg border border-[#140f45]/10">
-              <div className="text-[#6a7099]">Total API Spend</div>
-              <div className="font-mono tabular-nums font-semibold text-[#140f45] mt-0.5">
-                {formatUsd(wallet?.totalSpentCents ?? trackedUsageCents.callCents + trackedUsageCents.smsCents)}
-              </div>
-            </div>
-            <div className="p-3 rounded-lg border border-[#140f45]/10">
-              <div className="text-[#6a7099]">My Numbers</div>
-              <div className="font-mono tabular-nums font-semibold text-[#140f45] mt-0.5">
-                {activeOwnedNumbers.length} ({formatUsd(trackedUsageCents.numbersMonthlyCents)}/mo)
-              </div>
-            </div>
-            <div className="p-3 rounded-lg border border-[#140f45]/10">
-              <div className="text-[#6a7099]">Top-Up Status</div>
-              <div
-                className={`font-semibold mt-0.5 ${
-                  wallet?.topupRequested ? 'text-amber-700' : 'text-[#1f1a57]'
-                }`}
-              >
-                {wallet?.topupRequested
-                  ? `Requested ${formatUsd(wallet.topupRequestedAmountCents || 2000)}`
-                  : 'None pending'}
-              </div>
-            </div>
-          </div>
-
-          <form
-            onSubmit={handleSubmitTopupRequest}
-            className="pt-4 border-t border-[#140f45]/10 space-y-3"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-semibold text-[#140f45]">Request a Balance Top-Up</h3>
-                <p className="text-xs text-[#6a7099]">
-                  Notify the administrator when you want funds added to your prepaid balance.
-                </p>
-              </div>
-              <div className="flex items-center gap-1.5">
-                {(['10', '20', '50', '100'] as const).map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => setTopupAmountUsd(preset)}
-                    className={`h-7 px-2.5 text-xs font-mono tabular-nums font-medium rounded-md border transition-colors ${
-                      topupAmountUsd === preset
-                        ? 'bg-[#5b3df5]/[0.07] border-[#5b3df5]/30 text-[#4327d1]'
-                        : 'bg-white border-[#140f45]/10 text-[#2d325a] hover:bg-[#f6f7fc]'
-                    }`}
-                  >
-                    ${preset}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-              <div className="sm:col-span-3">
-                <label className="block text-[11px] font-medium text-[#4e5478] mb-1">
-                  Amount (USD)
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  step="1"
-                  value={topupAmountUsd}
-                  onChange={(e) => setTopupAmountUsd(e.target.value)}
-                  className="w-full h-9 px-2.5 text-sm font-mono tabular-nums bg-white border border-[#140f45]/10 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/25"
-                />
-              </div>
-              <div className="sm:col-span-6">
-                <label className="block text-[11px] font-medium text-[#4e5478] mb-1">
-                  Note (optional)
-                </label>
-                <input
-                  type="text"
-                  value={topupNote}
-                  onChange={(e) => setTopupNote(e.target.value)}
-                  placeholder="e.g. Paid via transfer, please add $20"
-                  className="w-full h-9 px-2.5 text-sm bg-white border border-[#140f45]/10 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/25"
-                />
-              </div>
-              <div className="sm:col-span-3 flex items-end">
-                <button
-                  type="submit"
-                  disabled={submittingTopupRequest}
-                  className="w-full h-9 px-3 text-xs font-semibold text-[#140f45] bg-[#c9ff5c] hover:bg-[#befa4b] font-bold disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
-                >
-                  {submittingTopupRequest ? 'Sending...' : 'Request Top-Up'}
-                </button>
-              </div>
-            </div>
-          </form>
-        </section>
-
-        {/* Alerts & Notifications */}
-        <section className="lg:col-span-5 bg-white border border-[#140f45]/10 rounded-xl p-6 space-y-4">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <h2 className="text-lg font-semibold text-[#140f45]">Balance Alerts</h2>
-              <p className="text-xs text-[#6a7099] mt-0.5">
-                Automatic notifications at {formatUsd(lowThresholdCents)}, $0.00, and top-ups.
-              </p>
-            </div>
-            {unreadNotifications.length > 0 && (
-              <button
-                type="button"
-                onClick={() => void onMarkNotificationsRead()}
-                className="h-8 px-2.5 text-xs font-medium text-[#2d325a] bg-[#f2f4fb] hover:bg-[#e4e7f5] rounded-lg whitespace-nowrap shrink-0"
-              >
-                Mark all read
-              </button>
-            )}
-          </div>
-
-          {notifications.length === 0 ? (
-            <div className="py-10 px-4 text-center border border-dashed border-[#140f45]/10 rounded-xl space-y-1.5">
-              <Bell className="w-5 h-5 text-[#858bb3] mx-auto" />
-              <p className="text-sm font-medium text-[#2d325a]">No alerts yet</p>
-              <p className="text-xs text-[#6a7099]">
-                You will be notified here and in the header whenever your balance reaches{' '}
-                {formatUsd(lowThresholdCents)} or receives a top-up.
-              </p>
-            </div>
-          ) : (
-            <div className="divide-y divide-[#140f45]/[0.07] max-h-[320px] overflow-y-auto -mx-2 px-2">
-              {notifications.slice(0, 12).map((n) => (
-                <div
-                  key={n.id}
-                  className={`py-3 space-y-1 ${n.read ? 'opacity-75' : ''}`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span
-                      className={`text-xs font-semibold ${
-                        n.kind === 'zero_balance'
-                          ? 'text-rose-700'
-                          : n.kind === 'low_balance' || n.kind === 'topup_request'
-                            ? 'text-amber-800'
-                            : n.kind === 'topup_completed'
-                              ? 'text-emerald-700'
-                              : 'text-[#140f45]'
-                      }`}
-                    >
-                      {n.title}
-                    </span>
-                    <span className="text-[11px] font-mono tabular-nums text-[#858bb3] shrink-0">
-                      {formatTimestamp(n.createdAt)}
-                    </span>
-                  </div>
-                  <p className="text-xs text-[#4e5478] leading-relaxed">{n.message}</p>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
+        <div>
+          <small>Total topped up</small>
+          <p className="rt-big">{formatUsd(wallet?.totalToppedUpCents ?? 0)}</p>
+        </div>
+        <div>
+          <small>Total API spend</small>
+          <p className="rt-big">{formatUsd(wallet?.totalSpentCents ?? trackedUsageCents)}</p>
+        </div>
       </div>
 
-      {/* Section 2: User's Own Purchased Phone Numbers */}
-      <section className="bg-white border border-[#140f45]/10 rounded-xl p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-semibold text-[#140f45]">My Dedicated Phone Numbers</h2>
-            <p className="text-xs text-[#6a7099] mt-0.5">
-              Each user owns and calls from their own purchased numbers. Inbound calls and SMS route directly to the owner.
-            </p>
-          </div>
+      {(statusMsg || errorMsg) && (
+        <div className="rt-s12">
+          <p
+            className={`text-xs font-medium ${errorMsg ? 'text-rose-700' : 'text-emerald-700'}`}
+            role="status"
+          >
+            {errorMsg || statusMsg}
+          </p>
         </div>
+      )}
+
+      {/* 2. My dedicated phone numbers — exact HTML .card.s8 */}
+      <section className="rt-card rt-s8">
+        <h3>My dedicated phone numbers</h3>
 
         {activeOwnedNumbers.length === 0 ? (
-          <div className="py-8 text-center text-sm text-[#6a7099] border border-dashed border-[#140f45]/10 rounded-xl">
-            You have not bought a phone number yet. Search live inventory below and purchase your own line using your prepaid balance.
-          </div>
+          <p className="rt-m">
+            You have not bought a phone number yet. Search live inventory below to purchase your line.
+          </p>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-[#140f45]/10 text-xs font-medium text-[#6a7099]">
-                  <th className="py-2.5 pr-4">Phone Number</th>
-                  <th className="py-2.5 pr-4">Call Server</th>
-                  <th className="py-2.5 pr-4">Capabilities</th>
-                  <th className="py-2.5 pr-4">Monthly</th>
-                  <th className="py-2.5 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#140f45]/[0.07] text-sm">
-                {activeOwnedNumbers.map((num) => {
-                  const isActiveLine = workspace?.phoneNumber === num.phoneNumber;
-                  const canManage = isOwner || !num.ownerUserId || num.ownerUserId === currentUserId;
-                  return (
-                    <tr key={num.id}>
-                      <td className="py-3 pr-4">
-                        <div className="font-mono tabular-nums font-medium text-[#140f45]">
-                          {num.phoneNumber}
-                        </div>
-                        {num.friendlyName && (
-                          <div className="text-xs text-[#6a7099]">{num.friendlyName}</div>
-                        )}
-                      </td>
-                      <td className="py-3 pr-4 text-[#2d325a]">
-                        {formatCallServerLabel(num.telephonyProvider)}
-                      </td>
-                      <td className="py-3 pr-4 text-xs text-[#4e5478]">
-                        {[num.voiceEnabled ? 'Voice' : null, num.smsEnabled ? 'SMS' : null]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </td>
-                      <td className="py-3 pr-4 font-mono tabular-nums text-[#2d325a]">
-                        {formatUsd(num.monthlyCostCents)}/mo
-                      </td>
-                      <td className="py-3 text-right space-x-2 whitespace-nowrap">
-                        {isActiveLine ? (
-                          <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 px-2.5 py-1 bg-emerald-50 border border-emerald-200 rounded-lg">
-                            <Phone className="w-3 h-3" />
-                            Active Line
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void onSelectActiveNumber(num.phoneNumber, num.telephonyProvider)
-                            }
-                            className="h-8 px-3 text-xs font-medium text-[#4327d1] bg-[#5b3df5]/[0.07] hover:bg-[#5b3df5]/[0.13] border border-[#5b3df5]/22 rounded-lg transition-colors whitespace-nowrap"
-                          >
-                            Set Active Line
-                          </button>
-                        )}
-                        {canManage && (
-                          <button
-                            type="button"
-                            onClick={() => void onReleaseNumber(num.id, num.phoneNumber)}
-                            title="Release this number"
-                            className="p-1.5 text-[#858bb3] hover:text-rose-700 rounded-md transition-colors align-middle"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+          <div>
+            {activeOwnedNumbers.map((num, idx) => {
+              const isActiveLine = workspace?.phoneNumber === num.phoneNumber;
+              const canManage = isOwner || !num.ownerUserId || num.ownerUserId === currentUserId;
+              const caps = [num.voiceEnabled ? 'voice' : null, num.smsEnabled ? 'SMS' : null]
+                .filter(Boolean)
+                .join(' and ');
+              return (
+                <div key={num.id} className={idx === 0 ? 'rt-row rt-row-first' : 'rt-row'}>
+                  <span className="rt-av">#</span>
+                  <div className="rt-row-who">
+                    <b>{num.phoneNumber}</b>
+                    <small>
+                      {num.friendlyName ? `${num.friendlyName}, ` : ''}
+                      {caps ? `${caps}, ` : ''}
+                      {formatUsd(num.monthlyCostCents)}/mo
+                    </small>
+                  </div>
+                  <div className="rt-bar">
+                    {isActiveLine ? (
+                      <span className="rt-tag rt-tag-ok">Active line</span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="rt-btn"
+                        onClick={() =>
+                          void onSelectActiveNumber(num.phoneNumber, num.telephonyProvider)
+                        }
+                      >
+                        Set active line
+                      </button>
+                    )}
+                    {canManage && (
+                      <button
+                        type="button"
+                        className="rt-btn rt-btn-sm"
+                        onClick={() => void onReleaseNumber(num.id, num.phoneNumber)}
+                      >
+                        Release
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </section>
 
-      {/* Section 3: Buy a Dedicated Call Server Number (Available to Every User Using Their Prepaid Balance) */}
-      <section className="bg-white border border-[#140f45]/10 rounded-xl p-6 space-y-5">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-semibold text-[#140f45]">Buy Your Own Call Server Number</h2>
-            <p className="text-xs text-[#6a7099] mt-0.5">
-              Standard local numbers: $2.99/mo · Toll-free &amp; $1+ numbers: $4.99/mo · Available balance: {formatUsd(walletBalanceCents)}.
-            </p>
-          </div>
-          <ShoppingBag className="w-5 h-5 text-[#5b3df5] shrink-0" />
-        </div>
+      {/* 3. Request a balance top-up — exact HTML .card.s4 */}
+      <section className="rt-card rt-s4">
+        <h3>Request a balance top-up</h3>
 
-        {!hasToppedUp && (
-          <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950">
-            <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-amber-700" />
-            <span>
-              <strong>Top-up required before buying:</strong> You can browse available Call Server numbers below, but your account must be topped up before you can purchase a number.
+        <form onSubmit={handleSubmitTopupRequest} className="space-y-3">
+          <label className="block">
+            <span className="rt-field-label">Amount (USD)</span>
+            <input
+              type="number"
+              min={1}
+              step="1"
+              className="rt-input"
+              value={topupAmountUsd}
+              onChange={(e) => setTopupAmountUsd(e.target.value)}
+              placeholder="20"
+            />
+          </label>
+
+          <label className="block">
+            <span className="rt-field-label">Note</span>
+            <input
+              type="text"
+              className="rt-input"
+              value={topupNote}
+              onChange={(e) => setTopupNote(e.target.value)}
+              placeholder="Optional"
+            />
+          </label>
+
+          <button type="submit" className="rt-btn rt-btn-primary" disabled={submittingTopupRequest}>
+            {submittingTopupRequest ? 'Sending...' : 'Send request'}
+          </button>
+        </form>
+
+        <div className="mt-4">
+          <div className="rt-row rt-row-first">
+            <span className="rt-av">TU</span>
+            <div className="rt-row-who">
+              <b>Top-up status</b>
+              <small>
+                {wallet?.topupRequested
+                  ? `${formatUsd(wallet.topupRequestedAmountCents || 2000)}${wallet.topupRequestedAt ? `, ${formatTimestamp(wallet.topupRequestedAt)}` : ''}`
+                  : 'No pending request'}
+              </small>
+            </div>
+            <span className={wallet?.topupRequested ? 'rt-tag rt-tag-warn' : 'rt-tag'}>
+              {wallet?.topupRequested ? 'Pending' : 'Ready'}
             </span>
           </div>
-        )}
+        </div>
+      </section>
 
-        <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
-          <div className="sm:col-span-2">
-            <label className="block text-xs font-medium text-[#4e5478] mb-1.5">Provider</label>
-            <div className="w-full h-10 px-2.5 text-sm font-medium text-[#140f45] bg-[#f7f8fc] border border-[#140f45]/10 rounded-lg flex items-center">
-              Call Server
-            </div>
-          </div>
-
-          <div className="sm:col-span-2">
-            <label className="block text-xs font-medium text-[#4e5478] mb-1.5">Country</label>
-            <select
-              value={country}
-              onChange={(e) => {
-                const next = e.target.value;
-                setCountry(next);
-                setSearchResults([]);
-                setStatusMsg('');
-                setErrorMsg('');
-                if (next !== 'US' && next !== 'CA') {
-                  setRegionFilter('');
-                }
-              }}
-              className="w-full h-10 px-2.5 text-sm bg-white border border-[#140f45]/10 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/25"
-            >
-              <option value="US">US (+1)</option>
-              <option value="CA">CA (+1)</option>
-              <option value="GB">UK (+44)</option>
-              <option value="AU">AU (+61)</option>
-            </select>
-          </div>
-
-          <div className="sm:col-span-2">
-            <label className="block text-xs font-medium text-[#4e5478] mb-1.5">State / Region</label>
-            <input
-              type="text"
-              value={supportsStateRegion ? regionFilter : ''}
-              disabled={!supportsStateRegion}
-              onChange={(e) =>
-                setRegionFilter(e.target.value.replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 2))
-              }
-              placeholder={supportsStateRegion ? 'All (e.g. NY, TX)' : 'US / CA only'}
-              className="w-full h-10 px-2.5 text-sm font-mono uppercase bg-white border border-[#140f45]/10 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/25 disabled:bg-[#f7f8fc] disabled:text-[#9fa6cc]"
-            />
-          </div>
-
-          <div className="sm:col-span-2">
-            <label className="block text-xs font-medium text-[#4e5478] mb-1.5">Number Type</label>
-            <select
-              value={numberType}
-              onChange={(e) => {
-                setNumberType(e.target.value as 'local' | 'tollfree');
-                setSearchResults([]);
-              }}
-              className="w-full h-10 px-2.5 text-sm bg-white border border-[#140f45]/10 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/25"
-            >
-              <option value="local">Local</option>
-              <option value="tollfree">Toll-Free</option>
-            </select>
-          </div>
-
-          <div className="sm:col-span-2">
-            <label className="block text-xs font-medium text-[#4e5478] mb-1.5">Area Code</label>
-            <input
-              type="text"
-              value={areaCode}
-              onChange={(e) => setAreaCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-              placeholder={
-                country === 'GB'
-                  ? 'e.g. 20'
-                  : country === 'AU'
-                    ? 'e.g. 2'
-                    : country === 'CA'
-                      ? 'e.g. 416'
-                      : 'e.g. 415'
-              }
-              className="w-full h-10 px-2.5 text-sm font-mono tabular-nums bg-white border border-[#140f45]/10 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/25"
-            />
-          </div>
-
-          <div className="sm:col-span-2">
-            <label className="block text-xs font-medium text-[#4e5478] mb-1.5">Contains</label>
-            <input
-              type="text"
-              value={contains}
-              onChange={(e) => setContains(e.target.value.slice(0, 12))}
-              placeholder="555 or WORD"
-              className="w-full h-10 px-2.5 text-sm bg-white border border-[#140f45]/10 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/25"
-            />
-          </div>
-
-          <div className="sm:col-span-12 flex justify-end">
+      {/* 4. Balance alerts and history — exact HTML .card.s8 */}
+      <section className="rt-card rt-s8">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+          <h3 className="!mb-0">Balance alerts and history</h3>
+          <div className="rt-tabs">
             <button
               type="button"
-              disabled={searchingNumbers}
-              onClick={() => void handleSearchNumbers()}
-              className="h-10 px-5 inline-flex items-center justify-center gap-1.5 text-sm font-medium text-[#140f45] bg-[#c9ff5c] hover:bg-[#befa4b] font-bold disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className={historyTab === 'history' ? 'on' : ''}
+              onClick={() => setHistoryTab('history')}
             >
-              <Search className="w-4 h-4" />
-              {searchingNumbers ? 'Searching Live Inventory...' : 'Search Live Numbers'}
+              History
+            </button>
+            <button
+              type="button"
+              className={historyTab === 'alerts' ? 'on' : ''}
+              onClick={() => setHistoryTab('alerts')}
+            >
+              Alerts{unreadNotifications.length ? ` (${unreadNotifications.length})` : ''}
             </button>
           </div>
         </div>
 
-        {searchResults.length > 0 && (
-          <div className="overflow-x-auto border-t border-[#140f45]/[0.07] pt-3">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-[#140f45]/10 text-xs font-medium text-[#6a7099]">
-                  <th className="py-2.5 pr-4">Available Number</th>
-                  <th className="py-2.5 pr-4">Region</th>
-                  <th className="py-2.5 pr-4">Features</th>
-                  <th className="py-2.5 pr-4">Cost</th>
-                  <th className="py-2.5 text-right">Purchase</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#140f45]/[0.07] text-sm">
-                {searchResults.map((item) => {
-                  const canAfford = hasToppedUp && walletBalanceCents >= item.monthlyCostCents;
-                  return (
-                    <tr key={item.phoneNumber}>
-                      <td className="py-3 pr-4 font-mono tabular-nums font-semibold text-[#140f45]">
-                        {item.phoneNumber}
-                      </td>
-                      <td className="py-3 pr-4 text-[#4e5478]">{item.region}</td>
-                      <td className="py-3 pr-4 text-xs text-[#4e5478]">
-                        {[item.voiceEnabled ? 'Voice' : null, item.smsEnabled ? 'SMS' : null]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </td>
-                      <td className="py-3 pr-4 font-mono tabular-nums text-[#2d325a]">
-                        {formatUsd(item.monthlyCostCents)}/mo
-                      </td>
-                      <td className="py-3 text-right">
-                        <button
-                          type="button"
-                          disabled={!canAfford || buyingPhone === item.phoneNumber}
-                          onClick={() => void handlePurchase(item)}
-                          title={
-                            !hasToppedUp
-                              ? 'Top up your account before buying a phone number'
-                              : canAfford
-                                ? `Buy ${item.phoneNumber} for ${formatUsd(item.monthlyCostCents)}`
-                                : 'Top up your prepaid balance to buy this number'
-                          }
-                          className="h-8 px-3.5 inline-flex items-center gap-1.5 text-xs font-semibold text-white bg-[#140f45] hover:bg-[#221b69] shadow-2xs disabled:opacity-45 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                        >
-                          {buyingPhone === item.phoneNumber
-                            ? 'Purchasing...'
-                            : !hasToppedUp
-                              ? 'Top Up Required'
-                              : canAfford
-                                ? 'Buy Number'
-                                : 'Insufficient Balance'}
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-
-      {/* Section 4: Usage & Balance Ledger */}
-      <section className="bg-white border border-[#140f45]/10 rounded-xl p-6 space-y-4">
-        <div>
-          <h2 className="text-lg font-semibold text-[#140f45]">Usage &amp; Transaction Ledger</h2>
-          <p className="text-xs text-[#6a7099] mt-0.5">
-            Every top-up, number purchase, SMS segment, and metered call minute deducted from your balance.
-          </p>
+        <div className="mb-3 max-h-[340px] overflow-y-auto">
+          {historyTab === 'history' ? (
+            usageLedger.length === 0 ? (
+              <p className="rt-m">No balance transactions recorded yet.</p>
+            ) : (
+              usageLedger.slice(0, 20).map((entry, idx) => {
+                const isCredit = entry.amountCents >= 0;
+                const title = formatLedgerType(entry.eventType);
+                return (
+                  <div key={entry.id} className={idx === 0 ? 'rt-row rt-row-first' : 'rt-row'}>
+                    <span className="rt-av">{getPersonInitials(title)}</span>
+                    <div className="rt-row-who">
+                      <b>{entry.description || title}</b>
+                      <small>{formatTimestamp(entry.createdAt)}</small>
+                    </div>
+                    <span
+                      className={`text-sm font-mono tabular-nums font-bold ${
+                        isCredit ? 'text-emerald-700' : 'text-[var(--rt-ink)]'
+                      }`}
+                    >
+                      {isCredit ? `+${formatUsd(entry.amountCents)}` : formatUsd(entry.amountCents)}
+                    </span>
+                  </div>
+                );
+              })
+            )
+          ) : notifications.length === 0 ? (
+            <p className="rt-m">No alerts yet.</p>
+          ) : (
+            notifications.slice(0, 15).map((n, idx) => (
+              <div
+                key={n.id}
+                className={`${idx === 0 ? 'rt-row rt-row-first' : 'rt-row'} ${n.read ? 'opacity-70' : ''}`}
+              >
+                <span className="rt-av">{getPersonInitials(n.title)}</span>
+                <div className="rt-row-who">
+                  <b>{n.title}</b>
+                  <small>
+                    {n.message} · {formatTimestamp(n.createdAt)}
+                  </small>
+                </div>
+              </div>
+            ))
+          )}
         </div>
 
-        {usageLedger.length === 0 ? (
-          <div className="py-8 text-center text-sm text-[#6a7099] border border-dashed border-[#140f45]/10 rounded-xl">
-            No balance transactions recorded yet.
+        <div className="mt-auto pt-2">
+          <button
+            type="button"
+            className="rt-btn"
+            disabled={unreadNotifications.length === 0}
+            onClick={() => void onMarkNotificationsRead()}
+          >
+            Mark all read
+          </button>
+        </div>
+      </section>
+
+      {/* 5. Buy your own number — exact HTML .card.s4 */}
+      <section className="rt-card rt-s4">
+        <h3>Buy your own number</h3>
+
+        <div className="space-y-3">
+          <label className="block">
+            <span className="rt-field-label">Provider</span>
+            <select className="rt-input" value={carrier} disabled>
+              <option value="signalwire">SignalWire</option>
+            </select>
+          </label>
+
+          <div className="rt-g">
+            <label className="block">
+              <span className="rt-field-label">Country</span>
+              <select
+                className="rt-input"
+                value={country}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setCountry(next);
+                  setSearchResults([]);
+                  if (next !== 'US' && next !== 'CA') setRegionFilter('');
+                }}
+              >
+                <option value="US">US (+1)</option>
+                <option value="CA">CA (+1)</option>
+                <option value="GB">UK (+44)</option>
+                <option value="AU">AU (+61)</option>
+              </select>
+            </label>
+
+            <label className="block">
+              <span className="rt-field-label">Type</span>
+              <select
+                className="rt-input"
+                value={numberType}
+                onChange={(e) => {
+                  setNumberType(e.target.value as 'local' | 'tollfree');
+                  setSearchResults([]);
+                }}
+              >
+                <option value="local">Local</option>
+                <option value="tollfree">Toll-Free</option>
+              </select>
+            </label>
           </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-[#140f45]/10 text-xs font-medium text-[#6a7099]">
-                  <th className="py-2.5 pr-4">Date</th>
-                  <th className="py-2.5 pr-4">Type</th>
-                  <th className="py-2.5 pr-4">Description</th>
-                  <th className="py-2.5 pr-4 text-right">Amount</th>
-                  <th className="py-2.5 text-right">Balance After</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#140f45]/[0.07] text-sm">
-                {usageLedger.map((entry) => {
-                  const isCredit = entry.amountCents >= 0;
-                  return (
-                    <tr key={entry.id}>
-                      <td className="py-2.5 pr-4 text-xs font-mono tabular-nums text-[#6a7099] whitespace-nowrap">
-                        {formatTimestamp(entry.createdAt)}
-                      </td>
-                      <td className="py-2.5 pr-4 text-xs font-medium text-[#2d325a] whitespace-nowrap">
-                        {formatLedgerType(entry.eventType)}
-                      </td>
-                      <td className="py-2.5 pr-4 text-xs text-[#4e5478]">{entry.description || '—'}</td>
-                      <td
-                        className={`py-2.5 pr-4 text-right font-mono tabular-nums font-semibold whitespace-nowrap ${
-                          isCredit ? 'text-emerald-700' : 'text-[#140f45]'
-                        }`}
-                      >
-                        {isCredit ? `+${formatUsd(entry.amountCents)}` : formatUsd(entry.amountCents)}
-                      </td>
-                      <td className="py-2.5 text-right font-mono tabular-nums text-[#4e5478] whitespace-nowrap">
-                        {formatUsd(entry.balanceAfterCents)}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+
+          <div className="rt-g">
+            <label className="block">
+              <span className="rt-field-label">Area code</span>
+              <input
+                type="text"
+                className="rt-input"
+                value={areaCode}
+                onChange={(e) => setAreaCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder={country === 'GB' ? '20' : country === 'AU' ? '2' : '415'}
+              />
+            </label>
+
+            <label className="block">
+              <span className="rt-field-label">{supportsStateRegion ? 'State' : 'Contains'}</span>
+              {supportsStateRegion ? (
+                <input
+                  type="text"
+                  className="rt-input"
+                  value={regionFilter}
+                  onChange={(e) =>
+                    setRegionFilter(e.target.value.replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 2))
+                  }
+                  placeholder="NY, TX"
+                />
+              ) : (
+                <input
+                  type="text"
+                  className="rt-input"
+                  value={contains}
+                  onChange={(e) => setContains(e.target.value.slice(0, 12))}
+                  placeholder="Optional"
+                />
+              )}
+            </label>
+          </div>
+
+          <button
+            type="button"
+            className="rt-btn rt-btn-primary"
+            disabled={searchingNumbers}
+            onClick={() => void handleSearchNumbers()}
+          >
+            {searchingNumbers ? 'Searching...' : 'Search numbers'}
+          </button>
+        </div>
+
+        {searchResults.length > 0 && (
+          <div className="mt-4 max-h-[260px] overflow-y-auto">
+            {searchResults.map((item, idx) => {
+              const canAfford = hasToppedUp && walletBalanceCents >= item.monthlyCostCents;
+              return (
+                <div key={item.phoneNumber} className={idx === 0 ? 'rt-row rt-row-first' : 'rt-row'}>
+                  <div className="rt-row-who">
+                    <b>{item.phoneNumber}</b>
+                    <small>
+                      {item.region} · {formatUsd(item.monthlyCostCents)}/mo
+                    </small>
+                  </div>
+                  <button
+                    type="button"
+                    className="rt-btn rt-btn-sm rt-btn-primary"
+                    disabled={!canAfford || buyingPhone === item.phoneNumber}
+                    onClick={() => void handlePurchase(item)}
+                  >
+                    {buyingPhone === item.phoneNumber
+                      ? 'Buying...'
+                      : !hasToppedUp
+                        ? 'Top up first'
+                        : 'Buy'}
+                  </button>
+                </div>
+              );
+            })}
           </div>
         )}
       </section>

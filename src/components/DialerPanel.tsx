@@ -58,6 +58,11 @@ import { createSileroVadDetector, type SileroVadInstance } from '../utils/silero
 import { playDtmfTone, playHangupTone, startOutboundRingback, unlockAudio } from '../utils/ringtone';
 import { formatCallServerLabel, formatVoiceEngineLabel } from '../utils/serverLabels';
 import { StudioMicGlyph, StudioMicHardware } from './RealisticMic';
+import {
+  AcousticWaveBar,
+  getContactPortraitUrl,
+  getPersonInitials,
+} from './DashboardIcons';
 
 interface DialerPanelProps {
   workspace: WorkspaceConfig | null;
@@ -3907,13 +3912,64 @@ export function DialerPanel({
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   };
 
+  const todayCalls = useMemo(
+    () => callLogs.filter((c) => (c.createdAt || "").slice(0, 10) === todayYmd),
+    [callLogs, todayYmd],
+  );
+  const callsTodayCount = todayCalls.length;
+  const totalMinutesTalked = useMemo(() => {
+    const secs = callLogs.reduce((acc, c) => acc + (Number(c.durationSec) || 0), 0);
+    return Math.round(secs / 60);
+  }, [callLogs]);
+  const answerRatePct = useMemo(() => {
+    if (!callLogs.length) return 0;
+    const answered = callLogs.filter(
+      (c) => c.status === "completed" || c.status === "active" || (c.durationSec || 0) > 0,
+    ).length;
+    return Math.round((answered / callLogs.length) * 100);
+  }, [callLogs]);
+  const spentTodayUsd = useMemo(() => {
+    const cents = todayCalls.reduce((acc, c) => acc + (Number(c.estimatedCostCents) || 0), 0);
+    return (cents / 100).toFixed(2);
+  }, [todayCalls]);
+
+  const callStatusMessage = (() => {
+    if (errorMsg) return errorMsg;
+    if (calling) return "Starting call...";
+    if (activeCall) {
+      const modeTag =
+        callVoiceMode === "voice-agent"
+          ? `Agent · ${selectedCallAgent?.name || "AI Agent"}`
+          : callVoiceMode === "deepgram-aura"
+            ? getDeepgramAuraVoiceLabel(selectedAuraVoice)
+            : workspace?.voiceName || "Cloned voice";
+      if (activeCall.phase === "ringing") {
+        return `Ringing ${activeCall.name || activeCall.phone} · ${modeTag}`;
+      }
+      return `Connected · ${formatDuration(elapsedSec)} · ${modeTag}`;
+    }
+    if (engineNotice) return engineNotice;
+    if (sttConfigStatus) return sttConfigStatus;
+    return "";
+  })();
+
+  const formatCallDurationText = (c: CallLog) => {
+    const dir = c.direction === "inbound" ? "Incoming" : "Outgoing";
+    if (c.status === "failed") return `${dir}, no answer`;
+    const secs = Math.max(0, Number(c.durationSec) || 0);
+    if (secs === 0 && c.status === "local-preview") return `${dir}, audio test`;
+    const m = Math.floor(secs / 60);
+    const s = secs % 60;
+    return `${dir}, ${m} min ${String(s).padStart(2, "0")} s`;
+  };
+
   return (
-    <div className="space-y-6">
+    <div className="rt-grid">
       <audio
         ref={audioRef}
         className="hidden"
         onEnded={() => {
-          if (!headsetModeRef.current && activeCallRef.current?.mode === 'local-preview') {
+          if (!headsetModeRef.current && activeCallRef.current?.mode === "local-preview") {
             const tailUntil = Date.now() + 900;
             previewDuckUntilRef.current = tailUntil;
             speakerDuckUntilRef.current = tailUntil;
@@ -3922,1928 +3978,620 @@ export function DialerPanel({
       />
       <audio ref={sinkAudioRef} autoPlay playsInline className="hidden" />
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <section className="lg:col-span-5 bg-white border border-[#140f45]/10 rounded-xl p-6 space-y-5">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h2 className="text-lg font-semibold text-[#140f45]">Cloned-Voice Dialer</h2>
-              <p className="text-sm text-[#6a7099] mt-0.5">
-                My Line:{' '}
-                <span className="font-mono text-xs text-[#1f1a57]">
-                  {workspace?.phoneNumber || 'No number bought yet'}
-                </span>{' '}
-                ·{' '}
-                {providerStatus?.activeTelephonyProvider
-                  ? formatCallServerLabel(providerStatus.activeTelephonyProvider)
-                  : providerStatus?.selectedTelephonyProvider
-                    ? `${formatCallServerLabel(providerStatus.selectedTelephonyProvider)} (setup pending)`
-                    : 'Audio Test mode'}
-              </p>
-            </div>
+      {/* 1. Top KPI strip — exact HTML .card.strip.s12 */}
+      <div className="rt-card rt-strip rt-s12">
+        <div>
+          <small>Calls today</small>
+          <p className="rt-big">{callsTodayCount}</p>
+        </div>
+        <div>
+          <small>Minutes talked</small>
+          <p className="rt-big">{totalMinutesTalked}</p>
+        </div>
+        <div>
+          <small>Answer rate</small>
+          <p className="rt-big">{answerRatePct}%</p>
+        </div>
+        <div>
+          <small>Spent today</small>
+          <p className="rt-big">${spentTodayUsd}</p>
+        </div>
+      </div>
+
+      {/* 2. New call — exact HTML .card.s7 */}
+      <section className="rt-card rt-s7">
+        <h3>New call</h3>
+        <AcousticWaveBar
+          live={Boolean(activeCall) || speaking || micSpeechDetected || callerSpeaking}
+          bars={48}
+        />
+
+        <label className="block mb-3">
+          <span className="rt-field-label">Quick-pick contact</span>
+          <select
+            className="rt-input"
+            value={contacts.find((c) => c.phone === toPhone)?.id || ""}
+            onChange={(e) => handleSelectContact(e.target.value)}
+            disabled={Boolean(activeCall)}
+          >
+            <option value="">Select saved contact</option>
+            {contacts.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name} ({c.phone})
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <div className="rt-g">
+          <label className="block">
+            <span className="rt-field-label">Phone number</span>
+            <input
+              type="tel"
+              className="rt-input"
+              value={toPhone}
+              onChange={(e) => setToPhone(e.target.value)}
+              placeholder="+15552345678"
+              disabled={Boolean(activeCall)}
+            />
+          </label>
+          <label className="block">
+            <span className="rt-field-label">Recipient name</span>
+            <input
+              type="text"
+              className="rt-input"
+              value={contactName}
+              onChange={(e) => setContactName(e.target.value)}
+              placeholder="Optional"
+              disabled={Boolean(activeCall)}
+            />
+          </label>
+        </div>
+
+        <label className="block mb-3">
+          <span className="rt-field-label">Opening line</span>
+          <input
+            type="text"
+            className="rt-input"
+            value={scriptText}
+            onChange={(e) => setScriptText(e.target.value)}
+            placeholder="Spoken when they answer"
+          />
+        </label>
+
+        <details
+          className="rt-details"
+          open={showKeypad}
+          onToggle={(e) => setShowKeypad((e.currentTarget as HTMLDetailsElement).open)}
+        >
+          <summary>
+            Keypad{dtmfSentHistory ? ` · Sent ${dtmfSentHistory}` : ""}
+          </summary>
+          <div className="rt-keys">
+            {KEYPAD_KEYS.map((k) => (
+              <button
+                key={k.digit}
+                type="button"
+                disabled={sendingDtmf}
+                onClick={() => void handlePressKeypadKey(k.digit)}
+              >
+                {k.digit}
+              </button>
+            ))}
           </div>
+          <button
+            type="button"
+            className="rt-btn"
+            disabled={!toPhone || Boolean(activeCall)}
+            onClick={() => setToPhone((prev) => prev.slice(0, -1))}
+          >
+            Delete last digit
+          </button>
+        </details>
 
-          {/* Call Voice & Autonomous Agent Selector (Cloned Voice · Deepgram Aura-2 · Deepgram/AssemblyAI Agent) */}
-          <div className="rounded-xl bg-[#f7f8fc] border border-[#140f45]/10 p-3 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-[#140f45]">Call Voice &amp; Agent Mode</span>
-              <div className="inline-flex rounded-lg bg-white border border-[#140f45]/10 p-0.5 text-[11px] font-semibold">
-                <button
-                  type="button"
-                  onClick={() => setCallVoiceMode('cloned')}
-                  className={`px-2.5 py-1 rounded-md transition-colors ${
-                    callVoiceMode === 'cloned'
-                      ? 'bg-[#140f45] text-white'
-                      : 'text-[#4e5478] hover:text-[#140f45]'
-                  }`}
-                >
-                  Cloned Voice
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCallVoiceMode('deepgram-aura')}
-                  className={`px-2.5 py-1 rounded-md transition-colors ${
-                    callVoiceMode === 'deepgram-aura'
-                      ? 'bg-[#140f45] text-white'
-                      : 'text-[#4e5478] hover:text-[#140f45]'
-                  }`}
-                >
-                  Deepgram Aura-2
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCallVoiceMode('voice-agent')}
-                  className={`px-2.5 py-1 rounded-md transition-colors ${
-                    callVoiceMode === 'voice-agent'
-                      ? 'bg-[#5b3df5] text-white'
-                      : 'text-[#4e5478] hover:text-[#140f45]'
-                  }`}
-                >
-                  AI Voice Agent
-                </button>
-              </div>
-            </div>
+        <div className="rt-bar">
+          {activeCall ? (
+            <button
+              type="button"
+              className="rt-btn rt-btn-primary"
+              onClick={() => void handleEndCall()}
+            >
+              End call
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="rt-btn rt-btn-primary"
+              disabled={calling}
+              onClick={() => void handleStartCall()}
+            >
+              {calling ? "Starting..." : "Start call"}
+            </button>
+          )}
 
-            {callVoiceMode === 'cloned' && clonedVoices.length > 0 && onSelectClonedVoice && (
-              <div className="flex items-center justify-between gap-2.5">
-                <label
-                  htmlFor="dialer-active-voice"
-                  className="text-xs font-medium text-[#4e5478] shrink-0"
-                >
-                  Active Cloned Voice
-                </label>
-                <select
-                  id="dialer-active-voice"
-                  value={workspace?.activeVoiceDocId || ''}
-                  onChange={(e) => {
-                    const chosen = clonedVoices.find((v) => v.id === e.target.value);
-                    if (chosen) void onSelectClonedVoice(chosen);
-                  }}
-                  className="flex-1 min-w-0 h-8 px-2.5 text-xs font-medium bg-white border border-[#140f45]/10 rounded-md text-[#140f45] focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/25"
-                >
-                  {!workspace?.activeVoiceDocId && (
-                    <option value="">
-                      {workspace?.voiceName || 'Select cloned voice'}
-                    </option>
-                  )}
-                  {clonedVoices.map((v) => (
+          {activeCall && activeCall.phase === "connected" && micControlMode === "ptt" && (
+            <button
+              type="button"
+              className={`rt-btn ${pttHeld ? "rt-btn-lime" : ""}`}
+              onContextMenu={(e) => e.preventDefault()}
+              onDragStart={(e) => e.preventDefault()}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // ignore
+                }
+                pttHeldRef.current = true;
+                setPttHeld(true);
+                unlockAudio();
+                const activeMic = micStreamSessionRef.current;
+                if (
+                  activeMic?.active &&
+                  activeMic.stream.getAudioTracks().every((t) => t.readyState === "ended")
+                ) {
+                  stopLiveMicSession();
+                  void startLiveMicSession();
+                } else if (
+                  activeMic?.captureCtx &&
+                  activeMic.captureCtx.state !== "running" &&
+                  activeMic.captureCtx.state !== "closed"
+                ) {
+                  void activeMic.captureCtx.resume().catch(() => {});
+                }
+                notifyMicActivity(true);
+                syncAudioGains();
+              }}
+              onPointerUp={(e) => {
+                e.preventDefault();
+                try {
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                } catch {
+                  // ignore
+                }
+                pttHeldRef.current = false;
+                setPttHeld(false);
+                notifyMicActivity(false);
+                syncAudioGains();
+                e.currentTarget.blur();
+              }}
+              onPointerCancel={() => {
+                pttHeldRef.current = false;
+                setPttHeld(false);
+                notifyMicActivity(false);
+                syncAudioGains();
+              }}
+              onLostPointerCapture={() => {
+                if (pttHeldRef.current) {
+                  pttHeldRef.current = false;
+                  setPttHeld(false);
+                  notifyMicActivity(false);
+                  syncAudioGains();
+                }
+              }}
+            >
+              {pttHeld ? "Listening — release to send" : "Hold to speak"}
+            </button>
+          )}
+
+          <span className="rt-m" role="status">
+            {callStatusMessage}
+          </span>
+        </div>
+      </section>
+
+      {/* 3. Voice and audio — exact HTML .card.s5 */}
+      <section className="rt-card rt-s5">
+        <h3>Voice and audio</h3>
+
+        <div className="rt-g">
+          <label className="block">
+            <span className="rt-field-label">Voice mode</span>
+            <select
+              className="rt-input"
+              value={callVoiceMode}
+              disabled={Boolean(activeCall)}
+              onChange={(e) => {
+                const next = e.target.value as "cloned" | "deepgram-aura" | "voice-agent";
+                setCallVoiceMode(next);
+                if (next === "voice-agent" && selectedCallAgent?.greeting && !scriptText.trim()) {
+                  setScriptText(selectedCallAgent.greeting);
+                }
+              }}
+            >
+              <option value="cloned">Cloned voice</option>
+              <option value="deepgram-aura">Deepgram Aura-2</option>
+              <option value="voice-agent">AI voice agent</option>
+            </select>
+          </label>
+
+          <label className="block">
+            <span className="rt-field-label">Active voice</span>
+            {callVoiceMode === "cloned" ? (
+              <select
+                className="rt-input"
+                value={workspace?.activeVoiceDocId || clonedVoices[0]?.id || "default"}
+                onChange={(e) => {
+                  const found = clonedVoices.find((v) => v.id === e.target.value);
+                  if (found && onSelectClonedVoice) {
+                    void onSelectClonedVoice(found);
+                  }
+                }}
+              >
+                {clonedVoices.length > 0 ? (
+                  clonedVoices.map((v) => (
                     <option key={v.id} value={v.id}>
                       {v.name}
                     </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
-            {callVoiceMode === 'deepgram-aura' && (
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2.5">
-                  <label
-                    htmlFor="dialer-aura-voice"
-                    className="text-xs font-medium text-[#4e5478] shrink-0"
-                  >
-                    Deepgram Studio Voice
-                  </label>
-                  <select
-                    id="dialer-aura-voice"
-                    value={selectedAuraVoice}
-                    onChange={(e) => setSelectedAuraVoice(e.target.value as DeepgramAuraVoiceId)}
-                    className="flex-1 min-w-0 h-8 px-2.5 text-xs font-medium bg-white border border-[#140f45]/10 rounded-md text-[#140f45] focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/25"
-                  >
-                    {DEEPGRAM_AURA_VOICES.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.name} ({v.gender}) — {v.tone}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <p className="text-[11px] text-[#62678a]">
-                  Calls speak directly in mature Deepgram Aura-2 studio audio — no voice cloning required.
-                </p>
-              </div>
-            )}
-
-            {callVoiceMode === 'voice-agent' && (
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2.5">
-                  <label
-                    htmlFor="dialer-agent-select"
-                    className="text-xs font-medium text-[#4e5478] shrink-0"
-                  >
-                    Autonomous Agent
-                  </label>
-                  <select
-                    id="dialer-agent-select"
-                    value={selectedCallAgent?.id || ''}
-                    onChange={(e) => {
-                      const nextId = e.target.value;
-                      setSelectedAgentId(nextId);
-                      const picked = agents.find((a) => a.id === nextId);
-                      if (picked?.greeting) setScriptText(picked.greeting);
-                    }}
-                    className="flex-1 min-w-0 h-8 px-2.5 text-xs font-medium bg-white border border-[#140f45]/10 rounded-md text-[#140f45] focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/25"
-                  >
-                    {agents.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.name} · {a.sttProvider === 'assemblyai' ? 'AssemblyAI' : 'Deepgram'} ·{' '}
-                        {a.voiceEngine === 'cloned-voice'
-                          ? a.voiceName
-                          : getDeepgramAuraVoiceLabel(a.auraVoiceModel)}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                {selectedCallAgent && (
-                  <p className="text-[11px] text-[#4e5478]">
-                    <strong>{selectedCallAgent.name}</strong> listens via{' '}
-                    <strong>
-                      {selectedCallAgent.sttProvider === 'assemblyai'
-                        ? 'AssemblyAI Agent v3'
-                        : 'Deepgram Nova-3'}
-                    </strong>{' '}
-                    and replies autonomously in{' '}
-                    <strong>
-                      {selectedCallAgent.voiceEngine === 'cloned-voice'
-                        ? selectedCallAgent.voiceName
-                        : getDeepgramAuraVoiceLabel(selectedCallAgent.auraVoiceModel)}
-                    </strong>
-                    .
-                  </p>
+                  ))
+                ) : (
+                  <option value="default">{workspace?.voiceName || "My Voice"}</option>
                 )}
-                {agentLiveTurns.length > 0 && (
-                  <div className="mt-2 rounded-lg bg-white border border-[#140f45]/10 p-2.5 max-h-36 overflow-y-auto space-y-1.5">
-                    {agentLiveTurns.map((turn, idx) => (
-                      <div key={idx} className="text-[11px] leading-snug">
-                        <span
-                          className={`font-semibold mr-1.5 ${
-                            turn.speaker === 'agent' ? 'text-[#5b3df5]' : 'text-[#140f45]'
-                          }`}
-                        >
-                          {turn.speaker === 'agent' ? selectedCallAgent?.name || 'Agent' : 'Caller'}:
-                        </span>
-                        <span className="text-[#4e5478]">{turn.text}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          {errorMsg && (
-            <div className="flex items-start gap-2.5 p-3 rounded-lg bg-rose-50 border border-rose-200 text-sm text-rose-800">
-              <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
-              <span>{errorMsg}</span>
-            </div>
-          )}
-
-          {providerStatus?.telephonyConfigured && providerStatus.publicWebhookReachable === false && !previewOnly && (
-            <div className="flex items-start gap-2.5 p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-950 leading-relaxed">
-              <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-amber-700" />
-              <span>
-                {providerStatus.publicWebhookMessage ||
-                  'External call servers cannot reach this private URL. Switch Call routing to Audio Test below, or deploy publicly for live phone calls.'}
-              </span>
-            </div>
-          )}
-
-          {(!providerStatus?.voiceCloneConfigured || workspace?.voiceProvider === 'gemini-voice-design') && (
-            <div className="flex items-start gap-2.5 p-3 rounded-lg bg-[#f7f8fc] border border-[#140f45]/10 text-xs text-[#4e5478] leading-relaxed">
-              <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-[#6a7099]" />
-              <span>
-                <strong>Speaking Voice:</strong> Preset <strong>{workspace?.baseVoiceName || 'Charon'}</strong> (used until you record a custom voice clone in <strong>Voice Clone Studio</strong>).
-              </span>
-            </div>
-          )}
-
-          <div className="space-y-4">
-            {/* Selectable Live Speech Engine Option 1A vs Option 1B */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-xs font-medium text-[#4e5478]">Live Voice Engine</label>
-                {activeCall?.phase === 'connected' && wsConnected && (
-                  <span
-                    className={`inline-flex items-center gap-1 text-[11px] font-medium ${
-                      activeCall.mode !== 'pstn' || twilioStreamConnected
-                        ? 'text-emerald-700'
-                        : 'text-amber-700'
-                    }`}
-                  >
-                    <Radio className="w-3 h-3 animate-pulse" />
-                    {activeCall.mode === 'pstn'
-                      ? twilioStreamConnected
-                        ? 'Two-way voice linked'
-                        : 'Waiting for server link'
-                      : 'Live stream linked'}
-                  </span>
-                )}
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleSelectEngine('streaming-stt-tts')}
-                  className={`p-2.5 text-left rounded-lg border transition-colors ${
-                    liveEngine === 'streaming-stt-tts'
-                      ? 'bg-[#5b3df5]/[0.06] border-[#5b3df5] text-[#140f45]'
-                      : 'bg-white border-[#140f45]/10 text-[#4e5478] hover:border-[#140f45]/24'
-                  }`}
-                >
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#140f45]">
-                    <Radio className="w-3.5 h-3.5 text-[#5b3df5] shrink-0" />
-                    <span>Streaming STT → Voice</span>
-                  </div>
-                  <p className="text-[11px] text-[#6a7099] mt-0.5 leading-snug">
-                    Live captions · Best clarity
-                  </p>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleSelectEngine('speech-to-speech')}
-                  className={`p-2.5 text-left rounded-lg border transition-colors ${
-                    liveEngine === 'speech-to-speech'
-                      ? 'bg-[#5b3df5]/[0.06] border-[#5b3df5] text-[#140f45]'
-                      : 'bg-white border-[#140f45]/10 text-[#4e5478] hover:border-[#140f45]/24'
-                  }`}
-                >
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#140f45]">
-                    <Zap className="w-3.5 h-3.5 text-[#5b3df5] shrink-0" />
-                    <span>Direct S2S</span>
-                  </div>
-                  <p className="text-[11px] text-[#6a7099] mt-0.5 leading-snug">
-                    Raw emotion · Turn-based voice
-                  </p>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleSelectEngine('rvc-stream')}
-                  className={`p-2.5 text-left rounded-lg border transition-colors ${
-                    liveEngine === 'rvc-stream'
-                      ? 'bg-[#5b3df5]/[0.06] border-[#5b3df5] text-[#140f45]'
-                      : 'bg-white border-[#140f45]/10 text-[#4e5478] hover:border-[#140f45]/24'
-                  }`}
-                >
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#140f45]">
-                    <Cpu className="w-3.5 h-3.5 text-[#5b3df5] shrink-0" />
-                    <span>Seed-VC / RVC Stream</span>
-                  </div>
-                  <p className="text-[11px] text-[#6a7099] mt-0.5 leading-snug">
-                    Zero-shot live voice · Fail-closed
-                  </p>
-                </button>
-              </div>
-              {liveEngine === 'speech-to-speech' && elevenS2sConfigured && (
-                <div className="flex items-center justify-between gap-3 px-2.5 py-2 rounded-lg bg-[#f7f8fc] border border-[#140f45]/10 text-[11px] text-[#2d325a]">
-                  <div className="min-w-0">
-                    <span className="font-medium text-[#140f45]">Noise isolation</span>
-                    <span className="text-[#6a7099] ml-1.5">
-                      Turn off only on pristine studio mics
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={s2sNoiseIsolation}
-                    onClick={handleToggleS2sNoiseIsolation}
-                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
-                      s2sNoiseIsolation ? 'bg-[#5b3df5]' : 'bg-[#d6daf0]'
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
-                        s2sNoiseIsolation ? 'translate-x-4.5' : 'translate-x-1'
-                      }`}
-                    />
-                  </button>
-                </div>
-              )}
-              {liveEngine === 'speech-to-speech' && !elevenS2sConfigured && (
-                <div className="flex items-start gap-2 p-2.5 rounded-lg bg-[#f7f8fc] border border-[#140f45]/10 text-[11px] text-[#4e5478] leading-snug">
-                  <Info className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[#6a7099]" />
-                  <span>
-                    Direct Speech-to-Speech uses a Voice Engine Studio clone in Voice Studio. Until configured, calls automatically route through your active voice profile.
-                  </span>
-                </div>
-              )}
-              {liveEngine === 'rvc-stream' && !rvcConfigured && (
-                <div className="flex items-start gap-2 p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-950 leading-snug">
-                  <Info className="w-3.5 h-3.5 mt-0.5 shrink-0 text-amber-700" />
-                  <span>
-                    Seed-VC / RVC live stream requires a GPU worker URL configured on the server. Calls mute automatically if conversion is unavailable so raw voice never leaks.
-                  </span>
-                </div>
-              )}
-              {engineNotice && (
-                <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1.5">
-                  {engineNotice}
-                </p>
-              )}
-
-              <div className="space-y-1.5">
-                <button
-                  type="button"
-                  onClick={() => setShowVocabDrawer(true)}
-                  className="w-full min-h-[42px] px-3 py-2 rounded-lg bg-[#f7f8fc] hover:bg-[#eef0fa] border border-[#140f45]/10 transition-colors flex items-center justify-between gap-2 text-left"
-                >
-                  <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#1f1a57] min-w-0">
-                    <Languages className="w-4 h-4 text-[#5b3df5] shrink-0" />
-                    <span className="truncate">Speech Recognition &amp; Vocabulary</span>
-                  </span>
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-[#4e5478] shrink-0">
-                    <span>
-                      {sttProvider === 'assemblyai' ? 'AssemblyAI' : 'Deepgram'} &middot;{' '}
-                      {sttLanguage} &middot; {activeKeytermsPreview.length} hints
-                    </span>
-                    <SlidersHorizontal className="w-3.5 h-3.5 text-[#5b3df5] shrink-0" />
-                  </span>
-                </button>
-                {sttConfigStatus && (
-                  <p className="text-[11px] text-[#4327d1] font-medium px-0.5">{sttConfigStatus}</p>
-                )}
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-[#4e5478] mb-1.5">
-                Quick-pick contact
-              </label>
+              </select>
+            ) : callVoiceMode === "deepgram-aura" ? (
               <select
-                value=""
-                onChange={(e) => handleSelectContact(e.target.value)}
-                disabled={Boolean(activeCall)}
-                className="w-full h-10 px-3 text-sm bg-[#f7f8fc] border border-[#140f45]/10 rounded-lg text-[#140f45] focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/25"
+                className="rt-input"
+                value={selectedAuraVoice}
+                onChange={(e) => setSelectedAuraVoice(e.target.value as DeepgramAuraVoiceId)}
               >
-                <option value="">Select saved contact...</option>
-                {contacts.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} ({c.phone})
+                {DEEPGRAM_AURA_VOICES.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.name} ({v.gender})
                   </option>
                 ))}
               </select>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="block text-xs font-medium text-[#4e5478]">
-                    Phone number
-                  </label>
-                  {!activeCall && (
-                    <button
-                      type="button"
-                      onClick={() => setShowKeypad((prev) => !prev)}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-[#5b3df5] hover:text-[#5b3df5] whitespace-nowrap shrink-0"
-                    >
-                      <Grid3x3 className="w-3.5 h-3.5" />
-                      {showKeypad ? 'Hide Keypad' : 'Keypad'}
-                    </button>
-                  )}
-                </div>
-                <input
-                  type="tel"
-                  value={toPhone}
-                  onChange={(e) => setToPhone(e.target.value)}
-                  disabled={Boolean(activeCall)}
-                  placeholder="+15552345678"
-                  className="w-full h-10 px-3 text-sm font-mono tabular-nums bg-white border border-[#140f45]/10 rounded-lg text-[#140f45] focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/25"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-[#4e5478] mb-1.5">
-                  Recipient name
-                </label>
-                <input
-                  type="text"
-                  value={contactName}
-                  onChange={(e) => setContactName(e.target.value)}
-                  disabled={Boolean(activeCall)}
-                  placeholder="Optional name"
-                  className="w-full h-10 px-3 text-sm bg-white border border-[#140f45]/10 rounded-lg text-[#140f45] focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/25"
-                />
-              </div>
-            </div>
-
-            {!activeCall && showKeypad && (
-              <div className="p-3 bg-[#f7f8fc] border border-[#140f45]/10 rounded-lg space-y-2">
-                <div className="flex items-center justify-between gap-2 text-xs text-[#4e5478]">
-                  <span className="font-medium">Touch-Tone Dialpad</span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        unlockAudio();
-                        playDtmfTone('+');
-                        setToPhone((prev) => `${prev}+`);
-                      }}
-                      className="h-7 px-2 text-xs font-mono font-medium text-[#2d325a] bg-white border border-[#140f45]/10 hover:bg-[#eef0fa] rounded-md whitespace-nowrap"
-                    >
-                      +
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setToPhone((prev) => prev.slice(0, -1))}
-                      disabled={!toPhone}
-                      className="h-7 px-2 inline-flex items-center gap-1 text-xs font-medium text-[#2d325a] bg-white border border-[#140f45]/10 hover:bg-[#eef0fa] disabled:opacity-40 rounded-md whitespace-nowrap"
-                    >
-                      <Delete className="w-3.5 h-3.5" />
-                      Delete
-                    </button>
-                  </div>
-                </div>
-                <div className="grid grid-cols-3 gap-2">
-                  {KEYPAD_KEYS.map((k) => (
-                    <button
-                      key={k.digit}
-                      type="button"
-                      onClick={() => void handlePressKeypadKey(k.digit)}
-                      className="h-11 bg-white hover:bg-[#eef0fa] active:bg-[#dadff2] border border-[#140f45]/10 rounded-lg flex flex-col items-center justify-center leading-none transition-colors"
-                    >
-                      <span className="text-sm font-semibold font-mono tabular-nums text-[#140f45]">
-                        {k.digit}
-                      </span>
-                      {k.sub && (
-                        <span className="text-[10px] tracking-wider text-[#858bb3] mt-0.5">
-                          {k.sub}
-                        </span>
-                      )}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-xs font-medium text-[#4e5478]">
-                  {activeCall ? 'Talk live or type to speak' : 'Voice & text greeting'}
-                </label>
-              </div>
-
-              {activeCall ? (
-                <div className="space-y-2.5">
-                  {activeCall.phase === 'ringing' ? (
-                    <div className="h-11 px-4 flex items-center justify-center gap-2.5 text-sm font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg">
-                      <Phone className="w-4 h-4" />
-                      <span>Ringing {activeCall.name || activeCall.phone}...</span>
-                    </div>
-                  ) : (
-                    <div className="space-y-2.5">
-                      {conversionDelayMs !== null && liveEngine === 'rvc-stream' && (
-                        <div className="px-3 py-1.5 rounded-lg bg-[#f7f8fc] border border-[#140f45]/10 text-[11px] font-mono text-[#4e5478] flex items-center justify-between">
-                          <span>Worker conversion delay (last chunk)</span>
-                          <span>{conversionDelayMs} ms</span>
-                        </div>
-                      )}
-                      <div
-                        className={`p-3 rounded-lg border space-y-2.5 ${
-                          micMuted || !micRecording
-                            ? 'bg-[#f7f8fc] border-[#140f45]/10'
-                            : 'bg-emerald-50 border-emerald-200'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span
-                            className={`inline-flex items-center gap-2 text-xs font-semibold ${
-                              micMuted || !micRecording ? 'text-[#2d325a]' : 'text-emerald-950'
-                            }`}
-                          >
-                            {micMuted || !micRecording ? (
-                              <MicOff className="w-3.5 h-3.5 text-[#6a7099] shrink-0" />
-                            ) : (
-                              <Mic className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                            )}
-                            {micMuted
-                              ? 'Mic Off — Fail-safe mute active'
-                              : !micRecording
-                                ? 'Live mic off'
-                                : speaking
-                                    ? 'Streaming cloned voice...'
-                                    : micControlMode === 'ptt'
-                                      ? pttHeld
-                                        ? 'Talking — release button to send...'
-                                        : 'Push-to-Talk ready (background muted)'
-                                      : callerSpeaking
-                                        ? 'Caller speaking — listen & talk naturally'
-                                        : micSpeechDetected
-                                          ? liveEngine === 'streaming-stt-tts'
-                                            ? 'Streaming live speech...'
-                                            : 'Voice detected — natural pause sends audio...'
-                                          : 'Hands-Free On — speak naturally'}
-                          </span>
-                          <div className="flex items-center gap-2 shrink-0">
-                            <span
-                              className={`text-[11px] font-mono tabular-nums ${
-                                micMuted || !micRecording ? 'text-[#6a7099]' : 'text-emerald-700'
-                              }`}
-                            >
-                              {micMuted || !micRecording
-                                ? 'OFF'
-                                : vadEngine === 'silero-wasm'
-                                  ? `VAD ${vadSpeechProb.toFixed(2)} · ${micLevel}%`
-                                  : `DSP · ${micLevel}%`}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.currentTarget.blur();
-                                void handleToggleMicSpeak();
-                              }}
-                              className={`h-7 px-2.5 inline-flex items-center gap-1 text-[11px] font-semibold rounded-md border transition-colors whitespace-nowrap shrink-0 ${
-                                micMuted || !micRecording
-                                  ? 'bg-[#c9ff5c] hover:bg-[#befa4b] text-[#140f45] font-bold border-[#5b3df5]'
-                                  : 'bg-white hover:bg-rose-100 text-rose-700 border-rose-200'
-                              }`}
-                            >
-                              {micMuted || !micRecording ? (
-                                <>
-                                  <Mic className="w-3 h-3" />
-                                  Mic On
-                                </>
-                              ) : (
-                                <>
-                                  <MicOff className="w-3 h-3" />
-                                  Mic Off
-                                </>
-                              )}
-                            </button>
-                          </div>
-                        </div>
-                        <div className="grid grid-cols-10 gap-1" aria-hidden="true">
-                          {Array.from({ length: 10 }, (_, idx) => {
-                            const lit = !micMuted && micRecording && micLevel >= (idx + 1) * 10;
-                            return (
-                              <span
-                                key={idx}
-                                className={`h-1.5 rounded-full transition-colors ${
-                                  lit
-                                    ? 'bg-emerald-600'
-                                    : micMuted || !micRecording
-                                      ? 'bg-[#e8ebf7]'
-                                      : 'bg-emerald-100'
-                                }`}
-                              />
-                            );
-                          })}
-                        </div>
-                        <div className="grid grid-cols-2 gap-1.5 pt-0.5">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.currentTarget.blur();
-                              handleSelectMicControlMode('auto');
-                            }}
-                            className={`h-8 px-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
-                              micControlMode === 'auto'
-                                ? 'bg-[#00a89a] text-white border-[#00a89a] font-semibold'
-                                : 'bg-white text-[#2d325a] border-[#140f45]/10 hover:bg-[#eef0fa]'
-                            }`}
-                          >
-                            Hands-Free (Auto)
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.currentTarget.blur();
-                              handleSelectMicControlMode('ptt');
-                            }}
-                            className={`h-8 px-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
-                              micControlMode === 'ptt'
-                                ? 'bg-[#00a89a] text-white border-[#00a89a] font-semibold'
-                                : 'bg-white text-[#2d325a] border-[#140f45]/10 hover:bg-[#eef0fa]'
-                            }`}
-                          >
-                            Push-to-Talk
-                          </button>
-                        </div>
-                        {(micDevices.length > 0 || outputDevices.length > 0) && (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-0.5">
-                            {micDevices.length > 0 && (
-                              <div className="flex items-center gap-2 min-w-0">
-                                <label
-                                  htmlFor="dialer-mic-device"
-                                  className="text-[11px] font-medium text-[#4e5478] shrink-0"
-                                >
-                                  Mic
-                                </label>
-                                <select
-                                  id="dialer-mic-device"
-                                  value={
-                                    micDevices.some((d) => d.deviceId === selectedMicId)
-                                      ? selectedMicId
-                                      : 'default'
-                                  }
-                                  onChange={(e) => void handleSelectMicDevice(e.target.value)}
-                                  className="flex-1 min-w-0 h-7 px-2 text-[11px] bg-white border border-[#140f45]/10 rounded-md text-[#1f1a57] focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/25"
-                                >
-                                  <option value="default">System Default Mic</option>
-                                  {micDevices
-                                    .filter((d) => d.deviceId !== 'default')
-                                    .map((d) => (
-                                      <option key={d.deviceId} value={d.deviceId}>
-                                        {d.label}
-                                      </option>
-                                    ))}
-                                </select>
-                              </div>
-                            )}
-                            {outputDevices.length > 0 && (
-                              <div className="flex items-center gap-2 min-w-0">
-                                <label
-                                  htmlFor="dialer-output-device"
-                                  className="text-[11px] font-medium text-[#4e5478] shrink-0"
-                                >
-                                  Output
-                                </label>
-                                <select
-                                  id="dialer-output-device"
-                                  value={
-                                    outputDevices.some((d) => d.deviceId === selectedOutputId)
-                                      ? selectedOutputId
-                                      : 'auto'
-                                  }
-                                  onChange={(e) => void handleSelectOutputDevice(e.target.value)}
-                                  className="flex-1 min-w-0 h-7 px-2 text-[11px] bg-white border border-[#140f45]/10 rounded-md text-[#1f1a57] focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/25"
-                                >
-                                  <option value="auto">
-                                    Auto ({audioRouteMode === 'headset' ? 'Headset' : audioRouteMode === 'loudspeaker' ? 'Loudspeaker' : 'Normal Call'})
-                                  </option>
-                                  {outputDevices.map((d) => (
-                                    <option key={d.deviceId} value={d.deviceId}>
-                                      {d.label}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-                            )}
-                          </div>
-                        )}
-                        {callerSpeaking && (
-                          <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#4327d1]">
-                            <Volume2 className="w-3.5 h-3.5 shrink-0" />
-                            <span>
-                              Caller speaking (
-                              {audioRouteMode === 'headset'
-                                ? 'Headset'
-                                : audioRouteMode === 'loudspeaker'
-                                  ? 'Loudspeaker'
-                                  : 'Normal Call'}
-                              )...
-                            </span>
-                          </div>
-                        )}
-                        {liveCaption && (
-                          <p className="text-xs text-emerald-950 bg-white/95 rounded px-2 py-1 border border-emerald-200">
-                            {liveCaption}
-                          </p>
-                        )}
-                      </div>
-
-                      {micControlMode === 'ptt' && micRecording && !micMuted ? (
-                        <div className="space-y-2">
-                          <button
-                            type="button"
-                            onContextMenu={(e) => e.preventDefault()}
-                            onDragStart={(e) => e.preventDefault()}
-                            onPointerDown={(e) => {
-                              e.preventDefault();
-                              try {
-                                e.currentTarget.setPointerCapture(e.pointerId);
-                              } catch {
-                                // ignore
-                              }
-                              pttHeldRef.current = true;
-                              setPttHeld(true);
-                              unlockAudio();
-                              const activeMic = micStreamSessionRef.current;
-                              if (
-                                activeMic?.active &&
-                                activeMic.stream.getAudioTracks().every((t) => t.readyState === 'ended')
-                              ) {
-                                stopLiveMicSession();
-                                void startLiveMicSession();
-                              } else if (
-                                activeMic?.captureCtx &&
-                                activeMic.captureCtx.state !== 'running' &&
-                                activeMic.captureCtx.state !== 'closed'
-                              ) {
-                                void activeMic.captureCtx.resume().catch(() => {});
-                              }
-                              notifyMicActivity(true);
-                              syncAudioGains();
-                            }}
-                            onPointerUp={(e) => {
-                              e.preventDefault();
-                              try {
-                                if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                                  e.currentTarget.releasePointerCapture(e.pointerId);
-                                }
-                              } catch {
-                                // ignore
-                              }
-                              pttHeldRef.current = false;
-                              setPttHeld(false);
-                              notifyMicActivity(false);
-                              syncAudioGains();
-                              e.currentTarget.blur();
-                            }}
-                            onPointerCancel={() => {
-                              pttHeldRef.current = false;
-                              setPttHeld(false);
-                              notifyMicActivity(false);
-                              syncAudioGains();
-                            }}
-                            onLostPointerCapture={() => {
-                              if (pttHeldRef.current) {
-                                pttHeldRef.current = false;
-                                setPttHeld(false);
-                                notifyMicActivity(false);
-                                syncAudioGains();
-                              }
-                            }}
-                            className={`ptt-touch-lock w-full min-h-[188px] p-6 rounded-2xl flex flex-col items-center justify-center gap-3.5 transition-all duration-200 active:scale-[0.988] ${
-                              pttHeld ? 'mic-console-active text-white' : 'mic-console-idle text-white'
-                            }`}
-                          >
-                            <StudioMicHardware
-                              active={pttHeld}
-                              size="lg"
-                              className="pointer-events-none select-none"
-                            />
-                            <span className="text-[15px] font-semibold tracking-tight pointer-events-none select-none font-display">
-                              {pttHeld ? 'Listening — Release to Send' : 'Hold Mic to Talk'}
-                            </span>
-                            <span
-                              className={`text-xs pointer-events-none select-none ${
-                                pttHeld ? 'text-emerald-100/90' : 'text-slate-300/85'
-                              }`}
-                            >
-                              {pttHeld
-                                ? 'Speak naturally · Room audio locked cleanly'
-                                : 'Studio gate active until pressed · Or hold Space'}
-                            </span>
-                          </button>
-
-                          {speaking && (
-                            <button
-                              type="button"
-                              onClick={handleBargeIn}
-                              className="w-full h-10 px-3 text-xs font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg transition-colors whitespace-nowrap"
-                            >
-                              Interrupt Cloned Voice
-                            </button>
-                          )}
-                        </div>
-                      ) : (
-                        <div className="flex items-center gap-2">
-                          {!micRecording || micMuted ? (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.currentTarget.blur();
-                                void handleToggleMicSpeak();
-                              }}
-                              className="flex-1 h-11 px-4 inline-flex items-center justify-center gap-2 text-sm font-semibold text-white bg-[#140f45] hover:bg-[#221b69] shadow-2xs rounded-xl shadow-xs transition-colors whitespace-nowrap"
-                            >
-                              <StudioMicGlyph className="w-4 h-4" />
-                              {micMuted ? 'Turn Mic On' : 'Start Live Mic'}
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              disabled={speaking}
-                              onClick={(e) => {
-                                e.currentTarget.blur();
-                                handleManualSendMicNow();
-                              }}
-                              className="flex-1 h-11 px-3 inline-flex items-center justify-center gap-2 text-sm font-semibold text-white bg-[#140f45] hover:bg-[#221b69] shadow-2xs disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
-                            >
-                              <Send className="w-3.5 h-3.5" />
-                              {speaking ? 'Sending...' : 'Send Now'}
-                            </button>
-                          )}
-                          {speaking && (
-                            <button
-                              type="button"
-                              onClick={handleBargeIn}
-                              className="h-11 px-3 text-xs font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                            >
-                              Interrupt
-                            </button>
-                          )}
-                          {micRecording && !micMuted && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.currentTarget.blur();
-                                void handleToggleMicSpeak();
-                              }}
-                              className="h-11 px-3 inline-flex items-center justify-center gap-1.5 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                            >
-                              <MicOff className="w-3.5 h-3.5" />
-                              Turn Mic Off
-                            </button>
-                          )}
-                        </div>
-                      )}
-
-                      {/* Call Audio Output & Volume Control */}
-                      <div className="p-2.5 rounded-lg bg-[#f7f8fc] border border-[#140f45]/10 space-y-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] font-semibold text-[#2d325a]">
-                            Call Audio Output
-                          </span>
-                          <span className="text-[11px] font-mono tabular-nums text-[#6a7099]">
-                            {speakerMuted
-                              ? 'Audio Muted'
-                              : audioRouteMode === 'headset'
-                                ? `Headset · ${Math.round(speakerVolume * 100)}%`
-                                : audioRouteMode === 'loudspeaker'
-                                  ? `Loudspeaker · ${Math.round(speakerVolume * 100)}%`
-                                  : `Normal Call · ${Math.round(speakerVolume * 100)}%`}
-                          </span>
-                        </div>
-                        <div className="grid grid-cols-3 gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => void handleSelectAudioRouteMode('normal')}
-                            className={`h-8 px-2 inline-flex items-center justify-center gap-1.5 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap ${
-                              audioRouteMode === 'normal'
-                                ? 'bg-[#c9ff5c] text-[#140f45] border-[#c9ff5c] font-semibold'
-                                : 'bg-white text-[#2d325a] border-[#140f45]/10 hover:bg-[#eef0fa]'
-                            }`}
-                          >
-                            <Phone className="w-3 h-3 shrink-0" />
-                            Normal Call
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleSelectAudioRouteMode('headset')}
-                            className={`h-8 px-2 inline-flex items-center justify-center gap-1.5 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap ${
-                              audioRouteMode === 'headset'
-                                ? 'bg-[#c9ff5c] text-[#140f45] border-[#c9ff5c] font-semibold'
-                                : 'bg-white text-[#2d325a] border-[#140f45]/10 hover:bg-[#eef0fa]'
-                            }`}
-                          >
-                            <Headphones className="w-3 h-3 shrink-0" />
-                            Headset
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleSelectAudioRouteMode('loudspeaker')}
-                            className={`h-8 px-2 inline-flex items-center justify-center gap-1.5 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap ${
-                              audioRouteMode === 'loudspeaker'
-                                ? 'bg-[#c9ff5c] text-[#140f45] border-[#c9ff5c] font-semibold'
-                                : 'bg-white text-[#2d325a] border-[#140f45]/10 hover:bg-[#eef0fa]'
-                            }`}
-                          >
-                            <Volume2 className="w-3 h-3 shrink-0" />
-                            Loudspeaker
-                          </button>
-                        </div>
-                        <div className="flex items-center gap-2.5">
-                          <button
-                            type="button"
-                            onClick={handleToggleSpeakerMuted}
-                            className={`h-8 px-2.5 inline-flex items-center gap-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
-                              speakerMuted
-                                ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
-                                : 'bg-white text-[#2d325a] border-[#140f45]/10 hover:bg-[#eef0fa]'
-                            }`}
-                          >
-                            {speakerMuted ? (
-                              <VolumeX className="w-3.5 h-3.5" />
-                            ) : (
-                              <Volume2 className="w-3.5 h-3.5 text-[#5b3df5]" />
-                            )}
-                            {speakerMuted ? 'Muted' : 'Level'}
-                          </button>
-                          <input
-                            type="range"
-                            min={0}
-                            max={100}
-                            step={5}
-                            aria-label="Call audio volume"
-                            value={speakerMuted ? 0 : Math.round(speakerVolume * 100)}
-                            onChange={(e) => handleChangeSpeakerVolume(Number(e.target.value) / 100)}
-                            className="flex-1 min-w-0 accent-teal-700"
-                          />
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {activeCall.mode === 'pstn' && audioRouteMode !== 'headset' && (
-                            <button
-                              type="button"
-                              onClick={handleToggleEchoGuard}
-                              className={`flex-1 h-7 px-2 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap ${
-                                echoGuardEnabled
-                                  ? 'bg-[#5b3df5]/[0.07] text-[#4327d1] border-[#5b3df5]/30'
-                                  : 'bg-white text-[#4e5478] border-[#140f45]/10 hover:bg-[#eef0fa]'
-                              }`}
-                            >
-                              Stop Voice Return: {echoGuardEnabled ? 'On' : 'Off'}
-                            </button>
-                          )}
-                          {audioRouteMode === 'headset' && (
-                            <div className="flex-1 h-7 px-2 inline-flex items-center justify-center text-[11px] text-[#4327d1] bg-[#5b3df5]/[0.07] border border-[#5b3df5]/22 rounded-md whitespace-nowrap">
-                              Headset Audio · Full-Duplex
-                            </div>
-                          )}
-                          {activeCall.mode === 'pstn' && (
-                            <button
-                              type="button"
-                              onClick={handleToggleMonitorSelfPstn}
-                              className={`flex-1 h-7 px-2 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap ${
-                                monitorSelfPstn
-                                  ? 'bg-amber-50 text-amber-800 border-amber-300'
-                                  : 'bg-white text-[#4e5478] border-[#140f45]/10 hover:bg-[#eef0fa]'
-                              }`}
-                            >
-                              Hear My Cloned Voice: {monitorSelfPstn ? 'On' : 'Off'}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  {activeCall.phase === 'connected' &&
-                    activeCall.mode === 'pstn' &&
-                    !twilioStreamConnected &&
-                    !engineNotice && (
-                      <p className="text-[11px] text-amber-800 bg-amber-50 rounded-lg px-2.5 py-2 border border-amber-200 leading-relaxed">
-                        Waiting for Call Server stream link — if prompted on the handset verification message, press any key for 1 second. Speech and typed lines will play automatically once linked.
-                      </p>
-                    )}
-
-                  <button
-                    type="button"
-                    onClick={() => setShowKeypad((prev) => !prev)}
-                    className="w-full h-10 px-3 inline-flex items-center justify-between text-xs font-medium text-[#2d325a] bg-[#f7f8fc] hover:bg-[#eef0fa] border border-[#140f45]/10 rounded-lg transition-colors whitespace-nowrap"
-                  >
-                    <span className="inline-flex items-center gap-2">
-                      <Grid3x3 className="w-3.5 h-3.5 text-[#5b3df5]" />
-                      {showKeypad ? 'Hide Call Keypad (DTMF)' : 'Open Call Keypad (Press 0-9, *, #)'}
-                    </span>
-                    {dtmfSentHistory && (
-                      <span className="font-mono tabular-nums text-[#4327d1]">
-                        Sent: {dtmfSentHistory}
-                      </span>
-                    )}
-                  </button>
-
-                  {showKeypad && (
-                    <div className="p-3 bg-[#f7f8fc] border border-[#140f45]/10 rounded-lg space-y-2">
-                      <div className="flex items-center justify-between text-xs text-[#4e5478]">
-                        <span className="font-medium">
-                          Live Call Keypad {sendingDtmf ? '· Sending...' : ''}
-                        </span>
-                        {dtmfSentHistory && (
-                          <span className="font-mono tabular-nums text-[#1f1a57]">
-                            {dtmfSentHistory}
-                          </span>
-                        )}
-                      </div>
-                      <div className="grid grid-cols-3 gap-2">
-                        {KEYPAD_KEYS.map((k) => (
-                          <button
-                            key={k.digit}
-                            type="button"
-                            disabled={sendingDtmf}
-                            onClick={() => void handlePressKeypadKey(k.digit)}
-                            className="h-11 bg-white hover:bg-[#eef0fa] active:bg-[#dadff2] disabled:opacity-50 border border-[#140f45]/10 rounded-lg flex flex-col items-center justify-center leading-none transition-colors"
-                          >
-                            <span className="text-sm font-semibold font-mono tabular-nums text-[#140f45]">
-                              {k.digit}
-                            </span>
-                            {k.sub && (
-                              <span className="text-[10px] tracking-wider text-[#858bb3] mt-0.5">
-                                {k.sub}
-                              </span>
-                            )}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="pt-1 space-y-1.5">
-                    <label className="block text-xs font-medium text-[#4e5478]">
-                      Type what to say anytime
-                    </label>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        value={livePhrase}
-                        onChange={(e) => setLivePhrase(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' && activeCall.phase === 'connected' && livePhrase.trim()) {
-                            void handleMidCallSpeak(livePhrase);
-                          }
-                        }}
-                        disabled={activeCall.phase !== 'connected'}
-                        placeholder={
-                          activeCall.phase === 'ringing'
-                            ? 'Waiting for answer...'
-                            : 'Type anything to speak in your voice...'
-                        }
-                        className="flex-1 min-w-0 h-10 px-3 text-sm bg-white border border-[#140f45]/10 rounded-lg text-[#140f45] disabled:bg-[#f7f8fc] focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/25"
-                      />
-                      <button
-                        type="button"
-                        disabled={activeCall.phase !== 'connected' || !livePhrase.trim()}
-                        onClick={() => void handleMidCallSpeak(livePhrase)}
-                        className="h-10 px-3.5 inline-flex items-center gap-1.5 text-sm font-medium text-white bg-[#140f45] hover:bg-[#221b69] shadow-2xs disabled:opacity-40 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                      >
-                        <Send className="w-3.5 h-3.5" />
-                        {speaking ? 'Sending...' : 'Speak'}
-                      </button>
-                    </div>
-                  </div>
-
-                  {lastSpokenText && (
-                    <p className="text-xs text-[#4e5478]">
-                      Spoken on call: &ldquo;{lastSpokenText}&rdquo;
-                    </p>
-                  )}
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={handleTogglePreCallVoice}
-                      className={`flex-1 h-10 px-3 inline-flex items-center justify-center gap-2 text-sm font-medium rounded-lg border transition-colors whitespace-nowrap ${
-                        preCallRecording
-                          ? 'bg-rose-600 hover:bg-rose-700 text-white border-rose-500'
-                          : openingAudio
-                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
-                            : 'bg-[#f7f8fc] text-[#1f1a57] border-[#140f45]/10 hover:bg-[#eef0fa]'
-                      }`}
-                    >
-                      {preCallRecording ? <Square className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
-                      {preCallRecording
-                        ? 'Stop Recording'
-                        : openingAudio
-                          ? `Voice greeting ready (${openingAudio.durationSec}s)`
-                          : 'Record Voice Greeting (Optional)'}
-                    </button>
-                    {openingAudio && !preCallRecording && (
-                      <button
-                        type="button"
-                        onClick={() => setOpeningAudio(null)}
-                        className="h-10 px-3 text-xs font-medium text-[#4e5478] hover:text-[#140f45] border border-[#140f45]/10 rounded-lg bg-white whitespace-nowrap shrink-0"
-                      >
-                        Clear
-                      </button>
-                    )}
-                  </div>
-                  <p className="text-xs text-[#6a7099]">
-                    Type an opening line below or leave blank to speak live by mic or text once connected.
-                  </p>
-                </div>
-              )}
-
-              {!activeCall && (
-                <div className="pt-1 space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs text-[#6a7099]">Type opening message (optional)</span>
-                    <button
-                      type="button"
-                      onClick={handleAiDraft}
-                      disabled={drafting}
-                      className="inline-flex items-center gap-1.5 text-xs font-medium text-[#5b3df5] hover:text-[#5b3df5] disabled:opacity-50 whitespace-nowrap shrink-0"
-                    >
-                      <Sparkles className="w-3.5 h-3.5" />
-                      {drafting ? 'Drafting...' : 'Draft script'}
-                    </button>
-                  </div>
-                  <textarea
-                    rows={2}
-                    value={scriptText}
-                    onChange={(e) => setScriptText(e.target.value)}
-                    placeholder="Type an opening line to speak when answered, or leave blank..."
-                    className="w-full p-2.5 text-sm bg-white border border-[#140f45]/10 rounded-lg text-[#140f45] focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/25 resize-none"
-                  />
-                </div>
-              )}
-            </div>
-
-            {!activeCall &&
-              (() => {
-                const selectedCarrier = 'signalwire' as 'telnyx' | 'twilio' | 'signalwire';
-                const telnyxReady = false;
-                const twilioReady = false;
-                const signalwireReady = Boolean(providerStatus?.signalwireConfigured);
-                const selectedReady = signalwireReady;
-                const selectedLabel = formatCallServerLabel(selectedCarrier);
-
-                return (
-                  <div className="space-y-2.5 pt-1">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-medium text-[#4e5478]">Call Server</span>
-                      <div className="px-2.5 py-1 text-xs font-medium rounded-md bg-[#f2f4fb] text-[#140f45]">
-                        Call Server · {signalwireReady ? 'Connected' : 'Setup Pending'}
-                      </div>
-                    </div>
-
-                    {providerStatus && !selectedReady && !previewOnly && (
-                      <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-950 leading-relaxed space-y-2">
-                        {selectedCarrier === 'telnyx' ? (
-                          (() => {
-                            const hasKey = Boolean(providerStatus.telnyxApiKeyConfigured);
-                            const hasNum = Boolean(providerStatus.telnyxFromNumberConfigured);
-                            const hasConn = Boolean(providerStatus.telnyxConnectionIdConfigured);
-                            const onlyConnMissing = hasKey && hasNum && !hasConn;
-                            return (
-                              <>
-                                <div>
-                                  {onlyConnMissing ? (
-                                    <>
-                                      <strong>Call Server 1 API &amp; number are connected</strong>, awaiting Voice App link.
-                                    </>
-                                  ) : (
-                                    <>
-                                      <strong>Call Server 1 is selected</strong>, awaiting server configuration.
-                                      {twilioReady || signalwireReady
-                                        ? ' Switch call server above or finish configuring Call Server 1.'
-                                        : ' Use Audio Test below while finishing setup.'}
-                                    </>
-                                  )}
-                                </div>
-                                {onlyConnMissing && onAutoSetupTelnyx && (
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    <button
-                                      type="button"
-                                      disabled={Boolean(settingUpTelnyx)}
-                                      onClick={async () => {
-                                        setTelnyxSetupFeedback(null);
-                                        const res = await onAutoSetupTelnyx();
-                                        if (res.ok) {
-                                          setTelnyxSetupFeedback({
-                                            tone: 'ok',
-                                            text: res.connectionId
-                                              ? `Call Server 1 Voice App ready (ID: ${res.connectionId})${res.numberLinked ? ' and linked to your number.' : '.'}`
-                                              : 'Call Server 1 Voice App linked.',
-                                          });
-                                        } else {
-                                          setTelnyxSetupFeedback({
-                                            tone: 'err',
-                                            text: res.error || 'Could not auto-create Call Server 1 Voice App.',
-                                          });
-                                        }
-                                      }}
-                                      className="px-2.5 py-1 text-[11px] font-medium bg-amber-700 text-white hover:bg-amber-800 font-semibold disabled:opacity-50 rounded-md transition-colors"
-                                    >
-                                      {settingUpTelnyx
-                                        ? 'Connecting Voice App...'
-                                        : 'Auto-Create & Link Voice App'}
-                                    </button>
-                                    {(twilioReady || signalwireReady) && (
-                                      <span className="text-amber-800">or switch server above</span>
-                                    )}
-                                  </div>
-                                )}
-                                {telnyxSetupFeedback && (
-                                  <div
-                                    className={`text-[11px] font-medium ${
-                                      telnyxSetupFeedback.tone === 'ok'
-                                        ? 'text-emerald-800'
-                                        : 'text-rose-700'
-                                    }`}
-                                  >
-                                    {telnyxSetupFeedback.text}
-                                  </div>
-                                )}
-                              </>
-                            );
-                          })()
-                        ) : selectedCarrier === 'signalwire' ? (
-                          <>
-                            <strong>Call Server 3 is selected</strong> — configure server credentials in the Stack &amp; Cost Guide
-                            {telnyxReady || twilioReady
-                              ? ', or switch call server above.'
-                              : ', or switch routing to Audio Test below.'}
-                          </>
-                        ) : (
-                          <>
-                            <strong>Call Server 2 is selected</strong> — awaiting server credentials.
-                            {telnyxReady || signalwireReady
-                              ? ' Switch call server above or finish configuring Call Server 2.'
-                              : ' Configure server keys or switch routing to Audio Test.'}
-                          </>
-                        )}
-                      </div>
-                    )}
-
-                    {selectedCarrier === 'telnyx' &&
-                      telnyxReady &&
-                      !previewOnly &&
-                      providerStatus?.telnyxOutboundProfileAssigned === false &&
-                      onAttachTelnyxOutboundProfile && (
-                        <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-950 space-y-2">
-                          <div>
-                            <strong>One step left for Call Server 1 outbound calls:</strong> attach an{' '}
-                            <strong>Outbound Voice Profile</strong> to your Voice App. Paste your Profile ID below (or leave blank to auto-select) and click <strong>Attach Profile</strong>.
-                          </div>
-                          <div className="flex items-center gap-1.5">
-                            <input
-                              type="text"
-                              value={telnyxProfileIdInput}
-                              onChange={(e) => setTelnyxProfileIdInput(e.target.value)}
-                              placeholder="Outbound Profile ID (optional)"
-                              className="flex-1 min-w-0 h-7 px-2 text-[11px] font-mono bg-white border border-amber-300 rounded text-[#140f45] focus:outline-none focus:ring-1 focus:ring-amber-500/30"
-                            />
-                            <button
-                              type="button"
-                              disabled={Boolean(settingUpTelnyx)}
-                              onClick={async () => {
-                                setTelnyxSetupFeedback(null);
-                                const res = await onAttachTelnyxOutboundProfile(telnyxProfileIdInput);
-                                if (res.ok) {
-                                  setTelnyxProfileIdInput('');
-                                  setTelnyxSetupFeedback({
-                                    tone: 'ok',
-                                    text: `Outbound Voice Profile attached (${res.outboundProfileId || 'ready'}). Call Server 1 is ready for calls.`,
-                                  });
-                                } else {
-                                  setTelnyxSetupFeedback({
-                                    tone: 'err',
-                                    text: res.error || 'Could not attach Outbound Voice Profile.',
-                                  });
-                                }
-                              }}
-                              className="h-7 px-2.5 text-[11px] font-medium bg-amber-700 text-white hover:bg-amber-800 font-semibold disabled:opacity-50 rounded whitespace-nowrap shrink-0 transition-colors"
-                            >
-                              {settingUpTelnyx ? 'Attaching...' : 'Attach Profile'}
-                            </button>
-                          </div>
-                          {telnyxSetupFeedback && (
-                            <div
-                              className={`text-[11px] font-medium ${
-                                telnyxSetupFeedback.tone === 'ok'
-                                  ? 'text-emerald-800'
-                                  : 'text-rose-700'
-                              }`}
-                            >
-                              {telnyxSetupFeedback.text}
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                    {selectedCarrier === 'telnyx' && telnyxReady && telnyxSetupFeedback?.tone === 'ok' && (
-                      <div className="p-2 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-950">
-                        {telnyxSetupFeedback.text}
-                      </div>
-                    )}
-
-                    {providerStatus?.telephonyConfigured && (
-                      <div className="flex items-center justify-between gap-3">
-                        <span className="text-xs font-medium text-[#4e5478]">Call routing</span>
-                        <div className="flex items-center gap-1 p-1 bg-[#f2f4fb] rounded-lg">
-                          <button
-                            type="button"
-                            onClick={() => setPreviewOnly(false)}
-                            className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                              !previewOnly ? 'bg-white text-[#140f45] shadow-sm' : 'text-[#4e5478] hover:text-[#140f45]'
-                            }`}
-                          >
-                            {selectedLabel}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setPreviewOnly(true)}
-                            className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                              previewOnly ? 'bg-white text-[#140f45] shadow-sm' : 'text-[#4e5478] hover:text-[#140f45]'
-                            }`}
-                          >
-                            Audio Test
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                );
-              })()}
-
-            {!activeCall ? (
-              <button
-                type="button"
-                onClick={handleStartCall}
-                disabled={calling || preCallRecording}
-                className="w-full h-11 inline-flex items-center justify-center gap-2 px-4 text-sm font-semibold text-[#140f45] bg-[#c9ff5c] hover:bg-[#befa4b] font-bold disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap"
-              >
-                <Phone className="w-4 h-4" />
-                {calling
-                  ? 'Synthesizing & Dialing...'
-                  : !previewOnly && providerStatus?.telephonyConfigured
-                    ? `Place Call via ${formatCallServerLabel(
-                        providerStatus.selectedTelephonyProvider || providerStatus.activeTelephonyProvider,
-                      )}`
-                    : 'Start Audio Test'}
-              </button>
             ) : (
-              <button
-                type="button"
-                onClick={handleEndCall}
-                className="w-full h-11 inline-flex items-center justify-center gap-2 px-4 text-sm font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg transition-colors whitespace-nowrap"
-              >
-                <PhoneOff className="w-4 h-4" />
-                {activeCall.phase === 'ringing'
-                  ? 'Cancel Call (Ringing...)'
-                  : `End Call (${formatDuration(elapsedSec)})`}
-              </button>
-            )}
-          </div>
-        </section>
-
-        <section className="lg:col-span-7 bg-white border border-[#140f45]/10 rounded-xl p-6 space-y-5">
-          <div className="flex items-center justify-between gap-4 border-b border-[#140f45]/[0.07] pb-4">
-            <div>
-              <h2 className="text-lg font-semibold text-[#140f45]">
-                {activeCall ? `Live Call · ${activeCall.name || activeCall.phone}` : 'Mid-Call Voice Console'}
-              </h2>
-              <p className="text-sm text-[#6a7099] mt-0.5">
-                {activeCall
-                  ? activeCall.phase === 'ringing'
-                    ? `Ringing via ${activeCall.mode === 'pstn' ? 'Call Server' : 'Audio Test'}... waiting for answer`
-                    : `${activeCall.mode === 'pstn' ? 'Connected over two-way live stream' : 'Audio Test session'} · Est. cost $${(activeCall.accumulatedCostCents / 100).toFixed(4)}`
-                  : 'Use saved Quick-Speak phrases or optional typed responses during an active call.'}
-              </p>
-            </div>
-            {activeCall && (
-              <div
-                className={`flex items-center gap-2 text-sm font-mono tabular-nums font-medium ${
-                  activeCall.phase === 'ringing' ? 'text-amber-700' : 'text-emerald-700'
-                }`}
-              >
-                <Clock className="w-4 h-4" />
-                <span>
-                  {activeCall.phase === 'ringing' ? 'Ringing' : formatDuration(elapsedSec)}
-                </span>
-              </div>
-            )}
-          </div>
-
-          <div className="space-y-2.5">
-            <label className="block text-xs font-medium text-[#4e5478]">
-              Type anything to speak on the call
-            </label>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={livePhrase}
-                onChange={(e) => setLivePhrase(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && activeCall?.phase === 'connected' && livePhrase.trim()) {
-                    void handleMidCallSpeak(livePhrase);
+              <select
+                className="rt-input"
+                value={selectedCallAgent?.id || ""}
+                onChange={(e) => {
+                  setSelectedAgentId(e.target.value);
+                  const found = agents.find((a) => a.id === e.target.value);
+                  if (found?.greeting) {
+                    setScriptText(found.greeting);
                   }
                 }}
-                disabled={!activeCall || activeCall.phase !== 'connected'}
-                placeholder={
-                  activeCall?.phase === 'ringing'
-                    ? 'Waiting for recipient to answer...'
-                    : activeCall
-                      ? 'Type a phrase and press Enter...'
-                      : 'Start a call on the left to use live mic or type to speak'
-                }
-                className="flex-1 min-w-[180px] h-10 px-3 text-sm bg-white border border-[#140f45]/10 rounded-lg text-[#140f45] disabled:bg-[#f7f8fc] focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/25"
-              />
-              <button
-                type="button"
-                disabled={!activeCall || activeCall.phase !== 'connected' || !livePhrase.trim()}
-                onClick={() => handleMidCallSpeak(livePhrase)}
-                className="h-10 px-4 inline-flex items-center gap-2 text-sm font-medium text-white bg-[#140f45] hover:bg-[#221b69] shadow-2xs disabled:opacity-40 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
-                <Send className="w-3.5 h-3.5" />
-                {speaking ? 'Sending...' : 'Speak'}
-              </button>
-            </div>
-          </div>
-
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-[#4e5478]">
-                One-click Quick-Speak scripts ({scripts.length})
-              </span>
-              {lastAudioUrl && (
-                <button
-                  type="button"
-                  onClick={() => audioRef.current?.play().catch(() => {})}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-[#5b3df5] hover:text-[#5b3df5] whitespace-nowrap"
-                >
-                  <Volume2 className="w-3.5 h-3.5" />
-                  Replay last clip
-                </button>
-              )}
-            </div>
-
-            {scripts.length === 0 ? (
-              <p className="text-sm text-[#6a7099] py-4 border border-dashed border-[#140f45]/10 rounded-lg text-center">
-                No saved voice scripts yet. Add reusable phrases in Voice Clone Studio.
-              </p>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {scripts.slice(0, 6).map((sc) => (
-                  <button
-                    key={sc.id}
-                    type="button"
-                    disabled={speaking || activeCall?.phase === 'ringing'}
-                    onClick={() => {
-                      if (activeCall?.phase === 'connected') {
-                        void handleMidCallSpeak(sc.text);
-                      } else if (!activeCall) {
-                        setScriptText(sc.text);
-                      }
-                    }}
-                    className="text-left p-3 border border-[#140f45]/10 hover:border-[#5b3df5] disabled:opacity-50 rounded-lg transition-colors group"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-medium text-[#140f45] truncate">{sc.title}</span>
-                      <Play className="w-3.5 h-3.5 text-[#858bb3] group-hover:text-[#5b3df5] shrink-0" />
-                    </div>
-                    <p className="text-xs text-[#6a7099] mt-1 line-clamp-2">{sc.text}</p>
-                  </button>
-                ))}
-              </div>
+                {agents.length > 0 ? (
+                  agents.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name} ({a.sttProvider === "assemblyai" ? "AssemblyAI" : "Deepgram"})
+                    </option>
+                  ))
+                ) : (
+                  <option value="">No agents configured</option>
+                )}
+              </select>
             )}
-          </div>
-        </section>
-      </div>
+          </label>
 
-      <section className="bg-white border border-[#140f45]/10 rounded-xl overflow-hidden">
-        <div className="p-4 sm:px-6 border-b border-[#140f45]/10 space-y-3.5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <h3 className="text-base font-semibold text-[#140f45]">Call History &amp; Activity</h3>
-              <p className="text-xs text-[#6a7099]">
-                Browse recent and archived calls with date filters, duration, and per-call cost tracking
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative flex-1 sm:flex-initial">
-                <Search className="w-3.5 h-3.5 text-[#858bb3] absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search phone, name, or notes..."
-                  className="w-full sm:w-52 h-9 pl-8 pr-3 text-xs bg-[#f7f8fc] border border-[#140f45]/10 rounded-lg text-[#140f45] focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/25"
-                />
-              </div>
-              <div className="flex items-center gap-1 p-1 bg-[#f2f4fb] rounded-lg">
-                {(['all', 'pstn', 'local-preview'] as const).map((tab) => (
-                  <button
-                    key={tab}
-                    type="button"
-                    onClick={() => setStatusFilter(tab)}
-                    className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                      statusFilter === tab
-                        ? 'bg-white text-[#140f45] shadow-sm'
-                        : 'text-[#4e5478] hover:text-[#140f45]'
-                    }`}
-                  >
-                    {tab === 'all' ? 'All' : tab === 'pstn' ? 'Call Server' : 'Audio Test'}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
+          <label className="block">
+            <span className="rt-field-label">Live voice engine</span>
+            <select
+              className="rt-input"
+              value={liveEngine}
+              onChange={(e) => handleSelectEngine(e.target.value as LiveSpeechEngine)}
+            >
+              <option value="streaming-stt-tts">Streaming STT + TTS</option>
+              <option value="speech-to-speech">Direct S2S</option>
+              <option value="rvc-stream">Seed-VC / RVC stream</option>
+            </select>
+          </label>
 
-          {/* Calendar Date Range Selector for Old & Recent History */}
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 pt-2.5 border-t border-[#140f45]/[0.07]">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#4e5478] mr-1">
-                <Calendar className="w-3.5 h-3.5 text-[#5b3df5]" />
-                Date Range:
-              </span>
-              {(
-                [
-                  { id: 'all', label: 'All Time' },
-                  { id: 'today', label: 'Today' },
-                  { id: '7d', label: 'Last 7 Days' },
-                  { id: '30d', label: 'Last 30 Days' },
-                ] as const
-              ).map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => applyQuickDatePreset(preset.id)}
-                  className={`h-7 px-2.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
-                    activeDatePreset === preset.id
-                      ? 'bg-[#5b3df5]/[0.07] border-[#5b3df5]/30 text-[#4327d1]'
-                      : 'bg-white border-[#140f45]/10 text-[#4e5478] hover:bg-[#f6f7fc]'
-                  }`}
-                >
-                  {preset.label}
-                </button>
+          <label className="block">
+            <span className="rt-field-label">Speech engine</span>
+            <select
+              className="rt-input"
+              value={sttProvider}
+              onChange={(e) =>
+                handleSelectSttProvider(e.target.value as "deepgram" | "assemblyai")
+              }
+            >
+              <option value="deepgram">Deepgram Nova-3 / Flux</option>
+              <option value="assemblyai">AssemblyAI Agent v3</option>
+            </select>
+          </label>
+
+          <label className="block">
+            <span className="rt-field-label">Microphone</span>
+            <select
+              className="rt-input"
+              value={selectedMicId}
+              onChange={(e) => void handleSelectMicDevice(e.target.value)}
+            >
+              <option value="default">System default mic</option>
+              {micDevices.map((d) => (
+                <option key={d.deviceId} value={d.deviceId}>
+                  {d.label}
+                </option>
               ))}
-            </div>
+            </select>
+          </label>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <label className="inline-flex items-center gap-1.5 text-xs text-[#4e5478]">
-                <span>From</span>
-                <input
-                  type="date"
-                  value={historyFromDate}
-                  max={historyToDate || todayYmd}
-                  onChange={(e) => setHistoryFromDate(e.target.value)}
-                  className="h-8 px-2 text-xs font-mono bg-white border border-[#140f45]/10 rounded-lg text-[#140f45] focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/25"
-                  aria-label="Filter calls from date"
-                />
-              </label>
-              <label className="inline-flex items-center gap-1.5 text-xs text-[#4e5478]">
-                <span>To</span>
-                <input
-                  type="date"
-                  value={historyToDate}
-                  min={historyFromDate || undefined}
-                  max={todayYmd}
-                  onChange={(e) => setHistoryToDate(e.target.value)}
-                  className="h-8 px-2 text-xs font-mono bg-white border border-[#140f45]/10 rounded-lg text-[#140f45] focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/25"
-                  aria-label="Filter calls to date"
-                />
-              </label>
-              {(historyFromDate || historyToDate) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setHistoryFromDate('');
-                    setHistoryToDate('');
-                  }}
-                  className="h-8 px-2.5 inline-flex items-center gap-1 text-xs font-medium text-[#4e5478] bg-[#f2f4fb] hover:bg-[#e4e7f5] rounded-lg transition-colors"
-                >
-                  <X className="w-3 h-3" />
-                  Clear
-                </button>
-              )}
-            </div>
+          <label className="block">
+            <span className="rt-field-label">Call audio output</span>
+            <select
+              className="rt-input"
+              value={selectedOutputId}
+              onChange={(e) => void handleSelectOutputDevice(e.target.value)}
+            >
+              <option value="auto">System default</option>
+              {outputDevices.map((d) => (
+                <option key={d.deviceId} value={d.deviceId}>
+                  {d.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+
+        <div className="rt-set">
+          <span>Talk mode</span>
+          <div className="rt-tabs">
+            <button
+              type="button"
+              className={micControlMode === "auto" ? "on" : ""}
+              onClick={() => handleSelectMicControlMode("auto")}
+            >
+              Hands-free (auto)
+            </button>
+            <button
+              type="button"
+              className={micControlMode === "ptt" ? "on" : ""}
+              onClick={() => handleSelectMicControlMode("ptt")}
+            >
+              Push-to-talk
+            </button>
           </div>
         </div>
 
-        {historyLoading && displayedCalls.length === 0 ? (
-          <div className="p-10 text-center text-xs text-[#6a7099]">Loading call history...</div>
-        ) : displayedCalls.length === 0 ? (
-          <div className="p-10 text-center space-y-2">
-            <p className="text-sm font-medium text-[#2d325a]">
-              {historyFromDate || historyToDate || searchQuery.trim()
-                ? 'No calls match this date range or filter'
-                : 'No calls recorded yet'}
-            </p>
-            <p className="text-xs text-[#6a7099]">
-              {historyFromDate || historyToDate || searchQuery.trim()
-                ? 'Try selecting a wider calendar date range or clearing your search filter.'
-                : 'Place your first call above to see duration, server routing, and per-call cost tracking.'}
-            </p>
+        <div className="rt-set">
+          <span>Microphone</span>
+          <div className="rt-tabs">
+            <button
+              type="button"
+              className={!micMuted ? "on" : ""}
+              onClick={() => {
+                if (activeCall) {
+                  if (micMuted || !micRecording) void handleToggleMicSpeak();
+                } else {
+                  setMicMuted(false);
+                  micMutedRef.current = false;
+                }
+              }}
+            >
+              Mic on
+            </button>
+            <button
+              type="button"
+              className={micMuted ? "on" : ""}
+              onClick={() => {
+                if (activeCall) {
+                  if (!micMuted && micRecording) void handleToggleMicSpeak();
+                } else {
+                  setMicMuted(true);
+                  micMutedRef.current = true;
+                }
+              }}
+            >
+              Mic off
+            </button>
           </div>
-        ) : (
-          <>
-            <div className={`overflow-x-auto ${historyLoading ? 'opacity-60 transition-opacity' : ''}`}>
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-[#140f45]/10 text-xs font-medium text-[#6a7099] bg-[#f7f8fc]">
-                    <th className="py-2.5 px-4 sm:px-6">Date &amp; Time</th>
-                    <th className="py-2.5 px-4">Recipient</th>
-                    <th className="py-2.5 px-4">Server &amp; Voice</th>
-                    <th className="py-2.5 px-4">Status</th>
-                    <th className="py-2.5 px-4 text-right">Duration</th>
-                    <th className="py-2.5 px-4 sm:px-6 text-right">Est. Cost</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#140f45]/[0.07] text-sm">
-                  {displayedCalls.map((call) => (
-                    <tr key={call.id} className="hover:bg-[#f6f7fc] transition-colors">
-                      <td className="py-2.5 px-4 sm:px-6 text-xs font-mono tabular-nums text-[#4e5478] whitespace-nowrap">
-                        {formatCallTimestamp(call.createdAt)}
-                      </td>
-                      <td className="py-2.5 px-4">
-                        <div className="font-medium text-[#140f45]">
-                          {call.contactName || call.contactPhone}
-                        </div>
-                        <div className="text-xs text-[#6a7099] font-mono tabular-nums">
-                          {call.direction === 'inbound' ? 'Inbound · ' : 'Outbound · '}
-                          {call.contactPhone}
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-4 text-xs text-[#6a7099] whitespace-nowrap">
-                        {formatCallServerLabel(call.telephonyProvider)} · {formatVoiceEngineLabel(call.voiceProvider)}
-                      </td>
-                      <td className="py-2.5 px-4 whitespace-nowrap">
-                        <span
-                          className={`inline-flex items-center gap-1.5 text-xs font-medium capitalize ${
-                            call.status === 'completed' || call.status === 'active'
-                              ? 'text-emerald-700'
-                              : call.status === 'failed'
-                                ? 'text-rose-700'
-                                : 'text-amber-700'
-                          }`}
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          {call.status}
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#2d325a]">
-                        {formatDuration(call.durationSec)}
-                      </td>
-                      <td className="py-2.5 px-4 sm:px-6 text-right font-mono tabular-nums text-[#140f45]">
-                        ${(call.estimatedCostCents / 100).toFixed(4)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+        </div>
 
-            {/* 25-per-page History Pagination Bar */}
-            <div className="px-4 sm:px-6 py-3 border-t border-[#140f45]/10 bg-[#f7f8fc] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="text-xs text-[#4e5478] font-mono tabular-nums">
-                Showing{' '}
-                <span className="font-semibold text-[#140f45]">
-                  {Math.min(effectiveTotalCount, (historyPage - 1) * HISTORY_PAGE_SIZE + 1)}–
-                  {Math.min(effectiveTotalCount, historyPage * HISTORY_PAGE_SIZE)}
-                </span>{' '}
-                of <span className="font-semibold text-[#140f45]">{effectiveTotalCount}</span> calls
-                <span className="text-[#858bb3]"> · 25 per page</span>
-              </div>
+        <div className="rt-set">
+          <span>Noise isolation</span>
+          <div className="rt-tabs">
+            <button
+              type="button"
+              className={s2sNoiseIsolation ? "on" : ""}
+              onClick={() => {
+                if (!s2sNoiseIsolation) handleToggleS2sNoiseIsolation();
+              }}
+            >
+              On
+            </button>
+            <button
+              type="button"
+              className={!s2sNoiseIsolation ? "on" : ""}
+              onClick={() => {
+                if (s2sNoiseIsolation) handleToggleS2sNoiseIsolation();
+              }}
+            >
+              Off
+            </button>
+          </div>
+        </div>
 
-              <div className="flex items-center gap-1 self-end sm:self-auto">
-                <button
-                  type="button"
-                  disabled={historyPage <= 1 || historyLoading}
-                  onClick={() => setHistoryPage((p) => Math.max(1, p - 1))}
-                  className="h-8 px-2.5 inline-flex items-center gap-1 text-xs font-medium text-[#2d325a] bg-white border border-[#140f45]/10 hover:bg-[#eef0fa] disabled:opacity-45 rounded-lg transition-colors"
-                >
-                  <ChevronLeft className="w-3.5 h-3.5" />
-                  Prev
-                </button>
-
-                {paginationNumbers.map((item, idx) =>
-                  item === 'ellipsis' ? (
-                    <span key={`e-${idx}`} className="px-1.5 text-xs text-[#858bb3]">
-                      …
-                    </span>
-                  ) : (
-                    <button
-                      key={item}
-                      type="button"
-                      disabled={historyLoading}
-                      onClick={() => setHistoryPage(item)}
-                      className={`h-8 min-w-8 px-2 text-xs font-mono tabular-nums font-medium rounded-lg border transition-colors ${
-                        item === historyPage
-                          ? 'bg-[#140f45] text-white border-[#140f45]'
-                          : 'bg-white text-[#2d325a] border-[#140f45]/10 hover:bg-[#eef0fa]'
-                      }`}
-                    >
-                      {item}
-                    </button>
-                  ),
-                )}
-
-                <button
-                  type="button"
-                  disabled={historyPage >= effectiveTotalPages || historyLoading}
-                  onClick={() => setHistoryPage((p) => Math.min(effectiveTotalPages, p + 1))}
-                  className="h-8 px-2.5 inline-flex items-center gap-1 text-xs font-medium text-[#2d325a] bg-white border border-[#140f45]/10 hover:bg-[#eef0fa] disabled:opacity-45 rounded-lg transition-colors"
-                >
-                  Next
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          </>
-        )}
+        <div className="rt-set">
+          <span>Routing</span>
+          <div className="rt-tabs">
+            <button
+              type="button"
+              className={!previewOnly ? "on" : ""}
+              disabled={Boolean(activeCall)}
+              onClick={() => setPreviewOnly(false)}
+            >
+              Call server
+            </button>
+            <button
+              type="button"
+              className={previewOnly ? "on" : ""}
+              disabled={Boolean(activeCall)}
+              onClick={() => setPreviewOnly(true)}
+            >
+              Audio test
+            </button>
+          </div>
+        </div>
       </section>
 
-      {showVocabDrawer && (
-        <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#140f45]/35 backdrop-blur-xs p-0 sm:p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="speech-vocab-modal-title"
-          onClick={() => setShowVocabDrawer(false)}
-        >
-          <div
-            className="w-full sm:max-w-lg glass-auth-card rounded-t-2xl sm:rounded-2xl border-t sm:border border-[#140f45]/12 shadow-2xl max-h-[88dvh] flex flex-col overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
+      {/* 4. Mid-call voice console — exact HTML .card.s12 */}
+      <section className="rt-card rt-s12">
+        <h3>Mid-call voice console</h3>
+        <label className="block mb-3">
+          <span className="rt-field-label">Type a line to speak</span>
+          <input
+            type="text"
+            className="rt-input"
+            value={livePhrase}
+            onChange={(e) => setLivePhrase(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && livePhrase.trim() && activeCall && !speaking) {
+                e.preventDefault();
+                void handleMidCallSpeak(livePhrase);
+              }
+            }}
+            placeholder="Say this in my voice"
+          />
+        </label>
+
+        <div className="rt-bar">
+          <button
+            type="button"
+            className="rt-btn rt-btn-primary"
+            disabled={!activeCall || speaking || !livePhrase.trim()}
+            onClick={() => void handleMidCallSpeak(livePhrase)}
           >
-            <div className="sm:hidden flex justify-center pt-2.5 pb-1">
-              <span className="w-10 h-1 rounded-full bg-[#d6daf0]" />
-            </div>
-            <div className="px-4 sm:px-5 py-3.5 border-b border-[#140f45]/10 flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <h3
-                  id="speech-vocab-modal-title"
-                  className="text-sm font-semibold text-[#140f45] inline-flex items-center gap-2"
-                >
-                  <Languages className="w-4 h-4 text-[#5b3df5] shrink-0" />
-                  <span>Speech Recognition &amp; Vocabulary</span>
-                </h3>
-                <p className="text-[11px] font-mono tabular-nums text-[#6a7099] mt-0.5">
-                  {activeCall?.phase === 'connected'
-                    ? vadEngine === 'silero-wasm'
-                      ? 'Silero VAD'
-                      : vadEngine === 'dsp-fallback'
-                        ? 'DSP VAD'
-                        : 'VAD Loading'
-                    : 'Silero Ready'}{' '}
-                  &middot; {sttLanguage} &middot; {activeKeytermsPreview.length}/100 hints
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowVocabDrawer(false)}
-                aria-label="Close Speech Recognition and Vocabulary"
-                className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-[#6a7099] hover:text-[#140f45] hover:bg-[#eef0fa] transition-colors shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-4 sm:p-5 overflow-y-auto space-y-4">
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="dialer-stt-provider"
-                  className="block text-xs font-semibold text-[#2d325a]"
-                >
-                  Recognition Provider
-                </label>
-                <select
-                  id="dialer-stt-provider"
-                  value={sttProvider}
-                  onChange={(e) =>
-                    handleSelectSttProvider(
-                      e.target.value === 'assemblyai' ? 'assemblyai' : 'deepgram',
-                    )
-                  }
-                  className="w-full h-10 px-3 text-sm bg-white border border-[#140f45]/10 rounded-lg text-[#140f45] focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/25"
-                >
-                  <option value="deepgram">
-                    Deepgram Nova-3 ({providerStatus?.deepgramConfigured ? 'Ready' : 'Not set'})
-                  </option>
-                  <option value="assemblyai">
-                    AssemblyAI 3.7 ({providerStatus?.assemblyaiConfigured ? 'Ready' : 'Needs ASSEMBLYAI_API_KEY'})
-                  </option>
-                </select>
-                {sttProvider === 'assemblyai' && !providerStatus?.assemblyaiConfigured && (
-                  <p className="text-[11px] text-amber-700">
-                    Add <span className="font-mono">ASSEMBLYAI_API_KEY</span> in Settings &rarr; Secrets to enable AssemblyAI; Deepgram stays active as fallback until then.
-                  </p>
-                )}
-              </div>
-
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="dialer-stt-language"
-                  className="block text-xs font-semibold text-[#2d325a]"
-                >
-                  Recognition Language
-                </label>
-                <select
-                  id="dialer-stt-language"
-                  value={sttLanguage}
-                  onChange={(e) => handleSelectSttLanguage(e.target.value)}
-                  className="w-full h-10 px-3 text-sm bg-white border border-[#140f45]/10 rounded-lg text-[#140f45] focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/25"
-                >
-                  {STT_LANGUAGE_OPTIONS.map((opt) => (
-                    <option key={opt.code} value={opt.code}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="space-y-1.5">
-                <span className="block text-xs font-semibold text-[#2d325a]">
-                  Microphone Capture Mode
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void handleToggleHighClarityCapture()}
-                  className={`w-full px-3 py-2.5 rounded-lg border transition-colors flex items-center justify-between gap-2 text-left ${
-                    highClarityCapture
-                      ? 'bg-[#5b3df5]/[0.06] border-[#5b3df5] text-[#140f45]'
-                      : 'bg-[#f7f8fc] border-[#140f45]/10 text-[#2d325a] hover:bg-[#eef0fa]'
-                  }`}
-                >
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-[#140f45] inline-flex items-center gap-1.5">
-                      <SlidersHorizontal className="w-3.5 h-3.5 text-[#5b3df5] shrink-0" />
-                      <span>
-                        {highClarityCapture ? 'Capture: Raw Consonants' : 'Capture: Filtered AEC'}
-                      </span>
-                    </p>
-                    <p className="text-[11px] text-[#6a7099] mt-0.5 leading-snug">
-                      {highClarityCapture
-                        ? 'Relaxes browser noise suppression to preserve quiet consonants (s, f, t, th).'
-                        : 'Uses browser echo cancellation and noise filtering for busy rooms.'}
-                    </p>
-                  </div>
-                  <span className="text-[11px] font-semibold text-[#5b3df5] shrink-0">Switch</span>
-                </button>
-              </div>
-
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <label
-                    htmlFor="dialer-vocab-hints"
-                    className="text-xs font-semibold text-[#2d325a]"
-                  >
-                    Vocabulary Hints
-                  </label>
-                  <span className="text-[11px] font-mono tabular-nums text-[#6a7099] whitespace-nowrap">
-                    {activeKeytermsPreview.length}/100
-                  </span>
-                </div>
-                <p className="text-[11px] text-[#6a7099] leading-snug">
-                  Boost recognition of names, brands, numbers, or jargon (comma or line separated).
-                </p>
-                <textarea
-                  id="dialer-vocab-hints"
-                  rows={4}
-                  value={customKeytermsText}
-                  onChange={(e) => handleChangeCustomKeytermsText(e.target.value)}
-                  placeholder="e.g., Acuity Labs, Kalls, Mateo Alvarez, SKU-409, Cardiology"
-                  className="w-full p-2.5 text-xs bg-white border border-[#140f45]/10 rounded-lg text-[#140f45] focus:outline-none focus:ring-2 focus:ring-[#5b3df5]/25 resize-y"
-                />
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                  <label className="inline-flex items-center gap-1.5 text-xs text-[#2d325a] select-none cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={includeContactKeyterms}
-                      onChange={(e) => handleToggleIncludeContacts(e.target.checked)}
-                      className="rounded border-[#140f45]/14 text-[#5b3df5] focus:ring-[#5b3df5]/25"
-                    />
-                    <span>Include saved contact names</span>
-                  </label>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={handleImportVocabularyFromScripts}
-                      className="h-8 px-2.5 text-xs font-medium text-[#2d325a] bg-white hover:bg-[#eef0fa] border border-[#140f45]/10 rounded-lg whitespace-nowrap"
-                    >
-                      Import Scripts &amp; Contacts
-                    </button>
-                    {customKeytermsText.trim() && (
-                      <button
-                        type="button"
-                        onClick={() => handleChangeCustomKeytermsText('')}
-                        className="h-8 px-2.5 text-xs font-medium text-[#4e5478] bg-white hover:bg-[#eef0fa] border border-[#140f45]/10 rounded-lg whitespace-nowrap"
-                      >
-                        Clear
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {sttConfigStatus && (
-                <p className="text-xs text-[#4327d1] bg-[#5b3df5]/[0.07] border border-[#5b3df5]/22 rounded-lg px-3 py-2 font-medium">
-                  {sttConfigStatus}
-                </p>
-              )}
-            </div>
-
-            <div className="px-4 sm:px-5 py-3 border-t border-[#140f45]/10 bg-[#f7f8fc] flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowVocabDrawer(false)}
-                className="h-9 px-3.5 text-xs font-medium text-[#2d325a] bg-white hover:bg-[#eef0fa] border border-[#140f45]/10 rounded-lg transition-colors"
-              >
-                Close
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  handleApplyVocabularyLive();
-                  setShowVocabDrawer(false);
-                }}
-                className="h-9 px-4 text-xs font-semibold text-[#140f45] bg-[#c9ff5c] hover:bg-[#befa4b] font-bold rounded-lg transition-colors"
-              >
-                {activeCall?.phase === 'connected' ? 'Apply to Live Call' : 'Save Hints'}
-              </button>
-            </div>
-          </div>
+            {speaking ? "Speaking..." : "Speak"}
+          </button>
+          <button
+            type="button"
+            className="rt-btn"
+            disabled={!activeCall || !speaking}
+            onClick={handleBargeIn}
+          >
+            Interrupt cloned voice
+          </button>
+          {activeCall && micRecording && !micMuted && (
+            <button
+              type="button"
+              className="rt-btn"
+              onClick={handleManualSendMicNow}
+            >
+              Send mic now
+            </button>
+          )}
         </div>
-      )}
+
+        {(agentLiveTurns.length > 0 || liveCaption || lastSpokenText) && (
+          <div className="mt-4">
+            {agentLiveTurns.slice(-6).map((turn, idx) => (
+              <p
+                key={`${turn.speaker}-${idx}`}
+                className={turn.speaker === "agent" ? "rt-msg rt-msg-me" : "rt-msg"}
+              >
+                {turn.text}
+              </p>
+            ))}
+            {liveCaption && <p className="rt-msg">{liveCaption}</p>}
+            {!liveCaption && lastSpokenText && agentLiveTurns.length === 0 && (
+              <p className="rt-msg rt-msg-me">{lastSpokenText}</p>
+            )}
+          </div>
+        )}
+
+        <small className="rt-m block mt-3">
+          Worker conversion delay (last chunk):{" "}
+          {conversionDelayMs !== null
+            ? `${conversionDelayMs} ms`
+            : twilioStreamConnected === true
+              ? "Live stream active"
+              : "shown during a live call"}
+        </small>
+      </section>
+
+      {/* 5. Call history and activity — exact HTML .card.s12 */}
+      <section className="rt-card rt-s12">
+        <h3>Call history and activity</h3>
+
+        <label className="block mb-3">
+          <span className="rt-field-label">Search calls</span>
+          <input
+            type="search"
+            className="rt-input"
+            value={searchQuery}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              setHistoryPage(1);
+            }}
+            placeholder="Phone, name or notes"
+          />
+        </label>
+
+        {displayedCalls.length === 0 ? (
+          <p className="rt-m">
+            {historyLoading
+              ? "Loading call history..."
+              : "No calls yet. Start a call above to see activity here."}
+          </p>
+        ) : (
+          <div>
+            {displayedCalls.map((c, idx) => {
+              const label = c.contactName || c.contactPhone || "Unknown caller";
+              const portrait = getContactPortraitUrl(label);
+              return (
+                <div
+                  key={c.id}
+                  className={idx === 0 ? "rt-row rt-row-first" : "rt-row"}
+                >
+                  <span className="rt-av">
+                    {portrait ? (
+                      <img src={portrait} alt={label} />
+                    ) : (
+                      getPersonInitials(label)
+                    )}
+                  </span>
+                  <div className="rt-row-who">
+                    <b>{label}</b>
+                    <small>
+                      {formatCallDurationText(c)}
+                      {c.createdAt ? ` · ${formatCallTimestamp(c.createdAt)}` : ""}
+                    </small>
+                  </div>
+                  <button
+                    type="button"
+                    className="rt-btn"
+                    onClick={() => {
+                      setToPhone(c.contactPhone);
+                      setContactName(c.contactName || "");
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                    }}
+                  >
+                    Call
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {effectiveTotalPages > 1 && (
+          <div className="rt-bar mt-4">
+            <button
+              type="button"
+              className="rt-btn rt-btn-sm"
+              disabled={historyPage <= 1 || historyLoading}
+              onClick={() => setHistoryPage((p) => Math.max(1, p - 1))}
+            >
+              Previous
+            </button>
+            <span className="rt-m">
+              Page {historyPage} of {effectiveTotalPages} ({effectiveTotalCount} calls)
+            </span>
+            <button
+              type="button"
+              className="rt-btn rt-btn-sm"
+              disabled={historyPage >= effectiveTotalPages || historyLoading}
+              onClick={() => setHistoryPage((p) => Math.min(effectiveTotalPages, p + 1))}
+            >
+              Next
+            </button>
+          </div>
+        )}
+      </section>
     </div>
   );
 }
