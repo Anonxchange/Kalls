@@ -4001,10 +4001,172 @@ export function DialerPanel({
       {/* 2. New call — exact HTML .card.s7 */}
       <section className="rt-card rt-s7">
         <h3>New call</h3>
-        <AcousticWaveBar
-          live={Boolean(activeCall) || speaking || micSpeechDetected || callerSpeaking}
-          bars={48}
-        />
+
+        {micControlMode === "ptt" ? (
+          <button
+            type="button"
+            aria-pressed={pttHeld}
+            aria-label={pttHeld ? "Transmitting voice, release to send" : "Press and hold to talk"}
+            className={`rt-ptt-pad ${pttHeld ? "is-held" : ""}`}
+            onContextMenu={(e) => e.preventDefault()}
+            onDragStart={(e) => e.preventDefault()}
+            onPointerDown={(e) => {
+              e.preventDefault();
+              try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+              } catch {
+                // ignore
+              }
+              pttHeldRef.current = true;
+              setPttHeld(true);
+              unlockAudio();
+              if (activeCall) {
+                const activeMic = micStreamSessionRef.current;
+                if (!activeMic?.active) {
+                  void startLiveMicSession();
+                } else if (
+                  activeMic.stream.getAudioTracks().every((t) => t.readyState === "ended")
+                ) {
+                  stopLiveMicSession();
+                  void startLiveMicSession();
+                } else if (
+                  activeMic.captureCtx &&
+                  activeMic.captureCtx.state !== "running" &&
+                  activeMic.captureCtx.state !== "closed"
+                ) {
+                  void activeMic.captureCtx.resume().catch(() => {});
+                }
+                if (micMutedRef.current) {
+                  void handleToggleMicSpeak();
+                }
+                notifyMicActivity(true);
+                syncAudioGains();
+              }
+            }}
+            onPointerUp={(e) => {
+              e.preventDefault();
+              try {
+                if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                  e.currentTarget.releasePointerCapture(e.pointerId);
+                }
+              } catch {
+                // ignore
+              }
+              pttHeldRef.current = false;
+              setPttHeld(false);
+              if (activeCall) {
+                notifyMicActivity(false);
+                syncAudioGains();
+              }
+              e.currentTarget.blur();
+            }}
+            onPointerCancel={() => {
+              pttHeldRef.current = false;
+              setPttHeld(false);
+              if (activeCall) {
+                notifyMicActivity(false);
+                syncAudioGains();
+              }
+            }}
+            onLostPointerCapture={() => {
+              if (pttHeldRef.current) {
+                pttHeldRef.current = false;
+                setPttHeld(false);
+                if (activeCall) {
+                  notifyMicActivity(false);
+                  syncAudioGains();
+                }
+              }
+            }}
+          >
+            <div className="rt-ptt-stage" aria-hidden="true">
+              {/* Left mirrored acoustic wavelength */}
+              <div className="rt-ptt-wing rt-ptt-wing-left">
+                {Array.from({ length: 18 }, (_, i) => {
+                  const distFromCenter = 17 - i;
+                  const envelope = Math.max(0.22, 1 - distFromCenter / 20);
+                  const harmonic = 0.55 + Math.abs(Math.sin((i + 1) * 0.72) * Math.cos((i + 1) * 0.31)) * 0.45;
+                  const liveBoost = pttHeld ? Math.min(1.35, 0.92 + micLevel * 2.2) : 0.7;
+                  const px = Math.round(8 + envelope * harmonic * 38 * liveBoost);
+                  return (
+                    <span
+                      key={`l-${i}`}
+                      className="rt-ptt-bar"
+                      style={{
+                        height: `${Math.min(50, px)}px`,
+                        animationDelay: `${(distFromCenter % 8) * 0.06}s`,
+                      }}
+                    />
+                  );
+                })}
+              </div>
+
+              {/* Center studio condenser mic trigger orb */}
+              <div className="rt-ptt-orb-wrap">
+                <span className="rt-ptt-ring" />
+                <span className="rt-ptt-ring rt-ptt-ring-2" />
+                <span className="rt-ptt-orb">
+                  <svg
+                    viewBox="0 0 24 24"
+                    width="24"
+                    height="24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <rect x="9" y="2.5" width="6" height="11" rx="3" />
+                    <path d="M9 6.5h2M13 6.5h2M9 9.5h2M13 9.5h2" strokeOpacity="0.65" />
+                    <path d="M5.5 10.5a6.5 6.5 0 0 0 13 0" />
+                    <path d="M12 17v4M9 21h6" />
+                  </svg>
+                </span>
+              </div>
+
+              {/* Right mirrored acoustic wavelength */}
+              <div className="rt-ptt-wing rt-ptt-wing-right">
+                {Array.from({ length: 18 }, (_, i) => {
+                  const distFromCenter = i;
+                  const envelope = Math.max(0.22, 1 - distFromCenter / 20);
+                  const harmonic = 0.55 + Math.abs(Math.sin((i + 2) * 0.72) * Math.cos((i + 1) * 0.29)) * 0.45;
+                  const liveBoost = pttHeld ? Math.min(1.35, 0.92 + micLevel * 2.2) : 0.7;
+                  const px = Math.round(8 + envelope * harmonic * 38 * liveBoost);
+                  return (
+                    <span
+                      key={`r-${i}`}
+                      className="rt-ptt-bar"
+                      style={{
+                        height: `${Math.min(50, px)}px`,
+                        animationDelay: `${(distFromCenter % 8) * 0.06}s`,
+                      }}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="rt-ptt-meta">
+              <span>
+                {pttHeld
+                  ? activeCall
+                    ? "Listening — release to transmit"
+                    : "Push-to-talk pressed — start call to transmit"
+                  : activeCall
+                    ? "Press & hold mic wave to talk"
+                    : "Push-to-talk ready · Press & hold"}
+              </span>
+              <span className="rt-ptt-hint">
+                {pttHeld ? "LIVE TX" : activeCall ? "HOLD SPACE" : "PTT ARMED"}
+              </span>
+            </div>
+          </button>
+        ) : (
+          <AcousticWaveBar
+            live={Boolean(activeCall) || speaking || micSpeechDetected || callerSpeaking}
+            bars={48}
+          />
+        )}
 
         <label className="block mb-3">
           <span className="rt-field-label">Quick-pick contact</span>
@@ -4106,73 +4268,6 @@ export function DialerPanel({
               onClick={() => void handleStartCall()}
             >
               {calling ? "Starting..." : "Start call"}
-            </button>
-          )}
-
-          {activeCall && activeCall.phase === "connected" && micControlMode === "ptt" && (
-            <button
-              type="button"
-              className={`rt-btn ${pttHeld ? "rt-btn-lime" : ""}`}
-              onContextMenu={(e) => e.preventDefault()}
-              onDragStart={(e) => e.preventDefault()}
-              onPointerDown={(e) => {
-                e.preventDefault();
-                try {
-                  e.currentTarget.setPointerCapture(e.pointerId);
-                } catch {
-                  // ignore
-                }
-                pttHeldRef.current = true;
-                setPttHeld(true);
-                unlockAudio();
-                const activeMic = micStreamSessionRef.current;
-                if (
-                  activeMic?.active &&
-                  activeMic.stream.getAudioTracks().every((t) => t.readyState === "ended")
-                ) {
-                  stopLiveMicSession();
-                  void startLiveMicSession();
-                } else if (
-                  activeMic?.captureCtx &&
-                  activeMic.captureCtx.state !== "running" &&
-                  activeMic.captureCtx.state !== "closed"
-                ) {
-                  void activeMic.captureCtx.resume().catch(() => {});
-                }
-                notifyMicActivity(true);
-                syncAudioGains();
-              }}
-              onPointerUp={(e) => {
-                e.preventDefault();
-                try {
-                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                    e.currentTarget.releasePointerCapture(e.pointerId);
-                  }
-                } catch {
-                  // ignore
-                }
-                pttHeldRef.current = false;
-                setPttHeld(false);
-                notifyMicActivity(false);
-                syncAudioGains();
-                e.currentTarget.blur();
-              }}
-              onPointerCancel={() => {
-                pttHeldRef.current = false;
-                setPttHeld(false);
-                notifyMicActivity(false);
-                syncAudioGains();
-              }}
-              onLostPointerCapture={() => {
-                if (pttHeldRef.current) {
-                  pttHeldRef.current = false;
-                  setPttHeld(false);
-                  notifyMicActivity(false);
-                  syncAudioGains();
-                }
-              }}
-            >
-              {pttHeld ? "Listening — release to send" : "Hold to speak"}
             </button>
           )}
 
