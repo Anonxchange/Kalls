@@ -242,20 +242,19 @@ export function DialerPanel({
   const [agentCallGoal, setAgentCallGoal] = useState<string>('');
   const [agentLiveTurns, setAgentLiveTurns] = useState<Array<{ speaker: 'caller' | 'agent'; text: string }>>([]);
   const [agentThinking, setAgentThinking] = useState(false);
-  const [agentOrbColor, setAgentOrbColor] = useState<AgentOrbColor>('rose');
   const agentOrbAudioLevelRef = useRef<number>(0);
 
   const selectedCallAgent = useMemo(
     () => agents.find((a) => a.id === selectedAgentId) || agents[0] || null,
     [agents, selectedAgentId],
   );
-  useEffect(() => {
-    if (selectedCallAgent?.orbColor) {
-      setAgentOrbColor(selectedCallAgent.orbColor);
-    } else if (selectedCallAgent) {
+  const agentOrbColor = useMemo<AgentOrbColor>(() => {
+    if (selectedCallAgent?.orbColor) return selectedCallAgent.orbColor;
+    if (selectedCallAgent) {
       const idx = Math.max(0, agents.findIndex((a) => a.id === selectedCallAgent.id));
-      setAgentOrbColor(AGENT_ORB_PALETTES[idx % AGENT_ORB_PALETTES.length].id);
+      return AGENT_ORB_PALETTES[idx % AGENT_ORB_PALETTES.length].id;
     }
+    return 'rose';
   }, [selectedCallAgent, agents]);
   const callVoiceModeRef = useRef(callVoiceMode);
   const selectedCallAgentRef = useRef(selectedCallAgent);
@@ -4454,7 +4453,7 @@ export function DialerPanel({
                   : "idle"
               }
               color={agentOrbColor}
-              onColorChange={setAgentOrbColor}
+              showColorPicker={false}
               audioLevelRef={agentOrbAudioLevelRef}
               size={208}
               agentName={selectedCallAgent?.name || "AI Agent"}

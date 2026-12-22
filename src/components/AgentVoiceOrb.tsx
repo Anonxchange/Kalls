@@ -350,24 +350,45 @@ export const AgentVoiceOrb: React.FC<AgentVoiceOrbProps> = ({
               <stop offset="100%" stopColor="rgba(18, 12, 34, 0.24)" />
             </radialGradient>
 
-            {/* Tactile rough stippled analog film grain matching Fish Audio */}
-            <filter id={`orbGrain-${uid}`} x="0%" y="0%" width="100%" height="100%">
+            {/* Tactile rough stippled analog grain (fine grit + coarse tooth) */}
+            <filter id={`orbGrainFine-${uid}`} x="0%" y="0%" width="100%" height="100%" colorInterpolationFilters="sRGB">
               <feTurbulence
                 type="fractalNoise"
-                baseFrequency="0.95"
-                numOctaves="3"
-                seed="7"
+                baseFrequency="1.22"
+                numOctaves="4"
+                seed="11"
                 stitchTiles="stitch"
                 result="noise"
               />
               <feColorMatrix type="saturate" values="0" in="noise" result="grayNoise" />
               <feComponentTransfer in="grayNoise" result="crispNoise">
+                <feFuncR type="linear" slope="2.2" intercept="-0.58" />
+                <feFuncG type="linear" slope="2.2" intercept="-0.58" />
+                <feFuncB type="linear" slope="2.2" intercept="-0.58" />
+                <feFuncA type="linear" slope="0.68" />
+              </feComponentTransfer>
+            </filter>
+
+            <filter id={`orbGrainCoarse-${uid}`} x="0%" y="0%" width="100%" height="100%" colorInterpolationFilters="sRGB">
+              <feTurbulence
+                type="turbulence"
+                baseFrequency="0.58"
+                numOctaves="3"
+                seed="23"
+                stitchTiles="stitch"
+                result="coarse"
+              />
+              <feColorMatrix type="saturate" values="0" in="coarse" result="grayCoarse" />
+              <feComponentTransfer in="grayCoarse" result="tooth">
+                <feFuncR type="linear" slope="1.75" intercept="-0.36" />
+                <feFuncG type="linear" slope="1.75" intercept="-0.36" />
+                <feFuncB type="linear" slope="1.75" intercept="-0.36" />
                 <feFuncA type="linear" slope="0.34" />
               </feComponentTransfer>
             </filter>
 
             <filter id={`orbShadow-${uid}`} x="-18%" y="-18%" width="136%" height="140%">
-              <feDropShadow dx="0" dy="10" stdDeviation="10" floodColor={palette.deep} floodOpacity="0.22" />
+              <feDropShadow dx="0" dy="10" stdDeviation="10" floodColor={palette.deep} floodOpacity="0.24" />
             </filter>
           </defs>
 
@@ -395,13 +416,14 @@ export const AgentVoiceOrb: React.FC<AgentVoiceOrbProps> = ({
               {/* Subtle 3D rim depth */}
               <rect x="0" y="0" width="220" height="220" fill={`url(#orbInnerShade-${uid})`} />
 
-              {/* Tactile rough grainy surface texture */}
+              {/* Tactile rough grainy surface texture: fine stipple + coarse analog tooth */}
               <rect
                 x="0"
                 y="0"
                 width="220"
                 height="220"
-                filter={`url(#orbGrain-${uid})`}
+                filter={`url(#orbGrainFine-${uid})`}
+                opacity="0.92"
                 style={{ mixBlendMode: 'overlay' }}
               />
               <rect
@@ -409,8 +431,17 @@ export const AgentVoiceOrb: React.FC<AgentVoiceOrbProps> = ({
                 y="0"
                 width="220"
                 height="220"
-                filter={`url(#orbGrain-${uid})`}
-                opacity="0.45"
+                filter={`url(#orbGrainCoarse-${uid})`}
+                opacity="0.48"
+                style={{ mixBlendMode: 'multiply' }}
+              />
+              <rect
+                x="0"
+                y="0"
+                width="220"
+                height="220"
+                filter={`url(#orbGrainFine-${uid})`}
+                opacity="0.52"
                 style={{ mixBlendMode: 'soft-light' }}
               />
             </g>
