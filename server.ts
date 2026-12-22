@@ -2188,13 +2188,18 @@ async function generateVoiceAgentReply(params: {
 
   for (const modelName of ['gemini-3.5-flash-lite', 'gemini-helium'] as const) {
     try {
-      const interaction = await ai.interactions.create({
-        model: modelName,
-        input: userInput,
-        system_instruction: systemInstruction,
-        generation_config: { thinking_level: 'minimal', max_output_tokens: 110, temperature: 0.6 },
-        store: false,
-      });
+      const interaction = await Promise.race([
+        ai.interactions.create({
+          model: modelName,
+          input: userInput,
+          system_instruction: systemInstruction,
+          generation_config: { thinking_level: 'minimal', max_output_tokens: 220 },
+          store: false,
+        }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Agent reply timeout')), 4500),
+        ),
+      ]);
       const text = (interaction.output_text || '')
         .replace(/[*_`#]/g, '')
         .replace(/^(Agent|Assistant|Reply)\s*:\s*/i, '')
@@ -2249,26 +2254,41 @@ async function streamVoiceAgentReplySentences(params: {
       .trim();
 
   for (const modelName of ['gemini-3.5-flash-lite', 'gemini-helium'] as const) {
+    let firstTokenTimer: ReturnType<typeof setTimeout> | null = null;
     try {
-      const stream = await ai.interactions.create({
+      const streamPromise = ai.interactions.create({
         model: modelName,
         input: userInput,
         system_instruction: systemInstruction,
-        generation_config: { thinking_level: 'minimal', max_output_tokens: 110, temperature: 0.6 },
+        generation_config: { thinking_level: 'minimal', max_output_tokens: 220 },
         stream: true,
         store: false,
       });
+      const stream = await Promise.race([
+        streamPromise,
+        new Promise<never>((_, reject) => {
+          firstTokenTimer = setTimeout(() => reject(new Error('Agent stream start timeout')), 4500);
+        }),
+      ]);
+      if (firstTokenTimer) {
+        clearTimeout(firstTokenTimer);
+        firstTokenTimer = null;
+      }
       for await (const event of stream) {
         if (signal?.aborted) break;
-        if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
-          buffer += event.delta.text;
-          // Flush complete sentences immediately — and on the very first clause, flush early at a natural pause (>= 18 chars) or word boundary (>= 48 chars) so TTS starts speaking ASAP
+        const deltaText =
+          event.event_type === 'step.delta' && event.delta?.type === 'text' && event.delta.text
+            ? event.delta.text
+            : '';
+        if (deltaText) {
+          buffer += deltaText;
+          // Flush complete sentences immediately — and on the very first clause, flush early at a natural pause (>= 14 chars) or word boundary (>= 36 chars) so TTS starts speaking ASAP
           while (!signal?.aborted) {
             const sentenceMatch = buffer.match(/^([\s\S]*?[.!?])(\s+|$)/);
             const firstClauseMatch =
-              !sentenceMatch && emittedCount === 0 && buffer.length >= 20
-                ? buffer.match(/^([\s\S]{18,}?[,;:—–])(\s+)/) ||
-                  (buffer.length >= 52 ? buffer.match(/^([\s\S]{44,58}?\S)(\s+)/) : null)
+              !sentenceMatch && emittedCount === 0 && buffer.length >= 16
+                ? buffer.match(/^([\s\S]{14,}?[,;:—–])(\s+)/) ||
+                  (buffer.length >= 40 ? buffer.match(/^([\s\S]{34,46}?\S)(\s+)/) : null)
                 : null;
             const match = sentenceMatch || firstClauseMatch;
             if (!match) break;
@@ -2295,6 +2315,10 @@ async function streamVoiceAgentReplySentences(params: {
         return fullReply.slice(0, 420);
       }
     } catch {
+      if (firstTokenTimer) {
+        clearTimeout(firstTokenTimer);
+        firstTokenTimer = null;
+      }
       if (emittedCount > 0 || signal?.aborted) {
         return fullReply.slice(0, 420);
       }
@@ -2387,9 +2411,8 @@ function createLiveCallAgentBridge(
   let lastHandledAt = 0;
   let speaking = false;
   let browserPlaybackActive = false;
-  // In Audio Test with an opening greeting, hold a brief startup guard until browser playback signals completion
-  let agentSpeechPlaybackEndAt =
-    bridgeMode === 'local-preview' && config.greeting ? Date.now() + 2600 : 0;
+  // Browser explicitly signals playback state whenever greeting audio plays; never blindly block mic at startup
+  let agentSpeechPlaybackEndAt = 0;
   let lastAgentSpokenText = config.greeting || '';
   let lastAgentSpokenAt = config.greeting ? Date.now() : 0;
   let activeDirectives: string[] = [];
@@ -2523,55 +2546,80 @@ function createLiveCallAgentBridge(
     abortCtrl: AbortController,
   ): Promise<PrefetchedTtsSource> => {
     if (closed || abortCtrl.signal.aborted || !sentence.trim()) return { kind: 'empty' };
+
+    const synthesizeGeminiFallback = async (): Promise<PrefetchedTtsSource> => {
+      if (!hasGeminiKey || closed || abortCtrl.signal.aborted) return { kind: 'empty' };
+      try {
+        const clip = await synthesizeVoiceClip({
+          text: sentence,
+          voiceProvider: 'gemini-voice-design',
+          baseVoiceName: config.baseVoiceName,
+        });
+        if (closed || abortCtrl.signal.aborted) return { kind: 'empty' };
+        const mulaw = clip.mulawBuffer || wavOrPcmToMulaw8k(clip.buffer, 24000);
+        return mulaw.length > 0 ? { kind: 'mulaw', mulaw } : { kind: 'empty' };
+      } catch {
+        return { kind: 'empty' };
+      }
+    };
+
     if (config.voiceEngine === 'cloned-voice' && config.voiceProvider && config.voiceId) {
-      const clip = await synthesizeVoiceClip({
-        text: sentence,
-        voiceProvider: config.voiceProvider,
-        voiceId: config.voiceId,
-        baseVoiceName: config.baseVoiceName,
-      });
-      if (closed || abortCtrl.signal.aborted) return { kind: 'empty' };
-      const mulaw = clip.mulawBuffer || wavOrPcmToMulaw8k(clip.buffer, 24000);
-      return { kind: 'mulaw', mulaw };
+      try {
+        const clip = await synthesizeVoiceClip({
+          text: sentence,
+          voiceProvider: config.voiceProvider,
+          voiceId: config.voiceId,
+          baseVoiceName: config.baseVoiceName,
+        });
+        if (closed || abortCtrl.signal.aborted) return { kind: 'empty' };
+        const mulaw = clip.mulawBuffer || wavOrPcmToMulaw8k(clip.buffer, 24000);
+        if (mulaw.length > 0) return { kind: 'mulaw', mulaw };
+      } catch {
+        // Fall through to Deepgram / Gemini TTS so agent never stays silent
+      }
     }
 
-    if (!dgKey) {
-      const clip = await synthesizeVoiceClip({
-        text: sentence,
-        voiceProvider: 'gemini-voice-design',
-        baseVoiceName: config.baseVoiceName,
-      });
-      if (closed || abortCtrl.signal.aborted) return { kind: 'empty' };
-      const mulaw = clip.mulawBuffer || wavOrPcmToMulaw8k(clip.buffer, 24000);
-      return { kind: 'mulaw', mulaw };
-    }
-
-    const { primary, fallback } = resolveDeepgramAuraModel(config.auraVoiceModel, config.baseVoiceName);
-    const models = Array.from(new Set([primary, fallback, 'aura-asteria-en']));
-    for (const model of models) {
-      const candidate = await fetch(
-        `https://api.deepgram.com/v1/speak?model=${encodeURIComponent(model)}&encoding=mulaw&sample_rate=8000&container=none`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Token ${dgKey}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ text: sentence }),
-          signal: abortCtrl.signal,
-        },
-      );
-      if (candidate.ok && candidate.body) {
-        if (config.auraVoiceModel) {
-          resolvedAuraModelCache.set(config.auraVoiceModel, model);
+    if (dgKey) {
+      const { primary, fallback } = resolveDeepgramAuraModel(config.auraVoiceModel, config.baseVoiceName);
+      const models = Array.from(new Set([primary, fallback, 'aura-asteria-en']));
+      for (const model of models) {
+        if (closed || abortCtrl.signal.aborted) return { kind: 'empty' };
+        const reqTimeout = AbortSignal.timeout(5500);
+        const combinedSignal =
+          typeof AbortSignal.any === 'function'
+            ? AbortSignal.any([abortCtrl.signal, reqTimeout])
+            : abortCtrl.signal;
+        try {
+          const candidate = await fetch(
+            `https://api.deepgram.com/v1/speak?model=${encodeURIComponent(model)}&encoding=mulaw&sample_rate=8000&container=none`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Token ${dgKey}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ text: sentence }),
+              signal: combinedSignal,
+            },
+          );
+          if (candidate.ok && candidate.body) {
+            if (config.auraVoiceModel) {
+              resolvedAuraModelCache.set(config.auraVoiceModel, model);
+            }
+            return { kind: 'stream', resp: candidate };
+          }
+          if (candidate.status !== 400 && candidate.status !== 404 && candidate.status !== 422) {
+            break;
+          }
+        } catch {
+          if (abortCtrl.signal.aborted) return { kind: 'empty' };
+          break;
         }
-        return { kind: 'stream', resp: candidate };
-      }
-      if (candidate.status !== 400 && candidate.status !== 404 && candidate.status !== 422) {
-        break;
       }
     }
-    return { kind: 'empty' };
+
+    // Always fall back to Gemini TTS when Deepgram is unconfigured, throttled, or fails
+    return synthesizeGeminiFallback();
   };
 
   const emitPrefetchedTtsToCall = async (
@@ -2755,11 +2803,16 @@ function createLiveCallAgentBridge(
         if (closed) return;
         const abortCtrl = new AbortController();
         activeTurnAbort = abortCtrl;
-        speaking = true;
         agentAudioCursorEnd = 0;
         let totalDurationMs = 0;
         let sentenceIdx = 0;
+        let emittedSpoken = false;
         let ttsSeq: Promise<void> = Promise.resolve();
+        const turnWatchdog = setTimeout(() => {
+          if (activeTurnAbort === abortCtrl) {
+            abortCtrl.abort();
+          }
+        }, 12000);
         try {
           const fullReply = await streamVoiceAgentReplySentences({
             agent: getRuntimeAgentWithDirectives(),
@@ -2792,6 +2845,7 @@ function createLiveCallAgentBridge(
               voiceModel: config.auraVoiceModel,
             });
             if (bridgeMode === 'local-preview') {
+              emittedSpoken = true;
               notifyBrowser({
                 type: 'spoken',
                 text: fullReply,
@@ -2806,10 +2860,11 @@ function createLiveCallAgentBridge(
             type: 'engine_notice',
             message: `Agent reply error: ${err instanceof Error ? err.message : 'Unable to respond'}`,
           });
-          if (bridgeMode === 'local-preview') {
+        } finally {
+          clearTimeout(turnWatchdog);
+          if (bridgeMode === 'local-preview' && !closed && !emittedSpoken) {
             notifyBrowser({ type: 'spoken', text: '', aborted: true, pacerRemainingMs: 0 });
           }
-        } finally {
           if (activeTurnAbort === abortCtrl) {
             activeTurnAbort = null;
             speaking = false;
@@ -3411,7 +3466,7 @@ function createLiveCallAgentBridge(
       browserPlaybackActive = playing;
       if (playing) {
         geminiInputTextBuf = '';
-        const guardMs = Math.max(400, Math.min(20000, tailMs || 1800));
+        const guardMs = Math.max(400, Math.min(8000, tailMs || 1800));
         agentSpeechPlaybackEndAt = Math.max(agentSpeechPlaybackEndAt, Date.now() + guardMs);
       } else {
         geminiInputTextBuf = '';
@@ -7930,15 +7985,35 @@ async function startServer() {
         }
 
         if (!audioBase64 && getDeepgramApiKey()) {
-          const synth = await synthesizeDeepgramAuraMp3({
-            text: replyText,
-            voiceId: agent.auraVoiceModel,
-            baseVoiceName: agent.baseVoiceName,
-          });
-          audioBase64 = synth.buffer.toString('base64');
-          mimeType = synth.mimeType;
-          activeProvider = 'deepgram-aura';
-          voiceModel = synth.model;
+          try {
+            const synth = await synthesizeDeepgramAuraMp3({
+              text: replyText,
+              voiceId: agent.auraVoiceModel,
+              baseVoiceName: agent.baseVoiceName,
+            });
+            audioBase64 = synth.buffer.toString('base64');
+            mimeType = synth.mimeType;
+            activeProvider = 'deepgram-aura';
+            voiceModel = synth.model;
+          } catch {
+            // Fall through to Gemini TTS below
+          }
+        }
+
+        if (!audioBase64 && process.env.GEMINI_API_KEY) {
+          try {
+            const clip = await synthesizeVoiceClip({
+              text: replyText,
+              voiceProvider: 'gemini-voice-design',
+              baseVoiceName: agent.baseVoiceName,
+            });
+            audioBase64 = clip.buffer.toString('base64');
+            mimeType = clip.mimeType;
+            activeProvider = clip.provider;
+            voiceModel = agent.baseVoiceName || agent.auraVoiceModel;
+          } catch {
+            // Leave empty if all providers fail
+          }
         }
 
         res.json({

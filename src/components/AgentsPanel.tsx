@@ -1168,7 +1168,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
           }
           onColorChange={(nextColor) => updateSelectedAgent({ orbColor: nextColor })}
           audioLevelRef={orbAudioLevelRef}
-          size={144}
+          size={184}
           agentName={selectedAgent?.name || 'AI Agent'}
           subtitle={
             speakingPreview
