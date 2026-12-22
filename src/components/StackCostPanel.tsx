@@ -170,7 +170,7 @@ export function StackCostPanel({
           </div>
           <div className="rt-row">
             <div className="rt-row-who">
-              <b>Deepgram STT</b>
+              <b>Relaytone Turbo STT</b>
               <small>Streaming (~150–300ms)</small>
             </div>
             <span className={providerStatus?.deepgramConfigured ? 'rt-tag rt-tag-ok' : 'rt-tag'}>
@@ -224,8 +224,8 @@ export function StackCostPanel({
                   const res = await onVerifyDeepgram();
                   setVerifyMsg(
                     res.ok
-                      ? { tone: 'ok', text: res.message || 'Deepgram STT verified.' }
-                      : { tone: 'err', text: res.error || 'Deepgram check failed.' },
+                      ? { tone: 'ok', text: res.message || 'Relaytone Turbo STT verified.' }
+                      : { tone: 'err', text: res.error || 'Voice STT check failed.' },
                   );
                 } finally {
                   setVerifyingDeepgram(false);

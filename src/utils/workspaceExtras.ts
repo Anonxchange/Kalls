@@ -27,7 +27,7 @@ export const DEEPGRAM_AURA_VOICES: DeepgramAuraVoiceOption[] = [
 
 export function getDeepgramAuraVoiceLabel(id?: string): string {
   const match = DEEPGRAM_AURA_VOICES.find((v) => v.id === id);
-  return match ? `${match.name} (Deepgram Aura-2)` : 'Thalia (Deepgram Aura-2)';
+  return match ? `${match.name} (Relaytone Studio)` : 'Thalia (Relaytone Studio)';
 }
 
 const STORAGE_PREFIX = 'relaytone_ws_v1';
@@ -53,7 +53,7 @@ export function createDefaultAgents(
   defaultVoiceName: string,
   defaultPhoneNumber: string,
 ): VoiceAgentConfig[] {
-  const voice = defaultVoiceName || 'Thalia (Deepgram Aura-2)';
+  const voice = defaultVoiceName || 'Thalia (Relaytone Studio)';
   const phone = defaultPhoneNumber || 'Unassigned line';
   const now = new Date().toISOString();
   return [
@@ -119,7 +119,7 @@ export function createDefaultAgents(
       voiceEngine: 'deepgram-aura',
       auraVoiceModel: 'aura-2-apollo-en',
       sttProvider: 'assemblyai',
-      voiceName: 'Apollo (Deepgram Aura-2)',
+      voiceName: 'Apollo (Relaytone Studio)',
       phoneNumber: phone,
       greeting: 'Hi there! I am calling to confirm your upcoming visit.',
       instructions:

@@ -7705,6 +7705,31 @@ async function startServer() {
       model: 'aura-2-apollo-en',
       text: 'Thanks so much, 2:30 PM still works perfectly on my end.',
     },
+    'ask-hours': {
+      speaker: 'agent',
+      model: 'aura-2-thalia-en',
+      text: 'We are open Monday through Saturday from 8:00 AM to 6:00 PM local time, and our AI receptionist answers calls 24/7.',
+    },
+    'ask-shipping': {
+      speaker: 'agent',
+      model: 'aura-2-thalia-en',
+      text: 'Yes, we ship internationally with tracked express delivery in 3 to 5 business days. I can text you the live shipping rate right now.',
+    },
+    'ask-pricing': {
+      speaker: 'agent',
+      model: 'aura-2-thalia-en',
+      text: 'Pay-as-you-go starts at 4 cents per minute with no monthly lock-in, or bundles start at 29 dollars a month.',
+    },
+    'ask-book': {
+      speaker: 'agent',
+      model: 'aura-2-thalia-en',
+      text: 'I have openings tomorrow at 10:30 AM and 2:30 PM. Let me know which slot works best and I will send a confirmation text.',
+    },
+    'ask-default': {
+      speaker: 'agent',
+      model: 'aura-2-thalia-en',
+      text: 'Thanks for asking. I can answer questions, book appointments, or pass your call straight to a teammate anytime.',
+    },
   };
 
   const demoVoiceAudioCache = new Map<string, { audioBase64: string; mimeType: string; model: string }>();

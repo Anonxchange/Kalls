@@ -166,7 +166,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
       sttProvider: providerStatus?.assemblyaiConfigured && !providerStatus?.deepgramConfigured
         ? 'assemblyai'
         : 'deepgram',
-      voiceName: 'Thalia (Deepgram Aura-2)',
+      voiceName: 'Thalia (Relaytone Studio)',
       phoneNumber: phoneOptions[0] || 'Workspace default line',
       greeting: `Hi! Thank you for calling ${workspace?.brandName || workspace?.name || 'us'}. How can I help?`,
       instructions:
@@ -191,7 +191,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
     onSaveAgents(next);
     setSelectedId(fresh.id);
     setEditorTab('setup');
-    setStatusMessage(`Created "${fresh.name}" with Deepgram Aura-2 studio voice.`);
+    setStatusMessage(`Created "${fresh.name}" with Relaytone Studio voice.`);
   };
 
   const handleAddKnowledge = (e: React.FormEvent) => {
@@ -317,7 +317,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
       if (data.audioBase64) {
         playServerAudioBase64(data.audioBase64, data.mimeType || 'audio/mpeg');
       } else {
-        setStatusMessage('Deepgram API key is required on the server to play studio Aura-2 audio.');
+        setStatusMessage('Server voice engine key is required to play Relaytone Studio audio.');
       }
       return data;
     } catch (err) {
@@ -391,11 +391,11 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
         <div className="mb-4 flex-1">
           {agents.map((agent, idx) => {
             const isSel = selectedAgent?.id === agent.id;
-            const sttLabel = agent.sttProvider === 'assemblyai' ? 'AssemblyAI' : 'Deepgram';
+            const sttLabel = agent.sttProvider === 'assemblyai' ? 'AssemblyAI' : 'Relaytone Turbo';
             const voiceShort =
               agent.voiceEngine === 'cloned-voice'
                 ? agent.voiceName
-                : (DEEPGRAM_AURA_VOICES.find((v) => v.id === agent.auraVoiceModel)?.name || 'Thalia') + ' · Aura-2';
+                : (DEEPGRAM_AURA_VOICES.find((v) => v.id === agent.auraVoiceModel)?.name || 'Thalia') + ' · Studio';
             return (
               <div
                 key={agent.id}
@@ -435,7 +435,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
             <div>
               <h2 className="mb-0!">{selectedAgent.name}</h2>
               <p className="text-xs text-[#62678a]">
-                {selectedSttProvider === 'assemblyai' ? 'AssemblyAI Agent STT' : 'Deepgram Nova-3 STT'} ·{' '}
+                {selectedSttProvider === 'assemblyai' ? 'AssemblyAI Agent STT' : 'Relaytone Turbo STT'} ·{' '}
                 {selectedVoiceEngine === 'cloned-voice'
                   ? `Cloned: ${selectedAgent.voiceName}`
                   : getDeepgramAuraVoiceLabel(selectedAuraModel)}{' '}
@@ -519,15 +519,15 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
                 </div>
               </div>
 
-              {/* Deepgram & AssemblyAI Real-Time Voice Agent Runtime */}
+              {/* Real-Time Voice Agent Runtime */}
               <div className="rounded-2xl border border-[#140f45]/10 bg-[#f8f8fd] p-3.5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <p className="text-xs font-semibold text-[#140f45]">
-                      Real-time Call Agent Engine (Deepgram &amp; AssemblyAI)
+                      Real-time Call Agent Engine
                     </p>
                     <p className="text-[11px] text-[#62678a]">
-                      Production phone-call speech recognition + studio voice synthesis — works independently of voice cloning.
+                      Production phone-call speech recognition + Relaytone Studio voice synthesis — works independently of voice cloning.
                     </p>
                   </div>
                 </div>
@@ -543,7 +543,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-[#140f45]">Deepgram Nova-3 / Flux</span>
+                      <span className="text-xs font-semibold text-[#140f45]">Relaytone Turbo STT</span>
                       <span
                         className={`text-[10px] font-semibold px-2 py-0.5 rounded-md ${
                           providerStatus?.deepgramConfigured
@@ -555,7 +555,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
                       </span>
                     </div>
                     <p className="text-[11px] text-[#62678a] mt-1">
-                      Ultra-low-latency streaming turn detection &amp; Aura-2 studio voice.
+                      Ultra-low-latency streaming turn detection &amp; Relaytone Studio voice.
                     </p>
                   </button>
 
@@ -603,7 +603,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
                       }}
                       className="rt-input"
                     >
-                      <option value="deepgram-aura">Deepgram Aura-2 Studio Voice (Recommended)</option>
+                      <option value="deepgram-aura">Relaytone Studio Voice (Recommended)</option>
                       <option value="cloned-voice">Workspace Cloned Voice</option>
                     </select>
                   </div>
@@ -611,7 +611,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
                   {selectedVoiceEngine === 'deepgram-aura' ? (
                     <div>
                       <div className="flex items-center justify-between">
-                        <label className="rt-field-label">Deepgram Aura-2 voice</label>
+                        <label className="rt-field-label">Relaytone Studio voice</label>
                         <button
                           type="button"
                           disabled={synthesizingPreview}

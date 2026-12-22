@@ -144,7 +144,7 @@ type AudioRouteMode = 'normal' | 'headset' | 'loudspeaker';
 type VadEngineMode = 'initializing' | 'silero-wasm' | 'dsp-fallback';
 
 const STT_LANGUAGE_OPTIONS: Array<{ code: string; label: string }> = [
-  { code: 'multi', label: 'Multilingual Auto (Nova-3)' },
+  { code: 'multi', label: 'Multilingual Auto' },
   { code: 'en-US', label: 'English (US)' },
   { code: 'en-GB', label: 'English (UK)' },
   { code: 'en-AU', label: 'English (AU)' },
@@ -611,7 +611,7 @@ export function DialerPanel({
       setSttConfigStatus(
         nextProvider === 'assemblyai'
           ? 'Switching to AssemblyAI...'
-          : 'Switching to Deepgram Nova-3...',
+          : 'Switching to Relaytone Turbo...',
       );
       sendLiveSttConfig(sttLanguageRef.current, collectSttKeyterms(), nextProvider);
     }
@@ -2311,21 +2311,21 @@ export function DialerPanel({
                 deepgramConfiguredRef.current = true;
                 const tierLabel =
                   msg.deepgramTier === 'flux'
-                    ? 'Deepgram Flux'
+                    ? 'Relaytone Turbo Flux'
                     : msg.deepgramTier === 'nova-3'
-                      ? 'Deepgram Nova-3'
+                      ? 'Relaytone Turbo v3'
                       : msg.deepgramTier === 'nova-2'
-                        ? 'Deepgram Nova-2'
-                        : 'Deepgram';
+                        ? 'Relaytone Turbo v2'
+                        : 'Relaytone Turbo';
                 setSttConfigStatus(`${tierLabel} · ${sttLanguageRef.current}`);
               } else {
-                setSttConfigStatus(`Gemini Live · ${sttLanguageRef.current}`);
+                setSttConfigStatus(`Relaytone Live · ${sttLanguageRef.current}`);
               }
             } else if (msg.type === 'stt_reconfigured') {
               const langLabel = msg.sttLanguage || sttLanguageRef.current;
               const termCount = typeof msg.keytermCount === 'number' ? msg.keytermCount : 0;
               const providerLabel =
-                msg.sttProvider === 'assemblyai' ? 'AssemblyAI' : 'Deepgram';
+                msg.sttProvider === 'assemblyai' ? 'AssemblyAI' : 'Relaytone Turbo';
               setSttConfigStatus(`${providerLabel} · ${langLabel} · ${termCount} hints`);
             } else if (msg.type === 'rvc_connecting') {
               setEngineNotice('Warming up voice conversion worker...');
@@ -4813,8 +4813,8 @@ export function DialerPanel({
                     const voiceTag =
                       a.voiceEngine === "cloned-voice"
                         ? "Cloned voice"
-                        : getDeepgramAuraVoiceLabel(a.auraVoiceModel).replace(" (Deepgram Aura-2)", " · Aura-2");
-                    const sttTag = a.sttProvider === "assemblyai" ? "AssemblyAI" : "Deepgram";
+                        : getDeepgramAuraVoiceLabel(a.auraVoiceModel).replace(" (Relaytone Studio)", " · Studio");
+                    const sttTag = a.sttProvider === "assemblyai" ? "AssemblyAI" : "Relaytone Turbo";
                     return (
                       <option key={a.id} value={a.id}>
                         {a.name} — {voiceTag} ({sttTag})
@@ -4852,7 +4852,7 @@ export function DialerPanel({
                     handleSelectSttProvider(e.target.value as "deepgram" | "assemblyai")
                   }
                 >
-                  <option value="deepgram">Deepgram Nova-3 / Flux</option>
+                  <option value="deepgram">Relaytone Turbo STT</option>
                   <option value="assemblyai">AssemblyAI Agent v3</option>
                 </select>
               </label>
@@ -4984,7 +4984,7 @@ export function DialerPanel({
                   ? sttConfigStatus
                   : selectedCallAgent?.sttProvider === "assemblyai"
                     ? "AssemblyAI Agent v3 (auto fallback)"
-                    : "Deepgram Nova-3 (auto fallback)"}
+                    : "Relaytone Turbo (auto fallback)"}
               </span>
             </div>
 
@@ -5213,7 +5213,7 @@ export function DialerPanel({
                   ? sttConfigStatus
                   : selectedCallAgent?.sttProvider === "assemblyai"
                     ? "AssemblyAI Agent v3"
-                    : "Deepgram Nova-3"}{" "}
+                    : "Relaytone Turbo"}{" "}
                 ·{" "}
                 {activeCall
                   ? activeCall.mode === "local-preview"

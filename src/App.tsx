@@ -26,6 +26,7 @@ import {
   TurnstileWidget,
 } from './components/TurnstileWidget';
 import { RelaytoneBrandMark } from './components/LandingIcons';
+import ctaGrainBg from './assets/images/cta_grain_bg_1797921210045.jpg';
 import {
   DashAccountIcon,
   DashAgentsIcon,
@@ -1746,13 +1747,13 @@ export default function App() {
       });
       const data = await readJsonResponse<{ ok?: boolean; message?: string; error?: string }>(resp);
       if (!resp.ok || !data.ok) {
-        return { ok: false, error: data.error || 'Deepgram check failed.' };
+        return { ok: false, error: data.error || 'Voice STT check failed.' };
       }
-      return { ok: true, message: data.message || 'Deepgram Nova-3 streaming STT ready.' };
+      return { ok: true, message: data.message || 'Relaytone Turbo streaming STT ready.' };
     } catch (err) {
       return {
         ok: false,
-        error: err instanceof Error ? err.message : 'Failed to verify Deepgram.',
+        error: err instanceof Error ? err.message : 'Failed to verify voice STT.',
       };
     }
   }, [user, getToken]);
@@ -2015,7 +2016,100 @@ export default function App() {
       : '';
 
     return (
-      <div className="relative min-h-screen app-glass-canvas flex items-center justify-center p-6 overflow-hidden">
+      <div className="relative min-h-screen rt-auth-canvas flex items-center justify-center p-6 overflow-hidden">
+        <img
+          src={ctaGrainBg}
+          alt=""
+          aria-hidden="true"
+          className="rt-auth-bg-img"
+        />
+        <div className="rt-auth-grain" aria-hidden="true" />
+        <div className="rt-auth-waves" aria-hidden="true">
+          <svg
+            viewBox="0 0 1440 900"
+            preserveAspectRatio="xMidYMid slice"
+            fill="none"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <defs>
+              <linearGradient id="rtAuthWave1" x1="0%" y1="50%" x2="100%" y2="50%">
+                <stop offset="0%" stopColor="#68b8c9" stopOpacity="0" />
+                <stop offset="22%" stopColor="#89d6e4" stopOpacity="0.48" />
+                <stop offset="50%" stopColor="#ffffff" stopOpacity="0.62" />
+                <stop offset="78%" stopColor="#d49376" stopOpacity="0.45" />
+                <stop offset="100%" stopColor="#3f6ef0" stopOpacity="0" />
+              </linearGradient>
+              <linearGradient id="rtAuthWave2" x1="0%" y1="50%" x2="100%" y2="50%">
+                <stop offset="0%" stopColor="#3f6ef0" stopOpacity="0" />
+                <stop offset="28%" stopColor="#8eaaff" stopOpacity="0.34" />
+                <stop offset="55%" stopColor="#a7e5d3" stopOpacity="0.42" />
+                <stop offset="84%" stopColor="#f4c5a8" stopOpacity="0.32" />
+                <stop offset="100%" stopColor="#d49376" stopOpacity="0" />
+              </linearGradient>
+              <linearGradient id="rtAuthWave3" x1="0%" y1="50%" x2="100%" y2="50%">
+                <stop offset="0%" stopColor="#ffffff" stopOpacity="0" />
+                <stop offset="35%" stopColor="#ffffff" stopOpacity="0.2" />
+                <stop offset="65%" stopColor="#9ec2ff" stopOpacity="0.24" />
+                <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+              </linearGradient>
+            </defs>
+
+            {/* Ambient harmonic frequency waves */}
+            <g className="rt-auth-wave-tertiary">
+              <path
+                d="M-60 455 C 140 315, 290 595, 480 450 C 670 305, 810 580, 1020 448 C 1200 335, 1340 545, 1500 440"
+                stroke="url(#rtAuthWave3)"
+                strokeWidth="1.4"
+              />
+              <path
+                d="M-60 475 C 160 570, 320 340, 520 468 C 710 590, 880 345, 1080 472 C 1250 575, 1380 375, 1500 460"
+                stroke="url(#rtAuthWave3)"
+                strokeWidth="1.2"
+              />
+            </g>
+
+            <g className="rt-auth-wave-secondary">
+              <path
+                d="M-60 448 C 130 355, 265 555, 445 450 C 625 345, 765 565, 965 446 C 1150 335, 1310 535, 1500 448"
+                stroke="url(#rtAuthWave2)"
+                strokeWidth="2.1"
+              />
+              <path
+                d="M-60 452 C 150 535, 310 365, 495 454 C 680 542, 845 360, 1045 454 C 1225 535, 1365 390, 1500 452"
+                stroke="url(#rtAuthWave2)"
+                strokeWidth="1.5"
+                strokeDasharray="3 7"
+              />
+            </g>
+
+            <g className="rt-auth-wave-primary">
+              <path
+                d="M-60 450 C 110 385, 225 525, 380 450 C 535 375, 650 545, 825 450 C 1000 355, 1135 520, 1300 450 C 1390 412, 1450 470, 1500 450"
+                stroke="url(#rtAuthWave1)"
+                strokeWidth="2.6"
+              />
+            </g>
+
+            {/* Subtle horizontal acoustic bar ticks across the horizon */}
+            <g stroke="#ffffff" strokeOpacity="0.22" strokeLinecap="round" strokeWidth="2.2">
+              {Array.from({ length: 48 }).map((_, idx) => {
+                const x = 36 + idx * 29.2;
+                const envelope = Math.sin((idx / 47) * Math.PI);
+                const wave = 0.45 + 0.55 * Math.abs(Math.sin(idx * 0.62 + 0.4));
+                const halfH = Math.max(4, Math.round(envelope * wave * 56));
+                return (
+                  <line
+                    key={idx}
+                    x1={x.toFixed(1)}
+                    y1={450 - halfH}
+                    x2={x.toFixed(1)}
+                    y2={450 + halfH}
+                  />
+                );
+              })}
+            </g>
+          </svg>
+        </div>
         <div className="relative z-10 max-w-md w-full glass-auth-card rounded-[28px] p-7 sm:p-8 space-y-6">
           {!isTenantLockedHost && (
             <button

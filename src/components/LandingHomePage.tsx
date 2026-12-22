@@ -5,19 +5,17 @@ import {
   useState,
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
-  type PointerEvent as ReactPointerEvent,
 } from 'react';
-import heroGlobalTeam from '../assets/images/hero_global_team_1797830635097.jpg';
-import videoGlobalDesk from '../assets/images/video_global_desk_motion_1797831128334.jpg';
-import customerAmara from '../assets/images/customer_amara_fashion_1797830637089.jpg';
-import customerDaniel from '../assets/images/customer_daniel_clinic_1797830638071.jpg';
-import customerPriya from '../assets/images/customer_priya_travel_1797830638661.jpg';
-import customerKofi from '../assets/images/customer_kofi_logistics_1797830641298.jpg';
+import heroEditorialStudio from '../assets/images/hero_editorial_studio_1797920847914.jpg';
+import ctaGrainBg from '../assets/images/cta_grain_bg_1797921210045.jpg';
+import pricingBlueGrainBg from '../assets/images/pricing_blue_grain_bg_1797921639429.jpg';
 import { WORLD_MAP_DOTS_PATH } from '../data/worldMapDots';
 import {
   WorkspaceAnalyticsChart,
   type WorkspaceChartConfig,
 } from './WorkspaceAnalyticsChart';
+import { RelaytoneAgentsShowcase } from './RelaytoneAgentsShowcase';
+import { PARTNER_LOGOS } from './PartnerLogos';
 import {
   playDemoChime,
   prefetchDemoVoiceLine,
@@ -26,25 +24,16 @@ import {
 } from '../utils/demoAudio';
 import {
   ArrowUpRightRefinedIcon,
-  BrowserCallRefinedIcon,
   CallsRefinedIcon,
   CheckRefinedIcon,
-  ChevronLeftRefinedIcon,
-  ChevronRightRefinedIcon,
   CloseRefinedIcon,
   ConsentShieldRefinedIcon,
-  GlobalReachRefinedIcon,
   InboxRefinedIcon,
   MenuRefinedIcon,
   MessagesRefinedIcon,
-  PauseRefinedIcon,
-  PlayRefinedIcon,
   RelaytoneBrandMark,
-  ScaleGrowthRefinedIcon,
-  SmsThreadRefinedIcon,
   TeamRolesRefinedIcon,
   VerifiedSealRefinedIcon,
-  VoiceAgentRefinedIcon,
   VolumeOffRefinedIcon,
   VolumeOnRefinedIcon,
   WalletTopUpRefinedIcon,
@@ -120,17 +109,6 @@ interface PricingTierCard {
   ctaLabel: string;
 }
 
-const MARQUEE_CITIES = [
-  'Lagos',
-  'London',
-  'Nairobi',
-  'New York',
-  'Dubai',
-  'Singapore',
-  'Sydney',
-  'Toronto',
-];
-
 const VOICE_DEMO_MESSAGES: DemoMessage[] = [
   { text: 'Hi, do you ship to Kenya?' },
   { text: 'Yes, we do. Which city should I check for you?', reply: true },
@@ -142,46 +120,6 @@ const SMS_DEMO_MESSAGES: DemoMessage[] = [
   { text: 'Your order is ready. Reply 1 for delivery, 2 for pickup.', reply: true },
   { text: '1' },
   { text: 'Booked for delivery. Reply STOP to opt out.', reply: true },
-];
-
-const CUSTOMER_STORIES: CustomerStory[] = [
-  {
-    id: 'amara',
-    name: 'Amara',
-    role: 'Runs an online fashion shop',
-    summary:
-      'Buyers abroad ask about sizes at night. A voice agent takes the details for the morning.',
-    image: customerAmara,
-    alt: 'Editorial portrait of Amara, founder of an online fashion shop',
-    fallbackBg: '#c9ff5c',
-  },
-  {
-    id: 'daniel',
-    name: 'Daniel',
-    role: 'Manages a dental clinic',
-    summary: 'Patients get a reminder text before each visit and can reply to move it.',
-    image: customerDaniel,
-    alt: 'Editorial portrait of Daniel, dental clinic manager',
-    fallbackBg: '#9ff0e4',
-  },
-  {
-    id: 'priya',
-    name: 'Priya',
-    role: 'Leads a travel agency',
-    summary: 'Missed calls become callbacks, with notes on where the customer wants to go.',
-    image: customerPriya,
-    alt: 'Editorial portrait of Priya, travel agency director',
-    fallbackBg: '#ffc2d1',
-  },
-  {
-    id: 'kofi',
-    name: 'Kofi',
-    role: 'Owns a logistics firm',
-    summary: 'Drivers and customers get updates from one business number.',
-    image: customerKofi,
-    alt: 'Editorial portrait of Kofi, logistics firm owner',
-    fallbackBg: '#cfc6ff',
-  },
 ];
 
 const DASHBOARD_VIEWS: Record<DashboardTab, DashboardViewData> = {
@@ -546,114 +484,24 @@ function getBundleTiers(cycle: BillingCycle): PricingTierCard[] {
   ];
 }
 
-const WAVE_DELAYS = Array.from({ length: 28 }, (_, i) => `-${((i * 0.37) % 1.1).toFixed(2)}s`);
+const WAVE_BAR_HEIGHTS = [
+  18, 28, 46, 56, 38, 26, 70, 82, 48, 30, 52, 66, 58, 34, 42, 62,
+  50, 32, 68, 84, 76, 48, 36, 54, 60, 44, 28, 42, 54, 40, 26, 18,
+];
 
 function VoiceWaveform({ energized = false }: { energized?: boolean }) {
   return (
-    <div className={energized ? 'wave energized' : 'wave'} aria-hidden="true">
-      {WAVE_DELAYS.map((delay, idx) => (
-        <i key={idx} style={{ animationDelay: delay }} />
-      ))}
-    </div>
-  );
-}
-
-interface CinemaReelProps {
-  src: string;
-  poster: string;
-  alt: string;
-  label: string;
-  className?: string;
-}
-
-function CinemaReel({ src, poster, alt, label, className }: CinemaReelProps) {
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const [isPlaying, setIsPlaying] = useState(true);
-  const [progress, setProgress] = useState(0);
-  const [videoFailed, setVideoFailed] = useState(false);
-
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video || videoFailed) return;
-
-    const prefersReduced =
-      typeof window !== 'undefined' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-    if (prefersReduced) {
-      video.pause();
-      setIsPlaying(false);
-      return;
-    }
-
-    const playPromise = video.play();
-    if (playPromise && typeof playPromise.catch === 'function') {
-      playPromise.catch(() => {
-        setIsPlaying(false);
-      });
-    }
-  }, [videoFailed]);
-
-  const togglePlayback = () => {
-    const video = videoRef.current;
-    if (!video) return;
-    if (video.paused) {
-      video
-        .play()
-        .then(() => setIsPlaying(true))
-        .catch(() => setIsPlaying(false));
-    } else {
-      video.pause();
-      setIsPlaying(false);
-    }
-  };
-
-  if (videoFailed) {
-    return (
-      <img
-        src={poster}
-        alt={alt}
-        referrerPolicy="no-referrer"
-        className={className}
-      />
-    );
-  }
-
-  return (
-    <div className={`rt-reel-wrap ${className ?? ''}`}>
-      <video
-        ref={videoRef}
-        src={src}
-        poster={poster}
-        autoPlay
-        loop
-        muted
-        playsInline
-        preload="metadata"
-        aria-label={alt}
-        onTimeUpdate={(e) => {
-          const el = e.currentTarget;
-          if (el.duration > 0) {
-            setProgress((el.currentTime / el.duration) * 100);
-          }
-        }}
-        onError={() => setVideoFailed(true)}
-      />
-      <div className="rt-reel-scrim" aria-hidden="true" />
-      <div className="rt-reel-controls">
-        <button
-          type="button"
-          className="rt-reel-btn"
-          onClick={togglePlayback}
-          aria-label={isPlaying ? `Pause ${label}` : `Play ${label}`}
-        >
-          {isPlaying ? <PauseRefinedIcon size={14} /> : <PlayRefinedIcon size={14} />}
-          <span>{isPlaying ? 'Pause' : 'Play'}</span>
-        </button>
-        <span className="rt-reel-caption">{label}</span>
-      </div>
-      <div className="rt-reel-progress" aria-hidden="true">
-        <span style={{ transform: `scaleX(${Math.max(0.02, progress / 100)})` }} />
+    <div className={energized ? 'rt-wave-stage energized' : 'rt-wave-stage'} aria-hidden="true">
+      <div className={energized ? 'wave energized' : 'wave'}>
+        {WAVE_BAR_HEIGHTS.map((heightPct, idx) => (
+          <i
+            key={idx}
+            style={{
+              height: `${heightPct}%`,
+              animationDelay: `-${((idx * 0.19) % 1.05).toFixed(2)}s`,
+            }}
+          />
+        ))}
       </div>
     </div>
   );
@@ -661,7 +509,6 @@ function CinemaReel({ src, poster, alt, label, className }: CinemaReelProps) {
 
 export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const customerRailRef = useRef<HTMLDivElement | null>(null);
   const demoSignalRef = useRef<{ cancelled: boolean }>({ cancelled: true });
 
   // Navigation drawer
@@ -669,10 +516,13 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
 
   // Interactive demo + audio playback
   const [activeTab, setActiveTab] = useState<DemoTab>('voice');
+  const [voiceThread, setVoiceThread] = useState<DemoMessage[]>(VOICE_DEMO_MESSAGES);
   const [visibleVoiceCount, setVisibleVoiceCount] = useState<number>(VOICE_DEMO_MESSAGES.length);
+  const [demoPrompt, setDemoPrompt] = useState('');
   const [isDemoPlaying, setIsDemoPlaying] = useState(false);
   const [speakingIdx, setSpeakingIdx] = useState<number | null>(null);
   const [soundEnabled, setSoundEnabled] = useState(true);
+  const demoThreadRef = useRef<HTMLDivElement | null>(null);
 
   // Dashboard preview & interactive world map
   const [dashboardTab, setDashboardTab] = useState<DashboardTab>('inbox');
@@ -695,7 +545,6 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
     null
   );
   const [legalDoc, setLegalDoc] = useState<LegalDoc>(null);
-  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
 
   const activeSmsRegion = useMemo(
     () => SMS_REGIONS.find((r) => r.key === smsRegion) ?? SMS_REGIONS[0],
@@ -745,7 +594,7 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
     }
 
     const targets = container.querySelectorAll<HTMLElement>(
-      'section h2, .bento article, .row, .dash, .reach, .book'
+      'section h2, .dash, .reach, .rt-cta-band'
     );
     const observer = new IntersectionObserver(
       (entries) => {
@@ -784,7 +633,7 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
   const handleTabSelect = (tab: DemoTab) => {
     stopDemoPlayback();
     setActiveTab(tab);
-    setVisibleVoiceCount(VOICE_DEMO_MESSAGES.length);
+    setVisibleVoiceCount(voiceThread.length);
   };
 
   const handleToggleSound = () => {
@@ -797,10 +646,101 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
     });
   };
 
+  const resolveDemoQuickReply = (question: string): { lineId: string; replyText: string } => {
+    const q = question.toLowerCase();
+    if (/(open|close|hour|time|schedule|weekend|today)/.test(q)) {
+      return {
+        lineId: 'ask-hours',
+        replyText:
+          'We are open Monday through Saturday from 8:00 AM to 6:00 PM local time, and our AI receptionist answers calls 24/7.',
+      };
+    }
+    if (/(ship|deliver|kenya|london|country|international|track)/.test(q)) {
+      return {
+        lineId: 'ask-shipping',
+        replyText:
+          'Yes, we ship internationally with tracked express delivery in 3 to 5 business days. I can text you the live shipping rate right now.',
+      };
+    }
+    if (/(price|cost|plan|fee|rate|much|dollar|pay)/.test(q)) {
+      return {
+        lineId: 'ask-pricing',
+        replyText:
+          'Pay-as-you-go starts at $0.04 per minute with no monthly lock-in, or bundles start at $29 a month.',
+      };
+    }
+    if (/(book|appoint|resched|slot|visit|consult|demo)/.test(q)) {
+      return {
+        lineId: 'ask-book',
+        replyText:
+          'I have openings tomorrow at 10:30 AM and 2:30 PM. Let me know which slot works best and I will send a confirmation text.',
+      };
+    }
+    return {
+      lineId: 'ask-default',
+      replyText:
+        'Thanks for asking. I can answer questions, book appointments, or pass your call straight to a teammate anytime.',
+    };
+  };
+
+  const handleAskDemoAgent = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const cleaned = demoPrompt.trim();
+    if (!cleaned) return;
+
+    stopDemoPlayback();
+    setDemoPrompt('');
+    setActiveTab('voice');
+
+    const { lineId, replyText } = resolveDemoQuickReply(cleaned);
+    const nextUserIdx = voiceThread.length;
+    const nextReplyIdx = nextUserIdx + 1;
+    const updatedThread: DemoMessage[] = [
+      ...voiceThread,
+      { text: cleaned },
+      { text: replyText, reply: true },
+    ];
+    setVoiceThread(updatedThread);
+    setVisibleVoiceCount(nextUserIdx + 1);
+
+    const signal = { cancelled: false };
+    demoSignalRef.current = signal;
+    setIsDemoPlaying(true);
+
+    window.setTimeout(() => {
+      demoThreadRef.current?.scrollTo({
+        top: demoThreadRef.current.scrollHeight,
+        behavior: 'smooth',
+      });
+    }, 30);
+
+    if (soundEnabled) {
+      void prefetchDemoVoiceLine(lineId);
+    }
+
+    await new Promise((r) => window.setTimeout(r, 260));
+    if (signal.cancelled) return;
+
+    setVisibleVoiceCount(updatedThread.length);
+    setSpeakingIdx(nextReplyIdx);
+    window.setTimeout(() => {
+      demoThreadRef.current?.scrollTo({
+        top: demoThreadRef.current.scrollHeight,
+        behavior: 'smooth',
+      });
+    }, 30);
+
+    await speakDemoLine({ lineId, text: replyText, role: 'agent' }, soundEnabled, signal);
+    if (!signal.cancelled) {
+      setIsDemoPlaying(false);
+      setSpeakingIdx(null);
+    }
+  };
+
   const handlePlayDemo = async () => {
     if (isDemoPlaying) {
       stopDemoPlayback();
-      setVisibleVoiceCount(VOICE_DEMO_MESSAGES.length);
+      setVisibleVoiceCount(voiceThread.length);
       return;
     }
 
@@ -810,6 +750,7 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
     const playingCallsTab = activeTab === 'calls';
     if (!playingCallsTab) {
       setActiveTab('voice');
+      setVoiceThread(VOICE_DEMO_MESSAGES);
       setVisibleVoiceCount(0);
     }
     setIsDemoPlaying(true);
@@ -863,20 +804,6 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
     }
   };
 
-  const scrollCustomers = (direction: -1 | 1) => {
-    customerRailRef.current?.scrollBy({
-      left: direction * 318,
-      behavior: 'smooth',
-    });
-  };
-
-  const handleBentoPointerMove = (event: ReactPointerEvent<HTMLElement>) => {
-    const card = event.currentTarget;
-    const rect = card.getBoundingClientRect();
-    card.style.setProperty('--x', `${event.clientX - rect.left}px`);
-    card.style.setProperty('--y', `${event.clientY - rect.top}px`);
-  };
-
   const handleMapPinKeyDown = (event: ReactKeyboardEvent<SVGGElement>, city: string) => {
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
@@ -889,6 +816,16 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
     setSmsRegion(selectedCity.smsRegionKey);
     const pricingEl = document.getElementById('pricing');
     pricingEl?.scrollIntoView({ behavior: 'smooth' });
+  };
+
+  const handleStartVoiceChatFromShowcase = () => {
+    const demoEl = document.getElementById('demo-line');
+    demoEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (!isDemoPlaying) {
+      window.setTimeout(() => {
+        void handlePlayDemo();
+      }, 360);
+    }
   };
 
   const handleDemoSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -947,10 +884,6 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
     }
   };
 
-  const markImageFailed = (key: string) => {
-    setFailedImages((prev) => ({ ...prev, [key]: true }));
-  };
-
   const callSliderPct = (callMinutes / 5000) * 100;
   const smsSliderPct = (smsSegments / 10000) * 100;
 
@@ -966,9 +899,9 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
               Relaytone
             </a>
             <div className="links">
+              <a href="#agents">Agents</a>
               <a href="#product">Product</a>
               <a href="#pricing">Pricing</a>
-              <a href="#customers">Customers</a>
               <a href="#verify">Verification</a>
               <a href="#faq">FAQ</a>
             </div>
@@ -987,14 +920,14 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
 
           {mobileMenuOpen && (
             <div className="g rt-mobile-drawer" role="dialog" aria-label="Navigation menu">
+              <a href="#agents" onClick={() => setMobileMenuOpen(false)}>
+                Agents
+              </a>
               <a href="#product" onClick={() => setMobileMenuOpen(false)}>
                 Product
               </a>
               <a href="#pricing" onClick={() => setMobileMenuOpen(false)}>
                 Pricing
-              </a>
-              <a href="#customers" onClick={() => setMobileMenuOpen(false)}>
-                Customers
               </a>
               <a href="#verify" onClick={() => setMobileMenuOpen(false)}>
                 Verification
@@ -1048,12 +981,10 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
             </div>
 
             <div className="stage">
-              <CinemaReel
-                src="/assets/videos/relaytone-hero-reel.mp4"
-                poster={heroGlobalTeam}
-                alt="Global business team managing calls and voice studio communications across time zones"
-                label="Global voice studio · 0:10"
-                className="rt-stage-reel"
+              <img
+                src={heroEditorialStudio}
+                alt="Team collaborating in a bright modern studio while handling international customer calls"
+                className="rt-hero-photo"
               />
               <div className="g chip c1">
                 <b>Incoming call</b>
@@ -1066,15 +997,17 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
             </div>
           </header>
 
-          <div aria-hidden="true" className="mq">
-            <div>
-              {[...MARQUEE_CITIES, ...MARQUEE_CITIES].map((city, idx) => (
-                <span key={`${city}-${idx}`}>{city}</span>
+          <div aria-label="Technology and payment partners" className="mq rt-partner-mq">
+            <div className="rt-partner-track">
+              {[...PARTNER_LOGOS, ...PARTNER_LOGOS, ...PARTNER_LOGOS].map((partner, idx) => (
+                <span key={`${partner.id}-${idx}`} className="rt-partner-logo">
+                  {partner.svg}
+                </span>
               ))}
             </div>
           </div>
 
-          <section className="try">
+          <section className="try" id="demo-line">
             <div>
               <h2>Hear how a conversation flows</h2>
               <p>
@@ -1082,17 +1015,11 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
                 customer handoff with audio.
               </p>
             </div>
-            <div className="g demo">
+            <div className="g demo rt-demo-glass">
               <div className="bar">
-                <div>
+                <div className="rt-demo-title-block">
                   <b>Relaytone demo line</b>
-                  <small>
-                    {isDemoPlaying
-                      ? soundEnabled
-                        ? 'Playing spoken voice agent walkthrough'
-                        : 'Playing visual walkthrough (muted)'
-                      : 'Interactive voice agent, SMS & call preview'}
-                  </small>
+                  <span className="rt-demo-voice-label">Thalia (Relaytone Studio)</span>
                 </div>
                 <div className="rt-demo-actions">
                   <button
@@ -1108,11 +1035,12 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
                       <VolumeOffRefinedIcon size={17} />
                     )}
                   </button>
-                  <button type="button" className="b" id="play" onClick={handlePlayDemo}>
+                  <button type="button" className="rt-demo-play-btn" id="play" onClick={handlePlayDemo}>
                     {isDemoPlaying ? 'Stop demo' : 'Play demo'}
                   </button>
                 </div>
               </div>
+
               <div className="tabs" role="tablist">
                 <button
                   type="button"
@@ -1143,97 +1071,77 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
               <div aria-live="polite" className="screen">
                 {activeTab === 'voice' && (
                   <>
-                    {VOICE_DEMO_MESSAGES.slice(0, visibleVoiceCount).map((msg, idx) => (
-                      <div
-                        key={idx}
-                        className={[
-                          'm',
-                          msg.reply ? 'r' : '',
-                          speakingIdx === idx ? 'speaking' : '',
-                        ]
-                          .filter(Boolean)
-                          .join(' ')}
-                      >
+                    <VoiceWaveform energized={isDemoPlaying} />
+                    <div className="rt-demo-thread" ref={demoThreadRef}>
+                      {voiceThread.slice(0, visibleVoiceCount).map((msg, idx) => (
+                        <div
+                          key={idx}
+                          className={[
+                            'm',
+                            msg.reply ? 'agent-msg' : 'caller-msg',
+                            speakingIdx === idx ? 'speaking' : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' ')}
+                        >
+                          {msg.text}
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
+
+                {activeTab === 'sms' && (
+                  <div className="rt-demo-thread">
+                    {SMS_DEMO_MESSAGES.map((msg, idx) => (
+                      <div key={idx} className={msg.reply ? 'm agent-msg' : 'm caller-msg'}>
                         {msg.text}
                       </div>
                     ))}
-                    <VoiceWaveform energized={isDemoPlaying} />
-                  </>
+                  </div>
                 )}
-
-                {activeTab === 'sms' &&
-                  SMS_DEMO_MESSAGES.map((msg, idx) => (
-                    <div key={idx} className={msg.reply ? 'm r' : 'm'}>
-                      {msg.text}
-                    </div>
-                  ))}
 
                 {activeTab === 'calls' && (
                   <>
-                    <h3>Calling a customer in London</h3>
-                    <small>From your verified business number · Deepgram Aura-2 voice</small>
                     <VoiceWaveform energized={isDemoPlaying} />
+                    <div className="rt-demo-call-card">
+                      <h3>Calling a customer in London</h3>
+                      <p>From your verified business number · Thalia (Relaytone Studio)</p>
+                    </div>
                   </>
                 )}
               </div>
-              <small>
-                {soundEnabled
-                  ? 'Deepgram Aura-2 voice ready · Click Play demo to listen'
-                  : 'Muted · Click speaker icon to enable Deepgram Aura-2 audio'}
+
+              <form className="rt-demo-ask" onSubmit={handleAskDemoAgent}>
+                <input
+                  type="text"
+                  value={demoPrompt}
+                  onChange={(e) => setDemoPrompt(e.target.value)}
+                  placeholder="Try asking: What time do you open?"
+                  aria-label="Ask the Relaytone demo agent a question"
+                />
+                <button type="submit" className="rt-demo-ask-btn" aria-label="Send demo question">
+                  Ask
+                </button>
+              </form>
+
+              <small className="rt-demo-foot">
+                {isDemoPlaying
+                  ? soundEnabled
+                    ? 'Playing spoken Relaytone Studio walkthrough'
+                    : 'Playing visual walkthrough (muted)'
+                  : soundEnabled
+                    ? 'Relaytone Studio voice ready · Press Play demo or ask a question'
+                    : 'Muted · Click the speaker icon to hear Relaytone Studio audio'}
               </small>
             </div>
           </section>
         </div>
 
-        <section className="light" id="customers">
-          <div className="w">
-            <h2>The people you could be helping</h2>
-            <p>Example customers, to show how different businesses use Relaytone every day.</p>
-            <div className="ctrl">
-              <button
-                type="button"
-                aria-label="Previous customer"
-                onClick={() => scrollCustomers(-1)}
-              >
-                <ChevronLeftRefinedIcon size={20} />
-              </button>
-              <button
-                type="button"
-                aria-label="Next customer"
-                onClick={() => scrollCustomers(1)}
-              >
-                <ChevronRightRefinedIcon size={20} />
-              </button>
-            </div>
-            <div className="ppl" ref={customerRailRef}>
-              {CUSTOMER_STORIES.map((customer) => (
-                <article key={customer.id}>
-                  {!failedImages[customer.id] ? (
-                    <img
-                      src={customer.image}
-                      alt={customer.alt}
-                      loading="lazy"
-                      referrerPolicy="no-referrer"
-                      style={{ background: customer.fallbackBg }}
-                      onError={() => markImageFailed(customer.id)}
-                    />
-                  ) : (
-                    <div
-                      className="rt-img-fallback rt-img-fallback-square"
-                      style={{ background: customer.fallbackBg }}
-                      aria-hidden="true"
-                    />
-                  )}
-                  <div>
-                    <h3>{customer.name}</h3>
-                    <b>{customer.role}</b>
-                    <p>{customer.summary}</p>
-                  </div>
-                </article>
-              ))}
-            </div>
-          </div>
-        </section>
+        <RelaytoneAgentsShowcase
+          onLaunchAgent={() => onOpenApp('signup')}
+          onStartVoiceChat={handleStartVoiceChatFromShowcase}
+        />
 
         <div className="w">
           <section id="product">
@@ -1295,64 +1203,7 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
               </div>
             </div>
           </section>
-
-          <section>
-            <h2>One line to your customers, wherever they are</h2>
-            <div className="bento">
-              <article className="g big" onPointerMove={handleBentoPointerMove}>
-                <span aria-hidden="true" className="ic">
-                  <VoiceAgentRefinedIcon />
-                </span>
-                <h3>Voice agents that pick up</h3>
-                <p>
-                  Answer common questions around the clock, capture caller details, and hand over
-                  warmly to a teammate whenever a person is needed.
-                </p>
-              </article>
-
-              <article className="g big" onPointerMove={handleBentoPointerMove}>
-                <span aria-hidden="true" className="ic">
-                  <SmsThreadRefinedIcon />
-                </span>
-                <h3>SMS that keeps things moving</h3>
-                <p>
-                  Send confirmations, reminders and follow-ups to customers who have agreed to hear
-                  from you.
-                </p>
-              </article>
-
-              <article className="g" onPointerMove={handleBentoPointerMove}>
-                <span aria-hidden="true" className="ic">
-                  <BrowserCallRefinedIcon />
-                </span>
-                <h3>Calls from your browser</h3>
-                <p>Talk to customers from any laptop or desktop without a desk phone.</p>
-              </article>
-
-              <article className="g" onPointerMove={handleBentoPointerMove}>
-                <span aria-hidden="true" className="ic">
-                  <ScaleGrowthRefinedIcon />
-                </span>
-                <h3>Room to grow</h3>
-                <p>Add teammates, custom voice profiles, and numbers as your call volume rises.</p>
-              </article>
-
-              <article className="g" onPointerMove={handleBentoPointerMove}>
-                <span aria-hidden="true" className="ic">
-                  <GlobalReachRefinedIcon />
-                </span>
-                <h3>Built for reaching abroad</h3>
-                <p>
-                  Serve new markets from where you already are. Coverage and rules differ by
-                  country.
-                </p>
-              </article>
-            </div>
-          </section>
-        </div>
-
-        <div className="w">
-          <section>
+          <section id="coverage">
             <h2>From one desk to customers abroad</h2>
             <div className="g reach">
               <svg
@@ -1477,27 +1328,6 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
             </div>
           </section>
 
-          <section>
-            <div className="row">
-              <div className="art">
-                <CinemaReel
-                  src="/assets/videos/relaytone-workflow-reel.mp4"
-                  poster={videoGlobalDesk}
-                  alt="Operations team reviewing handed-off customer conversations in an evening studio"
-                  label="Team handoff · 0:10"
-                  className="rt-art-reel"
-                />
-              </div>
-              <div>
-                <h2>Answer even when you’re busy</h2>
-                <p>
-                  Your voice agent greets every caller immediately, captures what they need, and
-                  passes the conversation straight to your team with a full summary.
-                </p>
-              </div>
-            </div>
-          </section>
-
           <section id="verify">
             <h2>Verified businesses, so people can trust the call</h2>
             <p className="note">
@@ -1580,6 +1410,17 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
             <div className="rt-pricing-grid">
               {activeTiers.map((tier) => (
                 <article key={tier.id} className={tier.featured ? 'pc hot' : 'pc'}>
+                  {tier.featured && (
+                    <>
+                      <img
+                        src={pricingBlueGrainBg}
+                        alt=""
+                        aria-hidden="true"
+                        className="rt-pricing-grain-img"
+                      />
+                      <div className="rt-pricing-grain-overlay" aria-hidden="true" />
+                    </>
+                  )}
                   <div className="rt-tier-top">
                     <span className="rt-tier-kicker">{tier.kicker}</span>
                     {tier.featuredLabel && (
@@ -1702,6 +1543,13 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
               </div>
 
               <div className="rt-est-summary">
+                <img
+                  src={pricingBlueGrainBg}
+                  alt=""
+                  aria-hidden="true"
+                  className="rt-pricing-grain-img"
+                />
+                <div className="rt-pricing-grain-overlay" aria-hidden="true" />
                 <span className="rt-est-eyebrow">Estimated monthly usage</span>
                 <b className="rt-est-total">${estimatedTotal.toFixed(2)}</b>
 
@@ -1762,30 +1610,7 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
           </div>
         </section>
 
-        <div className="w">
-          <section>
-            <h2>How we handle trust</h2>
-            <div className="bento">
-              <article className="g" onPointerMove={handleBentoPointerMove}>
-                <h3>Consent first</h3>
-                <p>Only contact people who agreed to hear from you, and honor every opt-out.</p>
-              </article>
-              <article className="g" onPointerMove={handleBentoPointerMove}>
-                <h3>No impersonation</h3>
-                <p>
-                  Use only a voice you own or have written permission to use, and be open about AI
-                  voices.
-                </p>
-              </article>
-              <article className="g" onPointerMove={handleBentoPointerMove}>
-                <h3>No spam or fraud</h3>
-                <p>Accounts that abuse calls or messages can be suspended.</p>
-              </article>
-            </div>
-          </section>
-        </div>
-
-        <section className="light">
+        <section className="light rt-faq-section">
           <div className="w">
             <h2 id="faq">Questions people ask</h2>
             <details>
@@ -1817,28 +1642,64 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
         </section>
 
         <div className="w">
-          <section id="demo">
-            <div className="g book">
-              <div>
-                <h2>Book a demo</h2>
-                <p>Tell us about your business and what you want calls and messages to do.</p>
+          <section id="demo" className="rt-cta-section">
+            <div className="rt-cta-band">
+              <img
+                src={ctaGrainBg}
+                alt=""
+                aria-hidden="true"
+                className="rt-cta-bg-img"
+              />
+              <div className="rt-cta-grain" aria-hidden="true" />
+
+              <div className="rt-cta-copy">
+                <span className="rt-cta-kicker">Start globally</span>
+                <h2>Reach your next customer in every time zone</h2>
+                <p>
+                  Launch AI voice agents, browser calling, and verified SMS from one workspace—or
+                  request a walkthrough with our team.
+                </p>
+                <div className="rt-cta-actions">
+                  <button
+                    type="button"
+                    className="rt-cta-primary"
+                    onClick={() => onOpenApp('signup')}
+                  >
+                    <span>Start with Relaytone</span>
+                    <ArrowUpRightRefinedIcon size={16} />
+                  </button>
+                  <button
+                    type="button"
+                    className="rt-cta-secondary"
+                    onClick={() => onOpenApp('signin')}
+                  >
+                    Sign in
+                  </button>
+                </div>
               </div>
-              <form id="df" onSubmit={handleDemoSubmit}>
+
+              <form id="df" className="rt-cta-form" onSubmit={handleDemoSubmit}>
+                <div className="rt-cta-form-head">
+                  <h3>Book a walkthrough</h3>
+                  <span>We reply within one business day.</span>
+                </div>
                 <label>
-                  Your name
+                  <span>Your name</span>
                   <input
                     autoComplete="name"
                     name="Name"
+                    placeholder="Alex Rivera"
                     required
                     value={demoName}
                     onChange={(e) => setDemoName(e.target.value)}
                   />
                 </label>
                 <label>
-                  Business email
+                  <span>Business email</span>
                   <input
                     autoComplete="email"
                     name="Email"
+                    placeholder="alex@company.com"
                     required
                     type="email"
                     value={demoEmail}
@@ -1846,15 +1707,16 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
                   />
                 </label>
                 <label>
-                  Business name
+                  <span>Business name</span>
                   <input
                     name="Business"
+                    placeholder="Northstar Studio"
                     required
                     value={demoBusiness}
                     onChange={(e) => setDemoBusiness(e.target.value)}
                   />
                 </label>
-                <button type="submit" className="b" disabled={demoSubmitting}>
+                <button type="submit" className="rt-cta-submit" disabled={demoSubmitting}>
                   {demoSubmitting ? 'Sending request...' : 'Request demo'}
                 </button>
                 {demoStatus && (
@@ -1874,56 +1736,75 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
             </div>
           </section>
 
-          <section>
-            <div className="g cta">
-              <h2>Reach your next customer</h2>
-              <p>Set up your business on Relaytone and try your first call.</p>
-              <button type="button" className="b" onClick={() => onOpenApp('signup')}>
-                Open Relaytone
-              </button>
-            </div>
-          </section>
-
-          <footer>
-            <p className="rt-footer-legal-links">
-              <button type="button" onClick={() => setLegalDoc('privacy')}>
-                Privacy
-              </button>
-              <button type="button" onClick={() => setLegalDoc('terms')}>
-                Terms
-              </button>
-            </p>
-            <div className="fg">
-              <div>
-                <span className="logo">
-                  <RelaytoneBrandMark size={30} />
+          <footer className="rt-footer">
+            <div className="rt-footer-grid">
+              <div className="rt-footer-brand">
+                <a className="logo" href="#top" style={{ textDecoration: 'none' }}>
+                  <RelaytoneBrandMark size={28} />
                   Relaytone
-                </span>
-                <p>Voice agents, SMS and calls for verified businesses.</p>
+                </a>
+                <p>
+                  AI voice agents, browser calling, and verified SMS built for teams serving
+                  customers across time zones.
+                </p>
+                <span className="rt-footer-note">Verified business communications platform</span>
               </div>
-              <div>
+
+              <div className="rt-footer-col">
                 <h3>Product</h3>
-                <a href="#product">Overview</a>
+                <a href="#agents">Voice Agents</a>
+                <a href="#product">Workspace</a>
+                <a href="#demo-line">Live Demo Line</a>
+                <a href="#pricing">Pricing</a>
+              </div>
+
+              <div className="rt-footer-col">
+                <h3>Platform</h3>
+                <a href="#coverage">Global Coverage</a>
+                <a href="#verify">Verification</a>
+                <a href="#demo">Book a Demo</a>
                 <button
                   type="button"
                   className="rt-footer-link-btn"
                   onClick={() => onOpenApp('signin')}
                 >
-                  Open app
+                  Sign In
                 </button>
               </div>
-              <div>
-                <h3>Solutions</h3>
-                <a href="#customers">Who it’s for</a>
-                <a href="#verify">Verification</a>
-              </div>
-              <div>
-                <h3>Help</h3>
-                <a href="#faq">Questions</a>
-                <a href="#top">Back to top</a>
+
+              <div className="rt-footer-col">
+                <h3>Resources</h3>
+                <a href="#faq">FAQ</a>
+                <button
+                  type="button"
+                  className="rt-footer-link-btn"
+                  onClick={() => setLegalDoc('privacy')}
+                >
+                  Privacy Policy
+                </button>
+                <button
+                  type="button"
+                  className="rt-footer-link-btn"
+                  onClick={() => setLegalDoc('terms')}
+                >
+                  Terms of Service
+                </button>
+                <a href="#top">Back to Top</a>
               </div>
             </div>
-            <div className="legal">© 2026 Relaytone. Contact people only with their consent.</div>
+
+            <div className="rt-footer-bottom">
+              <span>© 2026 Relaytone. Contact people only with their consent.</span>
+              <div className="rt-footer-legal-nav">
+                <button type="button" onClick={() => setLegalDoc('privacy')}>
+                  Privacy
+                </button>
+                <span aria-hidden="true">·</span>
+                <button type="button" onClick={() => setLegalDoc('terms')}>
+                  Terms
+                </button>
+              </div>
+            </div>
           </footer>
         </div>
       </div>
