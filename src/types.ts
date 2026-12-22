@@ -390,6 +390,7 @@ export interface VoiceAgentConfig {
   id: string;
   name: string;
   role: string;
+  avatarId?: string;
   voiceEngine?: AgentVoiceEngine;
   auraVoiceModel?: DeepgramAuraVoiceId;
   sttProvider?: AgentSttProvider;

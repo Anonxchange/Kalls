@@ -22,6 +22,7 @@ import {
   getContactPortraitUrl,
   getPersonInitials,
 } from './DashboardIcons';
+import { getAgentAvatar } from '../utils/agentAvatars';
 
 interface HomeDashboardPanelProps {
   workspace: WorkspaceConfig | null;
@@ -458,23 +459,34 @@ export const HomeDashboardPanel: React.FC<HomeDashboardPanelProps> = ({
       <div className="rt-card rt-s4">
         <h2>Your agents</h2>
         <div className="mb-3 flex-1">
-          {agents.slice(0, 3).map((agent, idx) => (
-            <div
-              key={agent.id}
-              className={`rt-row ${idx === 0 ? 'rt-row-first' : ''}`}
-            >
-              <span className="rt-av" aria-hidden="true">
-                {getPersonInitials(agent.name)}
-              </span>
-              <span className="rt-row-who">
-                <b>{agent.name}</b>
-                <small>{agent.role}</small>
-              </span>
-              <span className={`rt-tag ${agent.active ? 'rt-tag-ok' : ''}`}>
-                {agent.active ? 'Live' : 'Draft'}
-              </span>
-            </div>
-          ))}
+          {agents.slice(0, 3).map((agent, idx) => {
+            const avatar = getAgentAvatar(agent, idx);
+            return (
+              <div
+                key={agent.id}
+                onClick={() => onNavigate('agents')}
+                className={`rt-row cursor-pointer rounded-xl px-1.5 transition-colors hover:bg-white/60 ${
+                  idx === 0 ? 'rt-row-first' : ''
+                }`}
+              >
+                <span className="rt-av">
+                  <img
+                    src={avatar.src}
+                    alt={`${agent.name} thumbnail`}
+                    referrerPolicy="no-referrer"
+                    className={avatar.preCroppedCircle ? 'scale-112' : ''}
+                  />
+                </span>
+                <span className="rt-row-who">
+                  <b>{agent.name}</b>
+                  <small>{agent.role}</small>
+                </span>
+                <span className={`rt-tag ${agent.active ? 'rt-tag-ok' : ''}`}>
+                  {agent.active ? 'Live' : 'Draft'}
+                </span>
+              </div>
+            );
+          })}
         </div>
         <button
           type="button"

@@ -14,6 +14,7 @@ import type {
   WorkspaceConfig,
 } from '../types';
 import { DEEPGRAM_AURA_VOICES, getDeepgramAuraVoiceLabel } from '../utils/workspaceExtras';
+import { AGENT_AVATAR_PRESETS, getAgentAvatar } from '../utils/agentAvatars';
 import { readJsonResponse } from '../utils/http';
 import {
   AcousticWaveBar,
@@ -157,10 +158,12 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
 
   const handleCreateAgent = () => {
     const now = new Date().toISOString();
+    const nextPreset = AGENT_AVATAR_PRESETS[agents.length % AGENT_AVATAR_PRESETS.length];
     const fresh: VoiceAgentConfig = {
       id: `agent-${Date.now()}`,
       name: `Voice Agent ${agents.length + 1}`,
       role: 'Customer support & intake',
+      avatarId: nextPreset.id,
       voiceEngine: 'deepgram-aura',
       auraVoiceModel: 'aura-2-thalia-en',
       sttProvider: providerStatus?.assemblyaiConfigured && !providerStatus?.deepgramConfigured
@@ -369,6 +372,12 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
   const selectedVoiceEngine: AgentVoiceEngine = selectedAgent?.voiceEngine || 'deepgram-aura';
   const selectedSttProvider: AgentSttProvider = selectedAgent?.sttProvider || 'deepgram';
   const selectedAuraModel: DeepgramAuraVoiceId = selectedAgent?.auraVoiceModel || 'aura-2-thalia-en';
+  const selectedAgentIndex = selectedAgent
+    ? Math.max(0, agents.findIndex((a) => a.id === selectedAgent.id))
+    : 0;
+  const selectedAvatar = selectedAgent
+    ? getAgentAvatar(selectedAgent, selectedAgentIndex)
+    : AGENT_AVATAR_PRESETS[0];
 
   return (
     <div className="rt-grid">
@@ -391,6 +400,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
         <div className="mb-4 flex-1">
           {agents.map((agent, idx) => {
             const isSel = selectedAgent?.id === agent.id;
+            const avatar = getAgentAvatar(agent, idx);
             const sttLabel = agent.sttProvider === 'assemblyai' ? 'AssemblyAI' : 'Relaytone Turbo';
             const voiceShort =
               agent.voiceEngine === 'cloned-voice'
@@ -404,7 +414,18 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
                   idx === 0 ? 'rt-row-first' : ''
                 } ${isSel ? 'bg-[#f1eefe]/80' : 'hover:bg-white/60'}`}
               >
-                <span className="rt-av">{getPersonInitials(agent.name)}</span>
+                <span
+                  className={`rt-av ${
+                    isSel ? 'ring-2 ring-[#5b3df5]/45 ring-offset-1 ring-offset-white' : ''
+                  }`}
+                >
+                  <img
+                    src={avatar.src}
+                    alt={`${agent.name} thumbnail`}
+                    referrerPolicy="no-referrer"
+                    className={avatar.preCroppedCircle ? 'scale-112' : ''}
+                  />
+                </span>
                 <span className="rt-row-who">
                   <b>{agent.name}</b>
                   <small>
@@ -432,15 +453,27 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
       {selectedAgent && (
         <div className="rt-card rt-s8">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-            <div>
-              <h2 className="mb-0!">{selectedAgent.name}</h2>
-              <p className="text-xs text-[#62678a]">
-                {selectedSttProvider === 'assemblyai' ? 'AssemblyAI Agent STT' : 'Relaytone Turbo STT'} ·{' '}
-                {selectedVoiceEngine === 'cloned-voice'
-                  ? `Cloned: ${selectedAgent.voiceName}`
-                  : getDeepgramAuraVoiceLabel(selectedAuraModel)}{' '}
-                · Line: {selectedAgent.phoneNumber}
-              </p>
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="h-12 w-12 shrink-0 overflow-hidden rounded-full border border-[#140f45]/12 bg-[#f1eefe] shadow-xs">
+                <img
+                  src={selectedAvatar.src}
+                  alt={`${selectedAgent.name} portrait`}
+                  referrerPolicy="no-referrer"
+                  className={`h-full w-full object-cover object-[center_20%] ${
+                    selectedAvatar.preCroppedCircle ? 'scale-112' : ''
+                  }`}
+                />
+              </div>
+              <div className="min-w-0">
+                <h2 className="mb-0! truncate">{selectedAgent.name}</h2>
+                <p className="text-xs text-[#62678a]">
+                  {selectedSttProvider === 'assemblyai' ? 'AssemblyAI Agent STT' : 'Relaytone Turbo STT'} ·{' '}
+                  {selectedVoiceEngine === 'cloned-voice'
+                    ? `Cloned: ${selectedAgent.voiceName}`
+                    : getDeepgramAuraVoiceLabel(selectedAuraModel)}{' '}
+                  · Line: {selectedAgent.phoneNumber}
+                </p>
+              </div>
             </div>
             <div className="flex items-center gap-2">
               <button
@@ -516,6 +549,39 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
                     onChange={(e) => updateSelectedAgent({ role: e.target.value })}
                     className="rt-input"
                   />
+                </div>
+              </div>
+
+              <div>
+                <label className="rt-field-label">Agent thumbnail</label>
+                <div className="flex flex-wrap items-center gap-2">
+                  {AGENT_AVATAR_PRESETS.map((preset) => {
+                    const isPicked = selectedAvatar.id === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => updateSelectedAgent({ avatarId: preset.id })}
+                        title={preset.label}
+                        aria-label={`Use ${preset.label} thumbnail`}
+                        aria-pressed={isPicked}
+                        className={`relative h-10 w-10 overflow-hidden rounded-full border transition-transform hover:scale-105 ${
+                          isPicked
+                            ? 'border-[#5b3df5] ring-2 ring-[#5b3df5]/35 ring-offset-2 ring-offset-white'
+                            : 'border-[#140f45]/12 opacity-80 hover:opacity-100'
+                        }`}
+                      >
+                        <img
+                          src={preset.src}
+                          alt={preset.label}
+                          referrerPolicy="no-referrer"
+                          className={`h-full w-full object-cover object-[center_20%] ${
+                            preset.preCroppedCircle ? 'scale-112' : ''
+                          }`}
+                        />
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -895,11 +961,23 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
         </div>
       )}
 
-      {/* Test your agent — Live Deepgram Aura-2 studio preview */}
+      {/* Test your agent — Live studio preview */}
       <div className="rt-card rt-s4">
         <div className="flex items-center justify-between gap-2 mb-2">
-          <h2 className="mb-0!">Test your agent</h2>
-          <span className="text-[11px] font-medium text-[#62678a]">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="h-7 w-7 shrink-0 overflow-hidden rounded-full border border-[#140f45]/12 bg-[#f1eefe]">
+              <img
+                src={selectedAvatar.src}
+                alt={selectedAgent?.name || 'Agent thumbnail'}
+                referrerPolicy="no-referrer"
+                className={`h-full w-full object-cover object-[center_20%] ${
+                  selectedAvatar.preCroppedCircle ? 'scale-112' : ''
+                }`}
+              />
+            </span>
+            <h2 className="mb-0! truncate">Test your agent</h2>
+          </div>
+          <span className="text-[11px] font-medium text-[#62678a] shrink-0">
             {activePreviewVoiceLabel || getDeepgramAuraVoiceLabel(selectedAuraModel)}
           </span>
         </div>
