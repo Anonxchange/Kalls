@@ -1926,6 +1926,8 @@ function mapBaseVoiceToDeepgramAura(baseVoiceName?: string): { primary: string; 
   }
 }
 
+const resolvedAuraModelCache = new Map<string, string>();
+
 function resolveDeepgramAuraModel(
   explicitVoiceId?: string,
   baseVoiceName?: string,
@@ -1933,11 +1935,15 @@ function resolveDeepgramAuraModel(
   const cleaned = typeof explicitVoiceId === 'string' ? explicitVoiceId.trim().toLowerCase() : '';
   if (cleaned && ALLOWED_DEEPGRAM_AURA_VOICES.has(cleaned)) {
     return {
-      primary: cleaned,
+      primary: resolvedAuraModelCache.get(cleaned) || cleaned,
       fallback: DEEPGRAM_AURA_FALLBACK_MAP[cleaned] || 'aura-asteria-en',
     };
   }
-  return mapBaseVoiceToDeepgramAura(baseVoiceName);
+  const mapped = mapBaseVoiceToDeepgramAura(baseVoiceName);
+  return {
+    primary: resolvedAuraModelCache.get(mapped.primary) || mapped.primary,
+    fallback: mapped.fallback,
+  };
 }
 
 async function synthesizeDeepgramAuraMp3(params: {
@@ -2180,13 +2186,13 @@ async function generateVoiceAgentReply(params: {
     .filter(Boolean)
     .join('\n');
 
-  for (const modelName of ['gemini-helium', 'gemini-3.5-flash-lite'] as const) {
+  for (const modelName of ['gemini-3.5-flash-lite', 'gemini-helium'] as const) {
     try {
       const interaction = await ai.interactions.create({
         model: modelName,
         input: userInput,
         system_instruction: systemInstruction,
-        generation_config: { thinking_level: 'minimal' },
+        generation_config: { thinking_level: 'minimal', max_output_tokens: 110, temperature: 0.6 },
         store: false,
       });
       const text = (interaction.output_text || '')
@@ -2220,8 +2226,8 @@ async function streamVoiceAgentReplySentences(params: {
 
   const systemInstruction = buildVoiceAgentSystemInstruction(agent);
   const transcriptHistory = history
-    .slice(-10)
-    .map((m) => `${m.from === 'caller' ? 'Caller' : agent.name}: ${m.text.slice(0, 300)}`)
+    .slice(-8)
+    .map((m) => `${m.from === 'caller' ? 'Caller' : agent.name}: ${m.text.slice(0, 240)}`)
     .join('\n');
   const userInput = [
     transcriptHistory ? `Conversation so far:\n${transcriptHistory}` : '',
@@ -2242,13 +2248,13 @@ async function streamVoiceAgentReplySentences(params: {
       .replace(/\s+/g, ' ')
       .trim();
 
-  for (const modelName of ['gemini-helium', 'gemini-3.5-flash-lite'] as const) {
+  for (const modelName of ['gemini-3.5-flash-lite', 'gemini-helium'] as const) {
     try {
       const stream = await ai.interactions.create({
         model: modelName,
         input: userInput,
         system_instruction: systemInstruction,
-        generation_config: { thinking_level: 'minimal' },
+        generation_config: { thinking_level: 'minimal', max_output_tokens: 110, temperature: 0.6 },
         stream: true,
         store: false,
       });
@@ -2256,16 +2262,21 @@ async function streamVoiceAgentReplySentences(params: {
         if (signal?.aborted) break;
         if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
           buffer += event.delta.text;
-          // Flush complete sentences immediately so TTS begins on the first clause
+          // Flush complete sentences immediately — and on the very first clause, flush early at a natural pause (>= 28 chars) so TTS starts speaking ASAP
           while (!signal?.aborted) {
-            const match = buffer.match(/^([\s\S]*?[.!?])(\s+|$)/);
+            const sentenceMatch = buffer.match(/^([\s\S]*?[.!?])(\s+|$)/);
+            const firstClauseMatch =
+              !sentenceMatch && emittedCount === 0 && buffer.length >= 28
+                ? buffer.match(/^([\s\S]{24,}?[,;:—–])(\s+)/)
+                : null;
+            const match = sentenceMatch || firstClauseMatch;
             if (!match) break;
             const sentence = cleanChunk(match[1]);
             buffer = buffer.slice(match[0].length);
             if (sentence) {
               emittedCount += 1;
               fullReply = fullReply ? `${fullReply} ${sentence}` : sentence;
-              await onSentence(sentence);
+              void onSentence(sentence);
             }
           }
         }
@@ -2276,7 +2287,7 @@ async function streamVoiceAgentReplySentences(params: {
         if (tail) {
           emittedCount += 1;
           fullReply = fullReply ? `${fullReply} ${tail}` : tail;
-          await onSentence(tail);
+          void onSentence(tail);
         }
       }
       if (emittedCount > 0 || signal?.aborted) {
@@ -2292,7 +2303,7 @@ async function streamVoiceAgentReplySentences(params: {
 
   const fallback = await generateVoiceAgentReply({ agent, callerText: cleanCaller, history });
   if (fallback && !signal?.aborted) {
-    await onSentence(fallback);
+    void onSentence(fallback);
   }
   return fallback;
 }
@@ -2501,8 +2512,70 @@ function createLiveCallAgentBridge(
     notifyBrowser({ type: 'barge_in_ack' });
   };
 
-  const speakSentenceChunkToCall = async (
+  type PrefetchedTtsSource =
+    | { kind: 'mulaw'; mulaw: Buffer }
+    | { kind: 'stream'; resp: globalThis.Response }
+    | { kind: 'empty' };
+
+  const startTtsRequest = async (
     sentence: string,
+    abortCtrl: AbortController,
+  ): Promise<PrefetchedTtsSource> => {
+    if (closed || abortCtrl.signal.aborted || !sentence.trim()) return { kind: 'empty' };
+    if (config.voiceEngine === 'cloned-voice' && config.voiceProvider && config.voiceId) {
+      const clip = await synthesizeVoiceClip({
+        text: sentence,
+        voiceProvider: config.voiceProvider,
+        voiceId: config.voiceId,
+        baseVoiceName: config.baseVoiceName,
+      });
+      if (closed || abortCtrl.signal.aborted) return { kind: 'empty' };
+      const mulaw = clip.mulawBuffer || wavOrPcmToMulaw8k(clip.buffer, 24000);
+      return { kind: 'mulaw', mulaw };
+    }
+
+    if (!dgKey) {
+      const clip = await synthesizeVoiceClip({
+        text: sentence,
+        voiceProvider: 'gemini-voice-design',
+        baseVoiceName: config.baseVoiceName,
+      });
+      if (closed || abortCtrl.signal.aborted) return { kind: 'empty' };
+      const mulaw = clip.mulawBuffer || wavOrPcmToMulaw8k(clip.buffer, 24000);
+      return { kind: 'mulaw', mulaw };
+    }
+
+    const { primary, fallback } = resolveDeepgramAuraModel(config.auraVoiceModel, config.baseVoiceName);
+    const models = Array.from(new Set([primary, fallback, 'aura-asteria-en']));
+    for (const model of models) {
+      const candidate = await fetch(
+        `https://api.deepgram.com/v1/speak?model=${encodeURIComponent(model)}&encoding=mulaw&sample_rate=8000&container=none`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Token ${dgKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ text: sentence }),
+          signal: abortCtrl.signal,
+        },
+      );
+      if (candidate.ok && candidate.body) {
+        if (config.auraVoiceModel) {
+          resolvedAuraModelCache.set(config.auraVoiceModel, model);
+        }
+        return { kind: 'stream', resp: candidate };
+      }
+      if (candidate.status !== 400 && candidate.status !== 404 && candidate.status !== 422) {
+        break;
+      }
+    }
+    return { kind: 'empty' };
+  };
+
+  const emitPrefetchedTtsToCall = async (
+    sentence: string,
+    prefetchedPromise: Promise<PrefetchedTtsSource>,
     abortCtrl: AbortController,
     isFirstSentence: boolean,
   ): Promise<number> => {
@@ -2515,74 +2588,28 @@ function createLiveCallAgentBridge(
       const stream = bridgeMode === 'pstn' ? twilioLiveStreams.get(callSid) : undefined;
       if (bridgeMode === 'pstn' && (!stream || stream.ws.readyState !== stream.ws.OPEN)) return 0;
 
-      if (config.voiceEngine === 'cloned-voice' && config.voiceProvider && config.voiceId) {
-        const clip = await synthesizeVoiceClip({
-          text: sentence,
-          voiceProvider: config.voiceProvider,
-          voiceId: config.voiceId,
-          baseVoiceName: config.baseVoiceName,
-        });
-        if (closed || abortCtrl.signal.aborted) return 0;
-        const mulaw = clip.mulawBuffer || wavOrPcmToMulaw8k(clip.buffer, 24000);
-        const durationMs = Math.max(300, Math.round(mulaw.length / 8));
-        const tailPad = bridgeMode === 'local-preview' ? 750 : 350;
+      const source = await prefetchedPromise;
+      if (closed || abortCtrl.signal.aborted || source.kind === 'empty') return 0;
+
+      if (source.kind === 'mulaw') {
+        const mulaw = source.mulaw;
+        const durationMs = Math.max(250, Math.round(mulaw.length / 8));
+        const tailPad = bridgeMode === 'local-preview' ? 320 : 180;
         agentSpeechPlaybackEndAt = Math.max(agentSpeechPlaybackEndAt, Date.now()) + durationMs + tailPad;
         emitMulawChunk(mulaw);
         if (bridgeMode === 'pstn' && stream) {
           stream.pacer.flushTail();
-          markOutboundEchoGuard(callSid, durationMs + 320);
+          markOutboundEchoGuard(callSid, durationMs + 180);
         }
         return durationMs;
       }
 
-      if (!dgKey) {
-        const clip = await synthesizeVoiceClip({
-          text: sentence,
-          voiceProvider: 'gemini-voice-design',
-          baseVoiceName: config.baseVoiceName,
-        });
-        if (closed || abortCtrl.signal.aborted) return 0;
-        const mulaw = clip.mulawBuffer || wavOrPcmToMulaw8k(clip.buffer, 24000);
-        const durationMs = Math.max(300, Math.round(mulaw.length / 8));
-        const tailPad = bridgeMode === 'local-preview' ? 750 : 350;
-        agentSpeechPlaybackEndAt = Math.max(agentSpeechPlaybackEndAt, Date.now()) + durationMs + tailPad;
-        emitMulawChunk(mulaw);
-        if (bridgeMode === 'pstn' && stream) {
-          stream.pacer.flushTail();
-          markOutboundEchoGuard(callSid, durationMs + 320);
-        }
-        return durationMs;
-      }
-
-      const { primary, fallback } = resolveDeepgramAuraModel(config.auraVoiceModel, config.baseVoiceName);
-      const models = Array.from(new Set([primary, fallback, 'aura-asteria-en']));
-      let resp: globalThis.Response | null = null;
-      for (const model of models) {
-        const candidate = await fetch(
-          `https://api.deepgram.com/v1/speak?model=${encodeURIComponent(model)}&encoding=mulaw&sample_rate=8000&container=none`,
-          {
-            method: 'POST',
-            headers: {
-              Authorization: `Token ${dgKey}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({ text: sentence }),
-            signal: abortCtrl.signal,
-          },
-        );
-        if (candidate.ok && candidate.body) {
-          resp = candidate;
-          break;
-        }
-        if (candidate.status !== 400 && candidate.status !== 404 && candidate.status !== 422) {
-          break;
-        }
-      }
-      if (!resp || !resp.body || closed || abortCtrl.signal.aborted) return 0;
-
-      const reader = resp.body.getReader();
+      const reader = source.resp.body?.getReader();
+      if (!reader) return 0;
+      const streamStartAt = Date.now();
       let totalBytes = 0;
       let checkedHeader = false;
+      let firstBrowserChunkSent = false;
       let browserBatch: Buffer = Buffer.alloc(0);
       while (!closed && !abortCtrl.signal.aborted) {
         const { done, value } = await reader.read();
@@ -2604,9 +2631,11 @@ function createLiveCallAgentBridge(
           if (bridgeMode === 'pstn') {
             twilioLiveStreams.get(callSid)?.pacer.enqueue(chunk);
           }
-          // Stream live chunks to browser every ~1600 bytes (~200ms) instead of buffering the entire reply
+          // Flush the very first audio packet at ~60ms (480 bytes) for instant first syllable, then ~120ms batches
           browserBatch = browserBatch.length === 0 ? chunk : Buffer.concat([browserBatch, chunk]);
-          if (browserBatch.length >= 1600) {
+          const targetBytes = firstBrowserChunkSent ? 960 : 480;
+          if (browserBatch.length >= targetBytes) {
+            firstBrowserChunkSent = true;
             notifyBrowser({
               type: 'preview_audio',
               mulawBase64: browserBatch.toString('base64'),
@@ -2623,12 +2652,17 @@ function createLiveCallAgentBridge(
           });
           browserBatch = Buffer.alloc(0);
         }
-        const durationMs = Math.max(300, Math.round(totalBytes / 8));
-        const tailPad = bridgeMode === 'local-preview' ? 750 : 350;
-        agentSpeechPlaybackEndAt = Math.max(agentSpeechPlaybackEndAt, Date.now()) + durationMs + tailPad;
+        const durationMs = Math.max(250, Math.round(totalBytes / 8));
+        const elapsedMs = Date.now() - streamStartAt;
+        const remainingAudioMs = Math.max(0, durationMs - elapsedMs);
+        const tailPad = bridgeMode === 'local-preview' ? 280 : 160;
+        agentSpeechPlaybackEndAt = Math.max(
+          agentSpeechPlaybackEndAt,
+          Date.now() + remainingAudioMs + tailPad,
+        );
         if (bridgeMode === 'pstn') {
           twilioLiveStreams.get(callSid)?.pacer.flushTail();
-          markOutboundEchoGuard(callSid, durationMs + 320);
+          markOutboundEchoGuard(callSid, remainingAudioMs + 180);
         }
         return durationMs;
       }
@@ -2642,6 +2676,15 @@ function createLiveCallAgentBridge(
       }
       return 0;
     }
+  };
+
+  const speakSentenceChunkToCall = async (
+    sentence: string,
+    abortCtrl: AbortController,
+    isFirstSentence: boolean,
+  ): Promise<number> => {
+    const prefetched = startTtsRequest(sentence, abortCtrl);
+    return emitPrefetchedTtsToCall(sentence, prefetched, abortCtrl, isFirstSentence);
   };
 
   const speakFullTextToCall = async (replyText: string) => {
@@ -2718,9 +2761,11 @@ function createLiveCallAgentBridge(
             onSentence: (sentence) => {
               const isFirst = sentenceIdx === 0;
               sentenceIdx += 1;
+              // Start TTS HTTP request IMMEDIATELY in parallel while previous sentence plays, then emit chunks in strict order
+              const prefetched = startTtsRequest(sentence, abortCtrl);
               ttsSeq = ttsSeq.then(async () => {
                 if (closed || abortCtrl.signal.aborted) return;
-                const d = await speakSentenceChunkToCall(sentence, abortCtrl, isFirst);
+                const d = await emitPrefetchedTtsToCall(sentence, prefetched, abortCtrl, isFirst);
                 totalDurationMs += d;
               });
             },
@@ -3049,8 +3094,9 @@ function createLiveCallAgentBridge(
     if (connecting || sttWs) return;
     connecting = true;
     const silenceMs = Math.round(config.silenceTimeoutSec * 1000);
-    const endpointMs = Math.max(250, Math.min(800, Math.round(silenceMs * 0.45)));
-    const fallbackFlushMs = Math.max(650, Math.min(1600, silenceMs));
+    // Snappy conversational endpointing: 180–340ms natural speech pause instead of waiting 800ms+
+    const endpointMs = Math.max(180, Math.min(340, Math.round(silenceMs * 0.25)));
+    const fallbackFlushMs = Math.max(320, Math.min(550, Math.round(silenceMs * 0.45)));
 
     let url = '';
     let headers: Record<string, string> = {};
@@ -3061,6 +3107,9 @@ function createLiveCallAgentBridge(
         sample_rate: '16000',
         encoding: 'pcm_s16le',
         format_turns: 'true',
+        end_of_turn_confidence_threshold: '0.45',
+        min_end_of_turn_silence_when_confident: '220',
+        max_turn_silence: '600',
       });
       if (selectedModel) {
         qs.set('speech_model', selectedModel);
@@ -3078,13 +3127,13 @@ function createLiveCallAgentBridge(
         smart_format: 'true',
         interim_results: 'true',
         endpointing: String(endpointMs),
-        utterance_end_ms: String(Math.max(800, silenceMs)),
+        utterance_end_ms: '1000',
       });
       url = `wss://api.deepgram.com/v1/listen?${qs.toString()}`;
       headers = { Authorization: `Token ${dgKey}` };
     } else {
       connecting = false;
-      switchToGeminiLiveFallback('No Deepgram or AssemblyAI key configured');
+      switchToGeminiLiveFallback('No speech engine key configured');
       return;
     }
 
@@ -3203,9 +3252,11 @@ function createLiveCallAgentBridge(
             }
             if (parsed.is_final && alt) {
               dgTurnParts.push(alt);
-              notifyBrowser({ type: 'interim_transcript', text: dgTurnParts.join(' ') });
+              const combined = dgTurnParts.join(' ').trim();
+              notifyBrowser({ type: 'interim_transcript', text: combined });
               if (dgFlushTimer) clearTimeout(dgFlushTimer);
-              dgFlushTimer = setTimeout(flushDgTurnParts, fallbackFlushMs);
+              const hasCompleteSentence = /[.!?]$/.test(combined) && combined.split(/\s+/).length >= 2;
+              dgFlushTimer = setTimeout(flushDgTurnParts, hasCompleteSentence ? 220 : fallbackFlushMs);
             }
             if (parsed.speech_final && dgTurnParts.length > 0) {
               notifyBrowser({ type: 'interim_transcript', text: '' });
@@ -3283,7 +3334,7 @@ function createLiveCallAgentBridge(
     if (closed || pcm16k.length === 0) return;
     const pstnPacerActive =
       bridgeMode === 'pstn' &&
-      Boolean(twilioLiveStreams.get(callSid)?.pacer.isSendingOrWithinTail(380));
+      Boolean(twilioLiveStreams.get(callSid)?.pacer.isSendingOrWithinTail(180));
     const agentStillPlaying =
       speaking ||
       browserPlaybackActive ||

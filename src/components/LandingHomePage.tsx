@@ -7,14 +7,12 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import heroEditorialStudio from '../assets/images/hero_editorial_studio_1797920847914.jpg';
+import heroMidnightGrainBg from '../assets/images/hero_midnight_grain_bg_1797931724000.jpg';
 import ctaGrainBg from '../assets/images/cta_grain_bg_1797921210045.jpg';
 import pricingBlueGrainBg from '../assets/images/pricing_blue_grain_bg_1797921639429.jpg';
 import { WORLD_MAP_DOTS_PATH } from '../data/worldMapDots';
-import {
-  WorkspaceAnalyticsChart,
-  type WorkspaceChartConfig,
-} from './WorkspaceAnalyticsChart';
 import { RelaytoneAgentsShowcase } from './RelaytoneAgentsShowcase';
+import { VoiceModelsShowcase } from './VoiceModelsShowcase';
 import { PARTNER_LOGOS } from './PartnerLogos';
 import {
   playDemoChime,
@@ -24,16 +22,12 @@ import {
 } from '../utils/demoAudio';
 import {
   ArrowUpRightRefinedIcon,
-  CallsRefinedIcon,
   CheckRefinedIcon,
   CloseRefinedIcon,
   ConsentShieldRefinedIcon,
-  InboxRefinedIcon,
   MenuRefinedIcon,
-  MessagesRefinedIcon,
   RelaytoneBrandMark,
   TeamRolesRefinedIcon,
-  VerifiedSealRefinedIcon,
   VolumeOffRefinedIcon,
   VolumeOnRefinedIcon,
   WalletTopUpRefinedIcon,
@@ -45,7 +39,6 @@ export interface LandingHomePageProps {
 }
 
 type DemoTab = 'voice' | 'sms' | 'calls';
-type DashboardTab = 'inbox' | 'calls' | 'messages' | 'profile';
 type PricingMode = 'payg' | 'bundles';
 type BillingCycle = 'monthly' | 'annual';
 type EstimatorVoiceTier = 'standard' | 'live';
@@ -55,16 +48,6 @@ type LegalDoc = 'privacy' | 'terms' | null;
 interface DemoMessage {
   text: string;
   reply?: boolean;
-}
-
-interface CustomerStory {
-  id: string;
-  name: string;
-  role: string;
-  summary: string;
-  image: string;
-  alt: string;
-  fallbackBg: string;
 }
 
 interface RouteArc {
@@ -89,11 +72,6 @@ interface MapCityPin {
   smsRegionKey: SmsRegionKey;
   numbersNote: string;
   complianceNote: string;
-}
-
-interface DashboardViewData {
-  rows: Array<{ label: string; detail: string; tag: string }>;
-  chart: WorkspaceChartConfig;
 }
 
 interface PricingTierCard {
@@ -121,117 +99,6 @@ const SMS_DEMO_MESSAGES: DemoMessage[] = [
   { text: '1' },
   { text: 'Booked for delivery. Reply STOP to opt out.', reply: true },
 ];
-
-const DASHBOARD_VIEWS: Record<DashboardTab, DashboardViewData> = {
-  inbox: {
-    rows: [
-      { label: 'Incoming call', detail: 'Delivery question from Nairobi', tag: 'Voice agent' },
-      { label: 'Text reply', detail: 'Pickup time confirmed', tag: 'SMS' },
-      { label: 'Callback', detail: 'Price request from London', tag: 'Your team' },
-    ],
-    chart: {
-      title: 'Weekly conversation activity',
-      primaryLabel: 'Voice & AI calls',
-      secondaryLabel: 'SMS replies',
-      primaryStatLabel: 'conversations',
-      primaryStatValue: '412',
-      secondaryStatLabel: 'answered',
-      secondaryStatValue: '98.4%',
-      unitSuffix: '',
-      caption: 'Hover any day to inspect voice and SMS activity across time zones.',
-      points: [
-        { day: 'Mon', primary: 42, secondary: 28 },
-        { day: 'Tue', primary: 58, secondary: 36 },
-        { day: 'Wed', primary: 51, secondary: 44 },
-        { day: 'Thu', primary: 72, secondary: 49 },
-        { day: 'Fri', primary: 66, secondary: 54 },
-        { day: 'Sat', primary: 88, secondary: 62 },
-        { day: 'Sun', primary: 79, secondary: 57 },
-      ],
-    },
-  },
-  calls: {
-    rows: [
-      { label: 'Live voice call', detail: 'Order sizing follow-up · London', tag: '04:18' },
-      { label: 'Warm transfer', detail: 'Wholesale quote · Toronto', tag: '02:45' },
-      { label: 'Outbound call', detail: 'Shipment arrival check · Dubai', tag: '03:12' },
-    ],
-    chart: {
-      title: 'Inbound & outbound call volume',
-      primaryLabel: 'AI & live voice',
-      secondaryLabel: 'Browser calls',
-      primaryStatLabel: 'total calls',
-      primaryStatValue: '264',
-      secondaryStatLabel: 'avg handle',
-      secondaryStatValue: '3m 42s',
-      unitSuffix: '',
-      caption: 'Completed browser and AI-assisted calls over the past 7 days.',
-      points: [
-        { day: 'Mon', primary: 26, secondary: 18 },
-        { day: 'Tue', primary: 38, secondary: 24 },
-        { day: 'Wed', primary: 34, secondary: 29 },
-        { day: 'Thu', primary: 52, secondary: 33 },
-        { day: 'Fri', primary: 47, secondary: 36 },
-        { day: 'Sat', primary: 59, secondary: 41 },
-        { day: 'Sun', primary: 44, secondary: 31 },
-      ],
-    },
-  },
-  messages: {
-    rows: [
-      { label: 'Appointment SMS', detail: 'Rescheduled to Thursday 10:30 AM', tag: 'Delivered' },
-      { label: 'Dispatch update', detail: 'Driver ETA shared with customer', tag: 'Replied' },
-      { label: 'Opt-in reply', detail: 'Customer confirmed delivery window', tag: 'Verified' },
-    ],
-    chart: {
-      title: 'Two-way SMS delivery & replies',
-      primaryLabel: 'Delivered texts',
-      secondaryLabel: 'Customer replies',
-      primaryStatLabel: 'segments sent',
-      primaryStatValue: '1,284',
-      secondaryStatLabel: 'delivery rate',
-      secondaryStatValue: '99.2%',
-      unitSuffix: '',
-      caption: 'Opted-in messaging throughput and two-way customer reply volume.',
-      points: [
-        { day: 'Mon', primary: 135, secondary: 62 },
-        { day: 'Tue', primary: 164, secondary: 78 },
-        { day: 'Wed', primary: 192, secondary: 94 },
-        { day: 'Thu', primary: 178, secondary: 88 },
-        { day: 'Fri', primary: 215, secondary: 112 },
-        { day: 'Sat', primary: 238, secondary: 126 },
-        { day: 'Sun', primary: 224, secondary: 118 },
-      ],
-    },
-  },
-  profile: {
-    rows: [
-      { label: 'Caller identity', detail: 'Verified business number active', tag: 'Active' },
-      { label: 'Authorized voice', detail: 'Owner voice profile approved', tag: 'Verified' },
-      { label: 'Compliance guard', detail: 'STOP / HELP opt-out rules enabled', tag: 'Protected' },
-    ],
-    chart: {
-      title: 'Caller answer rate & trust index',
-      primaryLabel: 'Verified answer rate',
-      secondaryLabel: 'Consent compliance',
-      primaryStatLabel: 'trust score',
-      primaryStatValue: '99.6%',
-      secondaryStatLabel: 'opt-out SLA',
-      secondaryStatValue: '< 1s',
-      unitSuffix: '%',
-      caption: 'Verified caller answer rates and consent compliance across active lines.',
-      points: [
-        { day: 'Mon', primary: 88, secondary: 98 },
-        { day: 'Tue', primary: 91, secondary: 99 },
-        { day: 'Wed', primary: 92, secondary: 99 },
-        { day: 'Thu', primary: 94, secondary: 100 },
-        { day: 'Fri', primary: 95, secondary: 100 },
-        { day: 'Sat', primary: 97, secondary: 100 },
-        { day: 'Sun', primary: 96, secondary: 100 },
-      ],
-    },
-  },
-};
 
 const ROUTE_ARCS: RouteArc[] = [
   { id: 'london', city: 'London', d: 'M484 445Q479 272 475 294', delay: '-0.00s' },
@@ -524,8 +391,7 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
   const [soundEnabled, setSoundEnabled] = useState(true);
   const demoThreadRef = useRef<HTMLDivElement | null>(null);
 
-  // Dashboard preview & interactive world map
-  const [dashboardTab, setDashboardTab] = useState<DashboardTab>('inbox');
+  // Interactive world map
   const [selectedCityName, setSelectedCityName] = useState<string>('London');
 
   // Modern pricing studio state
@@ -566,8 +432,6 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
     [pricingMode, billingCycle]
   );
 
-  const activeDashboard = DASHBOARD_VIEWS[dashboardTab];
-
   const stopDemoPlayback = () => {
     demoSignalRef.current.cancelled = true;
     stopDemoSpeech();
@@ -594,7 +458,7 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
     }
 
     const targets = container.querySelectorAll<HTMLElement>(
-      'section h2, .dash, .reach, .rt-cta-band'
+      'section h2, .reach, .rt-voices-stage, .rt-cta-band'
     );
     const observer = new IntersectionObserver(
       (entries) => {
@@ -964,7 +828,18 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
           )}
 
           <header className="hero">
-            <div>
+            <div className="rt-hero-backdrop" aria-hidden="true">
+              <img
+                src={heroMidnightGrainBg}
+                alt=""
+                aria-hidden="true"
+                className="rt-hero-backdrop-img"
+              />
+              <div className="rt-hero-backdrop-grain" />
+              <div className="rt-hero-backdrop-fade" />
+            </div>
+
+            <div className="rt-hero-copy">
               <h1>Your business, answering in every time zone</h1>
               <p>
                 Relaytone brings AI voice agents, browser calling, and SMS together so a small team
@@ -1144,65 +1019,6 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
         />
 
         <div className="w">
-          <section id="product">
-            <h2>Every conversation in one place</h2>
-            <div className="g dash">
-              <aside aria-label="Workspace views">
-                <button
-                  type="button"
-                  className={dashboardTab === 'inbox' ? 'rt-dash-nav active' : 'rt-dash-nav'}
-                  onClick={() => setDashboardTab('inbox')}
-                >
-                  <span aria-hidden="true" className="ic">
-                    <InboxRefinedIcon />
-                  </span>
-                  Inbox
-                </button>
-                <button
-                  type="button"
-                  className={dashboardTab === 'calls' ? 'rt-dash-nav active' : 'rt-dash-nav'}
-                  onClick={() => setDashboardTab('calls')}
-                >
-                  <span aria-hidden="true" className="ic">
-                    <CallsRefinedIcon />
-                  </span>
-                  Calls
-                </button>
-                <button
-                  type="button"
-                  className={dashboardTab === 'messages' ? 'rt-dash-nav active' : 'rt-dash-nav'}
-                  onClick={() => setDashboardTab('messages')}
-                >
-                  <span aria-hidden="true" className="ic">
-                    <MessagesRefinedIcon />
-                  </span>
-                  Messages
-                </button>
-                <button
-                  type="button"
-                  className={dashboardTab === 'profile' ? 'rt-dash-nav active' : 'rt-dash-nav'}
-                  onClick={() => setDashboardTab('profile')}
-                >
-                  <span aria-hidden="true" className="ic">
-                    <VerifiedSealRefinedIcon />
-                  </span>
-                  Profile
-                </button>
-              </aside>
-              <div>
-                <ul>
-                  {activeDashboard.rows.map((row) => (
-                    <li key={`${dashboardTab}-${row.label}`}>
-                      <b>{row.label}</b>
-                      <span>{row.detail}</span>
-                      <em>{row.tag}</em>
-                    </li>
-                  ))}
-                </ul>
-                <WorkspaceAnalyticsChart config={activeDashboard.chart} />
-              </div>
-            </div>
-          </section>
           <section id="coverage">
             <h2>From one desk to customers abroad</h2>
             <div className="g reach">
@@ -1327,7 +1143,11 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
               </div>
             </div>
           </section>
+        </div>
 
+        <VoiceModelsShowcase onOpenApp={() => onOpenApp('signup')} />
+
+        <div className="w">
           <section id="verify">
             <h2>Verified businesses, so people can trust the call</h2>
             <p className="note">
@@ -1681,7 +1501,13 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
               <form id="df" className="rt-cta-form" onSubmit={handleDemoSubmit}>
                 <div className="rt-cta-form-head">
                   <h3>Book a walkthrough</h3>
-                  <span>We reply within one business day.</span>
+                  <span>
+                    We reply within one business day, or email{' '}
+                    <a href="mailto:support@relaytones.com" style={{ color: '#ffffff', textDecoration: 'underline' }}>
+                      support@relaytones.com
+                    </a>
+                    .
+                  </span>
                 </div>
                 <label>
                   <span>Your name</span>
@@ -1747,7 +1573,13 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
                   AI voice agents, browser calling, and verified SMS built for teams serving
                   customers across time zones.
                 </p>
-                <span className="rt-footer-note">Verified business communications platform</span>
+                <a
+                  href="mailto:support@relaytones.com"
+                  className="rt-footer-note"
+                  style={{ textDecoration: 'none' }}
+                >
+                  support@relaytones.com
+                </a>
               </div>
 
               <div className="rt-footer-col">
@@ -1796,6 +1628,13 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
             <div className="rt-footer-bottom">
               <span>© 2026 Relaytone. Contact people only with their consent.</span>
               <div className="rt-footer-legal-nav">
+                <a
+                  href="mailto:support@relaytones.com"
+                  style={{ color: 'inherit', textDecoration: 'none' }}
+                >
+                  support@relaytones.com
+                </a>
+                <span aria-hidden="true">·</span>
                 <button type="button" onClick={() => setLegalDoc('privacy')}>
                   Privacy
                 </button>
@@ -1843,6 +1682,13 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
                   speaker and are isolated to your workspace. We never sell customer call or contact
                   records.
                 </p>
+                <p>
+                  For privacy or data requests, email{' '}
+                  <a href="mailto:support@relaytones.com" style={{ color: '#ffffff', textDecoration: 'underline' }}>
+                    support@relaytones.com
+                  </a>
+                  .
+                </p>
               </div>
             ) : (
               <div className="rt-legal-body">
@@ -1854,6 +1700,13 @@ export function LandingHomePage({ onOpenApp }: LandingHomePageProps) {
                 <p>
                   Impersonation, unsolicited spam, fraud, or unauthorized use of another person’s
                   voice is strictly prohibited and may result in immediate account suspension.
+                </p>
+                <p>
+                  Questions or compliance reports can be sent to{' '}
+                  <a href="mailto:support@relaytones.com" style={{ color: '#ffffff', textDecoration: 'underline' }}>
+                    support@relaytones.com
+                  </a>
+                  .
                 </p>
               </div>
             )}
