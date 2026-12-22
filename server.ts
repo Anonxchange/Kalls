@@ -2262,12 +2262,13 @@ async function streamVoiceAgentReplySentences(params: {
         if (signal?.aborted) break;
         if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
           buffer += event.delta.text;
-          // Flush complete sentences immediately — and on the very first clause, flush early at a natural pause (>= 28 chars) so TTS starts speaking ASAP
+          // Flush complete sentences immediately — and on the very first clause, flush early at a natural pause (>= 18 chars) or word boundary (>= 48 chars) so TTS starts speaking ASAP
           while (!signal?.aborted) {
             const sentenceMatch = buffer.match(/^([\s\S]*?[.!?])(\s+|$)/);
             const firstClauseMatch =
-              !sentenceMatch && emittedCount === 0 && buffer.length >= 28
-                ? buffer.match(/^([\s\S]{24,}?[,;:—–])(\s+)/)
+              !sentenceMatch && emittedCount === 0 && buffer.length >= 20
+                ? buffer.match(/^([\s\S]{18,}?[,;:—–])(\s+)/) ||
+                  (buffer.length >= 52 ? buffer.match(/^([\s\S]{44,58}?\S)(\s+)/) : null)
                 : null;
             const match = sentenceMatch || firstClauseMatch;
             if (!match) break;
@@ -2405,38 +2406,37 @@ function createLiveCallAgentBridge(
 
   const isLikelySelfEcho = (callerTranscript: string): boolean => {
     const cleanCaller = normalizeEchoText(callerTranscript);
-    if (!cleanCaller) return false;
+    if (!cleanCaller || cleanCaller.length < 10) return false;
     const now = Date.now();
     const withinEchoWindow =
       speaking ||
       browserPlaybackActive ||
-      now <= Math.max(agentSpeechPlaybackEndAt, lastAgentSpokenAt) + 4200;
+      now <= Math.max(agentSpeechPlaybackEndAt, lastAgentSpokenAt) + 1800;
     if (!withinEchoWindow) return false;
 
     const recentAgentTexts: string[] = [];
     if (lastAgentSpokenText) recentAgentTexts.push(lastAgentSpokenText);
-    for (let i = history.length - 1; i >= 0 && recentAgentTexts.length < 3; i--) {
+    for (let i = history.length - 1; i >= 0 && recentAgentTexts.length < 2; i--) {
       if (history[i].from === 'agent' && history[i].text) {
         recentAgentTexts.push(history[i].text);
       }
     }
     const callerTokens = cleanCaller.split(' ').filter((w) => w.length > 1);
+    if (callerTokens.length < 3) return false;
     for (const agentRaw of recentAgentTexts) {
       const cleanAgent = normalizeEchoText(agentRaw);
       if (!cleanAgent) continue;
-      if (cleanCaller.length >= 6 && cleanAgent.includes(cleanCaller)) {
+      if (cleanCaller.length >= 12 && cleanAgent.includes(cleanCaller)) {
         return true;
       }
-      if (callerTokens.length >= 2) {
-        const agentSet = new Set(cleanAgent.split(' ').filter((w) => w.length > 1));
-        if (agentSet.size === 0) continue;
-        let overlap = 0;
-        for (const tok of callerTokens) {
-          if (agentSet.has(tok)) overlap += 1;
-        }
-        if (overlap / callerTokens.length >= 0.65) {
-          return true;
-        }
+      const agentSet = new Set(cleanAgent.split(' ').filter((w) => w.length > 1));
+      if (agentSet.size === 0) continue;
+      let overlap = 0;
+      for (const tok of callerTokens) {
+        if (agentSet.has(tok)) overlap += 1;
+      }
+      if (overlap / callerTokens.length >= 0.78) {
+        return true;
       }
     }
     return false;
@@ -2451,6 +2451,7 @@ function createLiveCallAgentBridge(
   let geminiInputTextBuf = '';
   let geminiOutputTextBuf = '';
   let geminiOutputPcm24kAccum = Buffer.alloc(0);
+  let agentAudioCursorEnd = 0;
 
   const aaiModels = [
     'assemblyai-stt-3-7-realtime-agent',
@@ -2593,13 +2594,14 @@ function createLiveCallAgentBridge(
 
       if (source.kind === 'mulaw') {
         const mulaw = source.mulaw;
-        const durationMs = Math.max(250, Math.round(mulaw.length / 8));
-        const tailPad = bridgeMode === 'local-preview' ? 320 : 180;
-        agentSpeechPlaybackEndAt = Math.max(agentSpeechPlaybackEndAt, Date.now()) + durationMs + tailPad;
+        const durationMs = Math.max(200, Math.round(mulaw.length / 8));
+        const tailPad = bridgeMode === 'local-preview' ? 180 : 120;
+        agentAudioCursorEnd = Math.max(agentAudioCursorEnd, Date.now()) + durationMs;
+        agentSpeechPlaybackEndAt = agentAudioCursorEnd + tailPad;
         emitMulawChunk(mulaw);
         if (bridgeMode === 'pstn' && stream) {
           stream.pacer.flushTail();
-          markOutboundEchoGuard(callSid, durationMs + 180);
+          markOutboundEchoGuard(callSid, durationMs + 140);
         }
         return durationMs;
       }
@@ -2631,9 +2633,9 @@ function createLiveCallAgentBridge(
           if (bridgeMode === 'pstn') {
             twilioLiveStreams.get(callSid)?.pacer.enqueue(chunk);
           }
-          // Flush the very first audio packet at ~60ms (480 bytes) for instant first syllable, then ~120ms batches
+          // Flush the very first audio packet at ~40ms (320 bytes) for instant first syllable, then ~100ms batches
           browserBatch = browserBatch.length === 0 ? chunk : Buffer.concat([browserBatch, chunk]);
-          const targetBytes = firstBrowserChunkSent ? 960 : 480;
+          const targetBytes = firstBrowserChunkSent ? 800 : 320;
           if (browserBatch.length >= targetBytes) {
             firstBrowserChunkSent = true;
             notifyBrowser({
@@ -2652,17 +2654,15 @@ function createLiveCallAgentBridge(
           });
           browserBatch = Buffer.alloc(0);
         }
-        const durationMs = Math.max(250, Math.round(totalBytes / 8));
+        const durationMs = Math.max(200, Math.round(totalBytes / 8));
         const elapsedMs = Date.now() - streamStartAt;
         const remainingAudioMs = Math.max(0, durationMs - elapsedMs);
-        const tailPad = bridgeMode === 'local-preview' ? 280 : 160;
-        agentSpeechPlaybackEndAt = Math.max(
-          agentSpeechPlaybackEndAt,
-          Date.now() + remainingAudioMs + tailPad,
-        );
+        const tailPad = bridgeMode === 'local-preview' ? 180 : 120;
+        agentAudioCursorEnd = Math.max(agentAudioCursorEnd, Date.now() + remainingAudioMs);
+        agentSpeechPlaybackEndAt = agentAudioCursorEnd + tailPad;
         if (bridgeMode === 'pstn') {
           twilioLiveStreams.get(callSid)?.pacer.flushTail();
-          markOutboundEchoGuard(callSid, remainingAudioMs + 180);
+          markOutboundEchoGuard(callSid, remainingAudioMs + 140);
         }
         return durationMs;
       }
@@ -2742,6 +2742,13 @@ function createLiveCallAgentBridge(
       text: clean,
       sttProvider: effectiveStt,
     });
+    notifyBrowser({
+      type: 'agent_thinking',
+      text: clean,
+    });
+    if (config.interruptionsEnabled && activeTurnAbort) {
+      interruptAgentSpeech();
+    }
 
     turnChain = turnChain
       .then(async () => {
@@ -2749,6 +2756,7 @@ function createLiveCallAgentBridge(
         const abortCtrl = new AbortController();
         activeTurnAbort = abortCtrl;
         speaking = true;
+        agentAudioCursorEnd = 0;
         let totalDurationMs = 0;
         let sentenceIdx = 0;
         let ttsSeq: Promise<void> = Promise.resolve();
@@ -2813,8 +2821,8 @@ function createLiveCallAgentBridge(
 
   // --- Native Full-Duplex Gemini 4 Live Engine ---
   const flushGeminiOutputMulaw = (force = false) => {
-    // 24kHz PCM16: 9600 bytes = 200ms of audio -> 1600 bytes of 8kHz u-law
-    const minBytes = force ? 2 : 9600;
+    // 24kHz PCM16: 3840 bytes = 80ms of audio -> 640 bytes of 8kHz u-law for snappy first-syllable start
+    const minBytes = force ? 2 : 3840;
     if (geminiOutputPcm24kAccum.length < minBytes) return;
     const evenLen = geminiOutputPcm24kAccum.length & ~1;
     if (evenLen <= 0) return;
@@ -2823,9 +2831,11 @@ function createLiveCallAgentBridge(
     const mulaw = wavOrPcmToMulaw8k(slice, 24000);
     if (mulaw.length > 0) {
       geminiLiveTurnBytes += mulaw.length;
-      const chunkMs = Math.max(40, Math.round(mulaw.length / 8));
-      const chunkTail = bridgeMode === 'local-preview' ? 220 : 120;
-      agentSpeechPlaybackEndAt = Math.max(agentSpeechPlaybackEndAt, Date.now()) + chunkMs + chunkTail;
+      const chunkMs = Math.max(30, Math.round(mulaw.length / 8));
+      const tailPad = bridgeMode === 'local-preview' ? 180 : 120;
+      // Advance audio cursor by real audio duration ONLY (never stack tailPad per chunk)
+      agentAudioCursorEnd = Math.max(agentAudioCursorEnd, Date.now()) + chunkMs;
+      agentSpeechPlaybackEndAt = agentAudioCursorEnd + tailPad;
       emitMulawChunk(mulaw);
     }
   };
@@ -2961,14 +2971,14 @@ function createLiveCallAgentBridge(
               const durationMs = Math.max(300, Math.round(geminiLiveTurnBytes / 8));
               geminiLiveTurnBytes = 0;
               speaking = false;
-              // Preserve full playback + room echo tail AFTER generation finishes (generation is faster than real time)
+              // Keep tight post-playback echo tail so the agent immediately hears the caller's next turn
               agentSpeechPlaybackEndAt = Math.max(
-                agentSpeechPlaybackEndAt,
-                Date.now() + (bridgeMode === 'local-preview' ? 850 : 380),
+                agentAudioCursorEnd + (bridgeMode === 'local-preview' ? 180 : 120),
+                Date.now() + (bridgeMode === 'local-preview' ? 260 : 160),
               );
               if (bridgeMode === 'pstn') {
                 twilioLiveStreams.get(callSid)?.pacer.flushTail();
-                if (durationMs > 0) markOutboundEchoGuard(callSid, durationMs + 320);
+                if (durationMs > 0) markOutboundEchoGuard(callSid, durationMs + 180);
               }
               if (finalAgent) {
                 lastAgentSpokenText = finalAgent;
@@ -3094,9 +3104,9 @@ function createLiveCallAgentBridge(
     if (connecting || sttWs) return;
     connecting = true;
     const silenceMs = Math.round(config.silenceTimeoutSec * 1000);
-    // Snappy conversational endpointing: 180–340ms natural speech pause instead of waiting 800ms+
-    const endpointMs = Math.max(180, Math.min(340, Math.round(silenceMs * 0.25)));
-    const fallbackFlushMs = Math.max(320, Math.min(550, Math.round(silenceMs * 0.45)));
+    // Ultra-snappy conversational endpointing: 150–260ms pause so replies start immediately
+    const endpointMs = Math.max(150, Math.min(260, Math.round(silenceMs * 0.22)));
+    const fallbackFlushMs = Math.max(240, Math.min(420, Math.round(silenceMs * 0.35)));
 
     let url = '';
     let headers: Record<string, string> = {};
@@ -3107,9 +3117,9 @@ function createLiveCallAgentBridge(
         sample_rate: '16000',
         encoding: 'pcm_s16le',
         format_turns: 'true',
-        end_of_turn_confidence_threshold: '0.45',
-        min_end_of_turn_silence_when_confident: '220',
-        max_turn_silence: '600',
+        end_of_turn_confidence_threshold: '0.42',
+        min_end_of_turn_silence_when_confident: '160',
+        max_turn_silence: '480',
       });
       if (selectedModel) {
         qs.set('speech_model', selectedModel);
@@ -3256,7 +3266,7 @@ function createLiveCallAgentBridge(
               notifyBrowser({ type: 'interim_transcript', text: combined });
               if (dgFlushTimer) clearTimeout(dgFlushTimer);
               const hasCompleteSentence = /[.!?]$/.test(combined) && combined.split(/\s+/).length >= 2;
-              dgFlushTimer = setTimeout(flushDgTurnParts, hasCompleteSentence ? 220 : fallbackFlushMs);
+              dgFlushTimer = setTimeout(flushDgTurnParts, hasCompleteSentence ? 140 : fallbackFlushMs);
             }
             if (parsed.speech_final && dgTurnParts.length > 0) {
               notifyBrowser({ type: 'interim_transcript', text: '' });
@@ -3401,11 +3411,12 @@ function createLiveCallAgentBridge(
       browserPlaybackActive = playing;
       if (playing) {
         geminiInputTextBuf = '';
-        const guardMs = Math.max(800, Math.min(30000, tailMs || 2500));
+        const guardMs = Math.max(400, Math.min(20000, tailMs || 1800));
         agentSpeechPlaybackEndAt = Math.max(agentSpeechPlaybackEndAt, Date.now() + guardMs);
       } else {
         geminiInputTextBuf = '';
-        const decayMs = Math.max(80, Math.min(1200, tailMs || 150));
+        agentAudioCursorEnd = 0;
+        const decayMs = Math.max(40, Math.min(350, tailMs || 80));
         agentSpeechPlaybackEndAt = Date.now() + decayMs;
       }
     },
@@ -7883,7 +7894,7 @@ async function startServer() {
         if (mode === 'audition') {
           const voiceLabel = agent.auraVoiceModel.replace(/^aura-2-/, '').replace(/-en$/, '');
           const prettyVoice = voiceLabel.charAt(0).toUpperCase() + voiceLabel.slice(1);
-          replyText = `Hi, this is ${prettyVoice} on Deepgram Aura-2. I am ready to handle live customer calls for ${agent.name}.`;
+          replyText = `Hi, this is ${prettyVoice} on Relaytone Studio. I am ready to handle live customer calls for ${agent.name}.`;
         } else if (mode === 'reply') {
           if (!callerText) {
             res.status(400).json({ error: 'Enter a caller message to test your agent.' });

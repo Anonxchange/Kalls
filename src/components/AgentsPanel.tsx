@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type {
+  AgentOrbColor,
   AgentSafetySettings,
   AgentSttProvider,
   AgentVoiceEngine,
@@ -15,9 +16,9 @@ import type {
 } from '../types';
 import { DEEPGRAM_AURA_VOICES, getDeepgramAuraVoiceLabel } from '../utils/workspaceExtras';
 import { AGENT_AVATAR_PRESETS, getAgentAvatar } from '../utils/agentAvatars';
+import { AGENT_ORB_PALETTES, AgentVoiceOrb } from './AgentVoiceOrb';
 import { readJsonResponse } from '../utils/http';
 import {
-  AcousticWaveBar,
   DashDialerIcon,
   DashFileIcon,
   DashLinkIcon,
@@ -86,14 +87,20 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
   const [newKbKind, setNewKbKind] = useState<'file' | 'url' | 'faq'>('url');
   const [newKbDetail, setNewKbDetail] = useState('');
 
-  // Test chat preview (powered by server Deepgram Aura-2 + Gemini)
+  // Test chat & voice preview (powered by server Relaytone Studio + Gemini)
   const [testInput, setTestInput] = useState('');
   const [testMessages, setTestMessages] = useState<Array<{ from: 'agent' | 'caller'; text: string }>>([]);
   const [speakingPreview, setSpeakingPreview] = useState(false);
   const [synthesizingPreview, setSynthesizingPreview] = useState(false);
+  const [listeningPreview, setListeningPreview] = useState(false);
+  const [liveHeardText, setLiveHeardText] = useState('');
   const [activePreviewVoiceLabel, setActivePreviewVoiceLabel] = useState('');
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const objectUrlRef = useRef<string | null>(null);
+  const orbAudioLevelRef = useRef<number>(0);
+  const previewMeterRafRef = useRef<number | null>(null);
+  const previewAudioCtxRef = useRef<AudioContext | null>(null);
+  const speechRecRef = useRef<{ stop: () => void; abort: () => void } | null>(null);
 
   // Campaign scheduler
   const [campaignName, setCampaignName] = useState('');
@@ -122,6 +129,11 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
   }, [workspace?.phoneNumber, ownedNumbers]);
 
   const stopPreviewAudio = () => {
+    if (previewMeterRafRef.current !== null) {
+      cancelAnimationFrame(previewMeterRafRef.current);
+      previewMeterRafRef.current = null;
+    }
+    orbAudioLevelRef.current = 0;
     if (audioRef.current) {
       try {
         audioRef.current.pause();
@@ -140,9 +152,27 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
     setSpeakingPreview(false);
   };
 
+  const stopListeningPreview = () => {
+    if (speechRecRef.current) {
+      try {
+        speechRecRef.current.stop();
+      } catch {
+        // ignore
+      }
+      speechRecRef.current = null;
+    }
+    setListeningPreview(false);
+    setLiveHeardText('');
+  };
+
   useEffect(() => {
     return () => {
       stopPreviewAudio();
+      stopListeningPreview();
+      if (previewAudioCtxRef.current) {
+        previewAudioCtxRef.current.close().catch(() => {});
+        previewAudioCtxRef.current = null;
+      }
     };
   }, []);
 
@@ -159,11 +189,14 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
   const handleCreateAgent = () => {
     const now = new Date().toISOString();
     const nextPreset = AGENT_AVATAR_PRESETS[agents.length % AGENT_AVATAR_PRESETS.length];
+    const nextOrbColor: AgentOrbColor =
+      AGENT_ORB_PALETTES[agents.length % AGENT_ORB_PALETTES.length].id;
     const fresh: VoiceAgentConfig = {
       id: `agent-${Date.now()}`,
       name: `Voice Agent ${agents.length + 1}`,
       role: 'Customer support & intake',
       avatarId: nextPreset.id,
+      orbColor: nextOrbColor,
       voiceEngine: 'deepgram-aura',
       auraVoiceModel: 'aura-2-thalia-en',
       sttProvider: providerStatus?.assemblyaiConfigured && !providerStatus?.deepgramConfigured
@@ -261,6 +294,47 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
       audio.volume = 0.96;
       audioRef.current = audio;
       setSpeakingPreview(true);
+
+      // Attach lightweight Web Audio analyser to drive real-time orb voice motion
+      try {
+        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          if (!previewAudioCtxRef.current || previewAudioCtxRef.current.state === 'closed') {
+            previewAudioCtxRef.current = new AudioCtx();
+          }
+          const ctx = previewAudioCtxRef.current;
+          if (ctx.state === 'suspended') {
+            void ctx.resume();
+          }
+          const src = ctx.createMediaElementSource(audio);
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 256;
+          analyser.smoothingTimeConstant = 0.65;
+          src.connect(analyser);
+          analyser.connect(ctx.destination);
+          const samples = new Uint8Array(analyser.fftSize);
+          const sampleLoop = () => {
+            if (audioRef.current !== audio || audio.paused || audio.ended) {
+              orbAudioLevelRef.current = 0;
+              previewMeterRafRef.current = null;
+              return;
+            }
+            analyser.getByteTimeDomainData(samples);
+            let sumSq = 0;
+            for (let i = 0; i < samples.length; i++) {
+              const norm = (samples[i] - 128) / 128;
+              sumSq += norm * norm;
+            }
+            const rms = Math.sqrt(sumSq / samples.length);
+            orbAudioLevelRef.current = Math.min(1, rms * 4.4);
+            previewMeterRafRef.current = requestAnimationFrame(sampleLoop);
+          };
+          previewMeterRafRef.current = requestAnimationFrame(sampleLoop);
+        }
+      } catch {
+        // Fallback to synthetic vocal cadence in AgentVoiceOrb if AudioContext is restricted
+      }
+
       audio.onended = () => {
         stopPreviewAudio();
       };
@@ -331,10 +405,9 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
     }
   };
 
-  const handleSendTestMessage = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedAgent || !testInput.trim() || synthesizingPreview) return;
-    const question = testInput.trim();
+  const submitTestQuestion = async (rawQuestion: string) => {
+    const question = rawQuestion.trim();
+    if (!selectedAgent || !question || synthesizingPreview) return;
     const nextHistory = [...testMessages.slice(-6), { from: 'caller' as const, text: question }];
     setTestMessages(nextHistory);
     setTestInput('');
@@ -346,6 +419,103 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
     });
     if (data?.reply) {
       setTestMessages((prev) => [...prev.slice(-6), { from: 'agent', text: data.reply! }]);
+    }
+  };
+
+  const handleSendTestMessage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitTestQuestion(testInput);
+  };
+
+  const handleToggleTalkPreview = () => {
+    if (listeningPreview) {
+      stopListeningPreview();
+      return;
+    }
+    if (speakingPreview) {
+      stopPreviewAudio();
+      return;
+    }
+    if (synthesizingPreview) return;
+
+    type BrowserSpeechRec = {
+      lang: string;
+      interimResults: boolean;
+      maxAlternatives: number;
+      continuous: boolean;
+      onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal?: boolean }> }) => void) | null;
+      onerror: (() => void) | null;
+      onend: (() => void) | null;
+      start: () => void;
+      stop: () => void;
+      abort: () => void;
+    };
+    const SpeechRecCtor = (
+      window as unknown as {
+        SpeechRecognition?: new () => BrowserSpeechRec;
+        webkitSpeechRecognition?: new () => BrowserSpeechRec;
+      }
+    ).SpeechRecognition ||
+      (
+        window as unknown as {
+          webkitSpeechRecognition?: new () => BrowserSpeechRec;
+        }
+      ).webkitSpeechRecognition;
+
+    if (!SpeechRecCtor) {
+      void callAgentVoiceApi({ mode: 'greeting' });
+      return;
+    }
+
+    stopPreviewAudio();
+    const rec = new SpeechRecCtor();
+    rec.lang = 'en-US';
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+    rec.continuous = false;
+    let finalSpoken = '';
+
+    rec.onresult = (ev) => {
+      let interim = '';
+      for (let i = 0; i < ev.results.length; i++) {
+        const res = ev.results[i];
+        const text = res[0]?.transcript || '';
+        if (res.isFinal) {
+          finalSpoken += `${text} `;
+        } else {
+          interim += text;
+        }
+      }
+      const preview = `${finalSpoken}${interim}`.trim();
+      setLiveHeardText(preview);
+      orbAudioLevelRef.current = preview ? 0.45 : 0.15;
+    };
+
+    rec.onerror = () => {
+      speechRecRef.current = null;
+      setListeningPreview(false);
+      setLiveHeardText('');
+    };
+
+    rec.onend = () => {
+      speechRecRef.current = null;
+      setListeningPreview(false);
+      const spoken = finalSpoken.trim();
+      setLiveHeardText('');
+      if (spoken) {
+        void submitTestQuestion(spoken);
+      }
+    };
+
+    speechRecRef.current = rec;
+    setListeningPreview(true);
+    setLiveHeardText('');
+    try {
+      rec.start();
+    } catch {
+      speechRecRef.current = null;
+      setListeningPreview(false);
+      void callAgentVoiceApi({ mode: 'greeting' });
     }
   };
 
@@ -961,9 +1131,9 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
         </div>
       )}
 
-      {/* Test your agent — Live studio preview */}
+      {/* Test your agent — Fish Audio-inspired interactive rough-gradient orb */}
       <div className="rt-card rt-s4">
-        <div className="flex items-center justify-between gap-2 mb-2">
+        <div className="flex items-center justify-between gap-2 mb-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="h-7 w-7 shrink-0 overflow-hidden rounded-full border border-[#140f45]/12 bg-[#f1eefe]">
               <img
@@ -981,8 +1151,39 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
             {activePreviewVoiceLabel || getDeepgramAuraVoiceLabel(selectedAuraModel)}
           </span>
         </div>
-        <AcousticWaveBar live={speakingPreview || synthesizingPreview} bars={32} className="h-[64px]" />
-        <div className="space-y-2 mb-3 max-h-[180px] overflow-y-auto">
+
+        <AgentVoiceOrb
+          state={
+            speakingPreview
+              ? 'speaking'
+              : synthesizingPreview
+                ? 'thinking'
+                : listeningPreview
+                  ? 'listening'
+                  : 'idle'
+          }
+          color={
+            selectedAgent?.orbColor ||
+            AGENT_ORB_PALETTES[selectedAgentIndex % AGENT_ORB_PALETTES.length].id
+          }
+          onColorChange={(nextColor) => updateSelectedAgent({ orbColor: nextColor })}
+          audioLevelRef={orbAudioLevelRef}
+          size={144}
+          agentName={selectedAgent?.name || 'AI Agent'}
+          subtitle={
+            speakingPreview
+              ? 'Speaking live…'
+              : synthesizingPreview
+                ? 'Thinking…'
+                : listeningPreview
+                  ? liveHeardText || 'Listening to you…'
+                  : 'Tap orb to talk'
+          }
+          onClick={handleToggleTalkPreview}
+          className="mb-3"
+        />
+
+        <div className="space-y-2 mb-3 max-h-[150px] overflow-y-auto">
           <div className="rounded-2xl bg-white/85 border border-[#e8e9f1] px-3 py-2 text-xs text-[#140f45]">
             {selectedAgent?.greeting || 'Hello, how can I help?'}
           </div>

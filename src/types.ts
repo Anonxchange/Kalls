@@ -386,11 +386,14 @@ export interface VoiceAgentActionRule {
   enabled: boolean;
 }
 
+export type AgentOrbColor = 'rose' | 'cobalt' | 'coral' | 'violet' | 'amber' | 'berry';
+
 export interface VoiceAgentConfig {
   id: string;
   name: string;
   role: string;
   avatarId?: string;
+  orbColor?: AgentOrbColor;
   voiceEngine?: AgentVoiceEngine;
   auraVoiceModel?: DeepgramAuraVoiceId;
   sttProvider?: AgentSttProvider;

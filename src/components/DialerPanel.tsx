@@ -30,6 +30,7 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import type {
+  AgentOrbColor,
   AgentSafetySettings,
   CallLog,
   CallStatusEvent,
@@ -58,6 +59,7 @@ import { createSileroVadDetector, type SileroVadInstance } from '../utils/silero
 import { playDtmfTone, playHangupTone, startOutboundRingback, unlockAudio } from '../utils/ringtone';
 import { formatCallServerLabel, formatVoiceEngineLabel } from '../utils/serverLabels';
 import { StudioMicGlyph, StudioMicHardware } from './RealisticMic';
+import { AGENT_ORB_PALETTES, AgentVoiceOrb } from './AgentVoiceOrb';
 import {
   AcousticWaveBar,
   getContactPortraitUrl,
@@ -239,11 +241,22 @@ export function DialerPanel({
   const [selectedAgentId, setSelectedAgentId] = useState<string>(() => initialAgentId || agents[0]?.id || '');
   const [agentCallGoal, setAgentCallGoal] = useState<string>('');
   const [agentLiveTurns, setAgentLiveTurns] = useState<Array<{ speaker: 'caller' | 'agent'; text: string }>>([]);
+  const [agentThinking, setAgentThinking] = useState(false);
+  const [agentOrbColor, setAgentOrbColor] = useState<AgentOrbColor>('rose');
+  const agentOrbAudioLevelRef = useRef<number>(0);
 
   const selectedCallAgent = useMemo(
     () => agents.find((a) => a.id === selectedAgentId) || agents[0] || null,
     [agents, selectedAgentId],
   );
+  useEffect(() => {
+    if (selectedCallAgent?.orbColor) {
+      setAgentOrbColor(selectedCallAgent.orbColor);
+    } else if (selectedCallAgent) {
+      const idx = Math.max(0, agents.findIndex((a) => a.id === selectedCallAgent.id));
+      setAgentOrbColor(AGENT_ORB_PALETTES[idx % AGENT_ORB_PALETTES.length].id);
+    }
+  }, [selectedCallAgent, agents]);
   const callVoiceModeRef = useRef(callVoiceMode);
   const selectedCallAgentRef = useRef(selectedCallAgent);
   const agentCallGoalRef = useRef(agentCallGoal);
@@ -763,7 +776,7 @@ export function DialerPanel({
     }
   };
 
-  const scheduleAgentPlaybackDone = (decayMs = 700) => {
+  const scheduleAgentPlaybackDone = (decayMs = 220) => {
     if (callVoiceModeRef.current !== 'voice-agent') return;
     if (agentPlaybackEndTimerRef.current) {
       clearTimeout(agentPlaybackEndTimerRef.current);
@@ -779,7 +792,7 @@ export function DialerPanel({
         Boolean(playbackCtxRef.current && nextPreviewTimeRef.current > playbackCtxRef.current.currentTime + 0.04);
       if (!audioElPlaying && !stillQueued && !speakingRef.current) {
         agentBrowserPlayingRef.current = false;
-        sendAgentPlaybackState(false, 180);
+        sendAgentPlaybackState(false, 80);
       }
     }, decayMs);
   };
@@ -1579,13 +1592,13 @@ export function DialerPanel({
             previewSourcesRef.current.size === 0 &&
             (!playbackCtxRef.current || nextPreviewTimeRef.current <= playbackCtxRef.current.currentTime + 0.05)
           ) {
-            const tailPad = callVoiceModeRef.current === 'voice-agent' ? 720 : 320;
+            const tailPad = callVoiceModeRef.current === 'voice-agent' ? 240 : 320;
             const tailUntil = Date.now() + tailPad;
             if (callVoiceModeRef.current === 'voice-agent') {
               if (!speakingRef.current) {
                 previewDuckUntilRef.current = tailUntil;
                 speakerDuckUntilRef.current = tailUntil;
-                scheduleAgentPlaybackDone(720);
+                scheduleAgentPlaybackDone(240);
               }
             } else {
               previewDuckUntilRef.current = tailUntil;
@@ -1648,18 +1661,22 @@ export function DialerPanel({
       const remainingMs = Math.max(0, (timeRef.current - now) * 1000);
 
       if (isSelfPreview) {
-        const echoPad = isAgentPreview ? 750 : 320;
+        const echoPad = isAgentPreview ? 240 : 320;
         const duckUntil = Date.now() + Math.min(remainingMs + echoPad, 25000);
         previewDuckUntilRef.current = Math.max(previewDuckUntilRef.current, duckUntil);
         speakerDuckUntilRef.current = Math.max(speakerDuckUntilRef.current, duckUntil);
         if (isAgentPreview) {
+          agentOrbAudioLevelRef.current = Math.max(
+            agentOrbAudioLevelRef.current,
+            Math.min(1, audioRms * 5.2),
+          );
           if (agentPlaybackEndTimerRef.current) {
             clearTimeout(agentPlaybackEndTimerRef.current);
             agentPlaybackEndTimerRef.current = null;
           }
           if (!agentBrowserPlayingRef.current) {
             agentBrowserPlayingRef.current = true;
-            sendAgentPlaybackState(true, Math.ceil(remainingMs) + 800);
+            sendAgentPlaybackState(true, Math.ceil(remainingMs) + 260);
           }
         }
       } else if (!speakerMutedRef.current && speakerVolumeRef.current > 0.02) {
@@ -2287,8 +2304,11 @@ export function DialerPanel({
               const speaker = (msg as { speaker?: 'caller' | 'agent' }).speaker === 'caller' ? 'caller' : 'agent';
               setAgentLiveTurns((prev) => [...prev.slice(-11), { speaker, text: msg.text! }]);
               if (speaker === 'agent') {
+                setAgentThinking(false);
                 setLastSpokenText(msg.text);
               }
+            } else if (msg.type === 'agent_thinking') {
+              setAgentThinking(true);
             } else if (msg.type === 'ready') {
               binaryPcmSupportedRef.current = Boolean(msg.binaryPcmSupported);
               if (typeof msg.deepgramConfigured === 'boolean') {
@@ -2382,18 +2402,22 @@ export function DialerPanel({
               scheduleMulawPlayback(msg.mulawBase64, true);
             } else if (msg.type === 'interim_transcript' && typeof msg.text === 'string') {
               setLiveCaption(msg.text);
+              if (callVoiceModeRef.current === 'voice-agent' && msg.text) {
+                agentOrbAudioLevelRef.current = Math.max(agentOrbAudioLevelRef.current, 0.38);
+              }
             } else if (msg.type === 'synthesizing') {
+              setAgentThinking(false);
               speakingRef.current = true;
               setSpeaking(true);
               if (
                 callVoiceModeRef.current === 'voice-agent' &&
                 activeCallRef.current?.mode === 'local-preview'
               ) {
-                const preDuck = Date.now() + 2200;
+                const preDuck = Date.now() + 1400;
                 previewDuckUntilRef.current = Math.max(previewDuckUntilRef.current, preDuck);
                 speakerDuckUntilRef.current = Math.max(speakerDuckUntilRef.current, preDuck);
                 agentBrowserPlayingRef.current = true;
-                sendAgentPlaybackState(true, 6000);
+                sendAgentPlaybackState(true, 2600);
               } else if (
                 !headsetModeRef.current &&
                 (activeCallRef.current?.mode === 'local-preview' || monitorSelfPstnRef.current)
@@ -2413,6 +2437,7 @@ export function DialerPanel({
                 speakingSafetyTimerRef.current = null;
               }
               if (callVoiceModeRef.current === 'voice-agent') {
+                setAgentThinking(false);
                 previewSourcesRef.current.forEach((src) => {
                   try {
                     src.stop();
@@ -2436,6 +2461,7 @@ export function DialerPanel({
                 clearTimeout(speakingSafetyTimerRef.current);
                 speakingSafetyTimerRef.current = null;
               }
+              setAgentThinking(false);
               speakingRef.current = false;
               setSpeaking(false);
               setLiveCaption('');
@@ -2453,15 +2479,13 @@ export function DialerPanel({
                     playbackCtxRef.current && nextPreviewTimeRef.current > playbackCtxRef.current.currentTime
                       ? (nextPreviewTimeRef.current - playbackCtxRef.current.currentTime) * 1000
                       : 0;
-                  const padMs = 720;
-                  const tailMs = Math.max(padMs, Math.min(remainingPreviewMs + padMs, 25000));
+                  const padMs = 240;
+                  const tailMs = Math.max(padMs, Math.min(remainingPreviewMs + padMs, 20000));
                   const duckUntil = Date.now() + tailMs;
-                  // Anchor cleanly to actual remaining WebAudio playback + acoustic room echo tail
+                  // Anchor tightly to real remaining WebAudio playback + brief acoustic decay
                   previewDuckUntilRef.current = duckUntil;
                   speakerDuckUntilRef.current = duckUntil;
-                  if (previewSourcesRef.current.size === 0 && remainingPreviewMs <= 40) {
-                    scheduleAgentPlaybackDone(padMs);
-                  }
+                  scheduleAgentPlaybackDone(Math.max(180, Math.round(remainingPreviewMs) + padMs));
                 }
               } else if (
                 !headsetModeRef.current &&
@@ -2676,6 +2700,8 @@ export function DialerPanel({
           ? [{ speaker: 'agent', text: effectiveOpeningGreeting }]
           : [],
       );
+      setAgentThinking(false);
+      agentOrbAudioLevelRef.current = 0;
       const effectiveVoiceProvider = usingNormalMode
         ? 'direct-mic'
         : usingAgentMode && selectedCallAgent?.voiceEngine !== 'cloned-voice'
@@ -4658,7 +4684,34 @@ export function DialerPanel({
         </details>
 
         {activeCall && (callVoiceMode === "voice-agent" || agentLiveTurns.length > 0 || liveCaption) && (
-          <div className="mb-3 rounded-[14px] border border-[rgba(15,23,42,.08)] bg-white/80 p-3 space-y-2">
+          <div className="mb-3 rounded-[16px] border border-[rgba(15,23,42,.08)] bg-white/85 p-3 space-y-2.5">
+            {callVoiceMode === "voice-agent" && (
+              <AgentVoiceOrb
+                state={
+                  speaking
+                    ? "speaking"
+                    : agentThinking
+                      ? "thinking"
+                      : "listening"
+                }
+                color={agentOrbColor}
+                onColorChange={setAgentOrbColor}
+                audioLevelRef={agentOrbAudioLevelRef}
+                size={136}
+                agentName={selectedCallAgent?.name || "AI Agent"}
+                subtitle={
+                  speaking
+                    ? "Agent speaking…"
+                    : agentThinking
+                      ? "Thinking…"
+                      : liveCaption
+                        ? "Hearing speech…"
+                        : activeCall.mode === "local-preview"
+                          ? "Listening to your mic"
+                          : "Listening to caller"
+                }
+              />
+            )}
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-semibold uppercase tracking-wide text-[#5b667a]">
                 {callVoiceMode === "voice-agent"
@@ -4668,9 +4721,11 @@ export function DialerPanel({
               <span className="text-[11px] font-medium text-[#0e9f76]">
                 {speaking
                   ? "Agent speaking…"
-                  : activeCall.mode === "local-preview"
-                    ? "Listening to your mic"
-                    : "Listening to caller"}
+                  : agentThinking
+                    ? "Thinking…"
+                    : activeCall.mode === "local-preview"
+                      ? "Listening to your mic"
+                      : "Listening to caller"}
               </span>
             </div>
             <div className="max-h-36 overflow-y-auto space-y-1.5 text-[12.5px] leading-snug">
