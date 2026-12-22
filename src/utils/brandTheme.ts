@@ -187,41 +187,16 @@ export function applyDocumentBranding(
     ? `${cleanBrand} — Relaytone Voice & SMS Portal`
     : 'Relaytone — AI Voice Agents, Browser Calls & Global SMS';
 
-  let faviconHref = '';
-  if (isValidRasterLogoDataUrl(logoUrl)) {
-    faviconHref = logoUrl!.trim();
-  } else {
-    try {
-      const canvas = document.createElement('canvas');
-      canvas.width = 64;
-      canvas.height = 64;
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        const theme = getBrandTheme(accentColor);
-        ctx.fillStyle = cleanBrand ? theme.swatchHex : '#140f45';
-        ctx.beginPath();
-        ctx.roundRect(0, 0, 64, 64, 14);
-        ctx.fill();
-        ctx.fillStyle = cleanBrand ? '#140f45' : '#c9ff5c';
-        ctx.font = 'bold 28px "Manrope", system-ui, sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(getBrandInitials(cleanBrand || 'RT'), 32, 34);
-        faviconHref = canvas.toDataURL('image/png');
-      }
-    } catch {
-      // Ignore canvas failure in restricted contexts
-    }
-  }
+  const hasCustomLogo = isValidRasterLogoDataUrl(logoUrl);
+  const faviconHref = hasCustomLogo ? logoUrl!.trim() : '/favicon.svg';
+  const faviconType = hasCustomLogo ? 'image/png' : 'image/svg+xml';
 
-  if (faviconHref) {
-    let link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
-    if (!link) {
-      link = document.createElement('link');
-      link.rel = 'icon';
-      document.head.appendChild(link);
-    }
-    link.type = 'image/png';
-    link.href = faviconHref;
+  let link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+  if (!link) {
+    link = document.createElement('link');
+    link.rel = 'icon';
+    document.head.appendChild(link);
   }
+  link.type = faviconType;
+  link.href = faviconHref;
 }
