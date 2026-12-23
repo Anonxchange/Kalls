@@ -458,6 +458,7 @@ export const ALLOWED_HOSTNAMES: ReadonlySet<string> = new Set<string>([
   'fargo.relaytones.com',
   'noviq.relaytones.com',
   'zenvo.relaytones.com',
+  'david.relaytones.com',
 ]);
 
 export const DEFAULT_PUBLIC_BASE_URL = 'https://app.relaytones.com';

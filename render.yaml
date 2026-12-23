@@ -14,7 +14,7 @@ services:
       - key: PORTAL_BASE_DOMAIN
         value: relaytones.com
       - key: ALLOWED_HOSTS
-        value: www.relaytones.com,app.relaytones.com,fargo.relaytones.com,noviq.relaytones.com,zenvo.relaytones.com
+        value: www.relaytones.com,app.relaytones.com,fargo.relaytones.com,noviq.relaytones.com,zenvo.relaytones.com,david.relaytones.com
       - key: TELEPHONY_PROVIDER
         value: signalwire
       - key: VITE_SUPABASE_URL
