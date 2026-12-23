@@ -220,6 +220,215 @@ export function mapInviteRow(i: Record<string, unknown>) {
   };
 }
 
+const VALID_ORB_COLORS = new Set(['rose', 'cobalt', 'coral', 'violet', 'amber', 'berry']);
+const VALID_FALLBACK_ACTIONS = new Set(['transfer_owner', 'take_voicemail', 'send_sms_followup']);
+const VALID_KB_KINDS = new Set(['url', 'file', 'faq']);
+const VALID_VERIFICATION_STATUSES = new Set(['not_submitted', 'in_review', 'approved']);
+const VALID_CAMPAIGN_STATUSES = new Set(['draft', 'scheduled', 'running']);
+const VALID_TICKET_CATEGORIES = new Set(['billing', 'numbers', 'voice', 'account']);
+const VALID_TICKET_STATUSES = new Set(['open', 'replied', 'resolved']);
+
+function isMissingAgentSettingsTableError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  return Boolean(
+    err.code === '42P01' ||
+      err.code === 'PGRST205' ||
+      /user_agent_settings|could not find the table|relation .* does not exist/i.test(err.message || ''),
+  );
+}
+
+function clampString(val: unknown, maxLen: number, fallback = ''): string {
+  if (typeof val !== 'string') return fallback;
+  return val.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim().slice(0, maxLen);
+}
+
+function sanitizeUserAgentsArray(raw: unknown): Record<string, unknown>[] {
+  if (!Array.isArray(raw)) return [];
+  const clean: Record<string, unknown>[] = [];
+  for (const item of raw.slice(0, 25)) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const id = clampString(rec.id, 80) || `agent-${crypto.randomBytes(4).toString('hex')}`;
+    const name = clampString(rec.name, 100) || 'Voice Agent';
+    const role = clampString(rec.role, 160) || 'Handles customer calls';
+    const voiceEngine = rec.voiceEngine === 'cloned-voice' ? 'cloned-voice' : 'deepgram-aura';
+    const auraVoiceModel = clampString(rec.auraVoiceModel, 64) || 'aura-2-thalia-en';
+    const sttProvider = rec.sttProvider === 'assemblyai' ? 'assemblyai' : 'deepgram';
+    const voiceName = clampString(rec.voiceName, 120) || 'Thalia (Relaytone Studio)';
+    const avatarId = clampString(rec.avatarId, 64) || undefined;
+    const orbColorRaw = clampString(rec.orbColor, 24);
+    const orbColor = VALID_ORB_COLORS.has(orbColorRaw) ? orbColorRaw : undefined;
+    const phoneNumber = clampString(rec.phoneNumber, 40) || 'Unassigned line';
+    const greeting = clampString(rec.greeting, 500) || 'Hello, thanks for calling! How can I help you today?';
+    const instructions = clampString(rec.instructions, 2000);
+    const language = clampString(rec.language, 40) || 'English';
+    const fallbackRaw = clampString(rec.fallbackAction, 40);
+    const fallbackAction = VALID_FALLBACK_ACTIONS.has(fallbackRaw) ? fallbackRaw : 'transfer_owner';
+    const interruptionsEnabled = typeof rec.interruptionsEnabled === 'boolean' ? rec.interruptionsEnabled : true;
+    const rawTimeout = typeof rec.silenceTimeoutSec === 'number' && Number.isFinite(rec.silenceTimeoutSec)
+      ? rec.silenceTimeoutSec
+      : 1.0;
+    const silenceTimeoutSec = Math.max(0.4, Math.min(3.0, Math.round(rawTimeout * 10) / 10));
+    const active = Boolean(rec.active);
+    const knowledge = Array.isArray(rec.knowledge)
+      ? rec.knowledge
+          .slice(0, 30)
+          .filter((k): k is Record<string, unknown> => Boolean(k && typeof k === 'object'))
+          .map((k, kIdx) => {
+            const kindRaw = clampString(k.kind, 16);
+            return {
+              id: clampString(k.id, 80) || `kb-${kIdx + 1}`,
+              label: clampString(k.label, 120) || 'Knowledge item',
+              kind: VALID_KB_KINDS.has(kindRaw) ? kindRaw : 'faq',
+              detail: clampString(k.detail, 600),
+              addedAt: clampString(k.addedAt, 48) || new Date().toISOString(),
+            };
+          })
+      : [];
+    const actions = Array.isArray(rec.actions)
+      ? rec.actions
+          .slice(0, 20)
+          .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === 'object'))
+          .map((a, aIdx) => ({
+            id: clampString(a.id, 80) || `act-${aIdx + 1}`,
+            label: clampString(a.label, 120) || 'Action',
+            description: clampString(a.description, 240),
+            enabled: Boolean(a.enabled),
+          }))
+      : [];
+    const updatedAt = clampString(rec.updatedAt, 48) || new Date().toISOString();
+
+    clean.push({
+      id,
+      name,
+      role,
+      voiceEngine,
+      auraVoiceModel,
+      sttProvider,
+      voiceName,
+      ...(avatarId ? { avatarId } : {}),
+      ...(orbColor ? { orbColor } : {}),
+      phoneNumber,
+      greeting,
+      instructions,
+      language,
+      fallbackAction,
+      interruptionsEnabled,
+      silenceTimeoutSec,
+      active,
+      knowledge,
+      actions,
+      updatedAt,
+    });
+  }
+  return clean;
+}
+
+function sanitizeAgentSafety(raw: unknown): Record<string, unknown> {
+  const rec = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const rawCap = typeof rec.dailySpendCapUsd === 'number' && Number.isFinite(rec.dailySpendCapUsd)
+    ? rec.dailySpendCapUsd
+    : 15;
+  return {
+    announceAi: typeof rec.announceAi === 'boolean' ? rec.announceAi : true,
+    recordingConsent: typeof rec.recordingConsent === 'boolean' ? rec.recordingConsent : true,
+    honorOptOut: typeof rec.honorOptOut === 'boolean' ? rec.honorOptOut : true,
+    dailySpendCapUsd: Math.max(1, Math.min(10000, Math.round(rawCap))),
+  };
+}
+
+function sanitizeCampaigns(raw: unknown): Record<string, unknown>[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .slice(0, 50)
+    .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+    .map((c, idx) => {
+      const statusRaw = clampString(c.status, 24);
+      const countRaw = typeof c.contactCount === 'number' && Number.isFinite(c.contactCount) ? c.contactCount : 0;
+      return {
+        id: clampString(c.id, 80) || `camp-${idx + 1}`,
+        name: clampString(c.name, 140) || 'Campaign',
+        agentId: clampString(c.agentId, 80),
+        audience: clampString(c.audience, 120) || 'All saved contacts',
+        contactCount: Math.max(0, Math.min(100000, Math.round(countRaw))),
+        scheduleLabel: clampString(c.scheduleLabel, 80),
+        status: VALID_CAMPAIGN_STATUSES.has(statusRaw) ? statusRaw : 'scheduled',
+        createdAt: clampString(c.createdAt, 48) || new Date().toISOString(),
+      };
+    });
+}
+
+function sanitizeBusinessVerification(raw: unknown): Record<string, unknown> {
+  const rec = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const statusRaw = clampString(rec.status, 32);
+  const submittedAt = clampString(rec.submittedAt, 48);
+  return {
+    status: VALID_VERIFICATION_STATUSES.has(statusRaw) ? statusRaw : 'not_submitted',
+    legalName: clampString(rec.legalName, 160),
+    country: clampString(rec.country, 80) || 'United States',
+    registrationNumber: clampString(rec.registrationNumber, 80),
+    website: clampString(rec.website, 240),
+    address: clampString(rec.address, 240),
+    documentName: clampString(rec.documentName, 160),
+    ...(submittedAt ? { submittedAt } : {}),
+  };
+}
+
+function sanitizeSupportTickets(raw: unknown): Record<string, unknown>[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .slice(0, 50)
+    .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === 'object'))
+    .map((t, idx) => {
+      const catRaw = clampString(t.category, 24);
+      const statusRaw = clampString(t.status, 24);
+      return {
+        id: clampString(t.id, 80) || `ticket-${idx + 1}`,
+        subject: clampString(t.subject, 160) || 'Support request',
+        category: VALID_TICKET_CATEGORIES.has(catRaw) ? catRaw : 'account',
+        message: clampString(t.message, 2000),
+        status: VALID_TICKET_STATUSES.has(statusRaw) ? statusRaw : 'open',
+        createdAt: clampString(t.createdAt, 48) || new Date().toISOString(),
+      };
+    });
+}
+
+function mapUserAgentSettingsRow(row: Record<string, unknown> | null) {
+  if (!row) {
+    return {
+      exists: false,
+      agents: [] as Record<string, unknown>[],
+      agentSafety: null,
+      campaigns: [] as Record<string, unknown>[],
+      businessVerification: null,
+      supportTickets: [] as Record<string, unknown>[],
+      updatedAt: undefined as string | undefined,
+    };
+  }
+  const agents = Array.isArray(row.agents) ? row.agents : [];
+  const safetyObj =
+    row.agent_safety && typeof row.agent_safety === 'object' && Object.keys(row.agent_safety as object).length > 0
+      ? (row.agent_safety as Record<string, unknown>)
+      : null;
+  const campaigns = Array.isArray(row.campaigns) ? row.campaigns : [];
+  const verificationObj =
+    row.business_verification &&
+    typeof row.business_verification === 'object' &&
+    Object.keys(row.business_verification as object).length > 0
+      ? (row.business_verification as Record<string, unknown>)
+      : null;
+  const supportTickets = Array.isArray(row.support_tickets) ? row.support_tickets : [];
+  return {
+    exists: true,
+    agents,
+    agentSafety: safetyObj,
+    campaigns,
+    businessVerification: verificationObj,
+    supportTickets,
+    updatedAt: row.updated_at ? String(row.updated_at) : undefined,
+  };
+}
+
 function getWorkerHttpBaseUrl(): string {
   const wsUrl = (process.env.SEED_VC_WS_URL || process.env.RVC_WS_URL || '').trim();
   if (!wsUrl) return '';
@@ -576,6 +785,7 @@ export function registerSupabaseDataRoutes(
           ledgerRes,
           notificationsRes,
           allWalletsRes,
+          userSettingsRes,
         ] = await Promise.all([
           isAdminOrOwner
             ? admin
@@ -675,6 +885,13 @@ export function registerSupabaseDataRoutes(
                 .order('created_at', { ascending: true })
                 .limit(100)
             : Promise.resolve({ data: [] as Record<string, unknown>[], error: null }),
+          // Strict per-user AI agent & personal settings isolation
+          admin
+            .from('user_agent_settings')
+            .select('*')
+            .eq('workspace_id', wsId)
+            .eq('user_id', userId)
+            .maybeSingle(),
         ]);
 
         const allWorkspaceNumbers = (numbersRes.data || []).map((n) =>
@@ -740,6 +957,13 @@ export function registerSupabaseDataRoutes(
           mappedWorkspace.balanceCents = wallet.balanceCents;
         }
 
+        const userAgentSettings =
+          userSettingsRes && !userSettingsRes.error
+            ? mapUserAgentSettingsRow((userSettingsRes.data as Record<string, unknown> | null) || null)
+            : isMissingAgentSettingsTableError(userSettingsRes?.error)
+              ? { exists: false, migrationPending: true }
+              : null;
+
         res.json({
           workspace: mappedWorkspace,
           currentMember: mapMemberRow(req.workspaceMember as unknown as Record<string, unknown>),
@@ -763,6 +987,7 @@ export function registerSupabaseDataRoutes(
           smsMessages: scopedSms,
           callLogs: (callsRes.data || []).map((c) => mapCallRow(c as Record<string, unknown>)),
           invites: (invitesRes.data || []).map((i) => mapInviteRow(i as Record<string, unknown>)),
+          userAgentSettings,
         });
       } catch (err) {
         res.status(500).json({
@@ -2222,6 +2447,136 @@ export function registerSupabaseDataRoutes(
       } catch (err) {
         res.status(500).json({
           error: err instanceof Error ? err.message : 'Failed to load call history.',
+        });
+      }
+    },
+  );
+
+  // Per-user AI agent configs, safety preferences, campaigns, verification & support tickets (strictly user-scoped in Supabase)
+  app.get(
+    '/api/user/agent-settings',
+    requireAuth,
+    requireWorkspaceAccess({ requireApproved: false }),
+    async (req: AuthedWorkspaceRequest, res: Response) => {
+      try {
+        const admin = getSupabaseAdmin();
+        const wsId = req.workspace!.id;
+        const userId = req.user!.uid;
+
+        const { data, error } = await admin
+          .from('user_agent_settings')
+          .select('*')
+          .eq('workspace_id', wsId)
+          .eq('user_id', userId)
+          .maybeSingle();
+
+        if (error) {
+          if (isMissingAgentSettingsTableError(error)) {
+            res.json({ ok: true, exists: false, migrationPending: true });
+            return;
+          }
+          res.status(400).json({ error: error.message || 'Could not load user agent settings.' });
+          return;
+        }
+
+        res.json({
+          ok: true,
+          ...mapUserAgentSettingsRow((data as Record<string, unknown> | null) || null),
+        });
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Failed to load user agent settings.',
+        });
+      }
+    },
+  );
+
+  app.put(
+    '/api/user/agent-settings',
+    requireAuth,
+    requireWorkspaceAccess({ requireApproved: false }),
+    async (req: AuthedWorkspaceRequest, res: Response) => {
+      try {
+        const admin = getSupabaseAdmin();
+        const wsId = req.workspace!.id;
+        const userId = req.user!.uid;
+        const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+
+        const { data: existing, error: readErr } = await admin
+          .from('user_agent_settings')
+          .select('*')
+          .eq('workspace_id', wsId)
+          .eq('user_id', userId)
+          .maybeSingle();
+
+        if (readErr) {
+          if (isMissingAgentSettingsTableError(readErr)) {
+            res.status(200).json({
+              ok: false,
+              migrationPending: true,
+              error: 'Run supabase/migrations/008_user_agent_settings.sql in Supabase to enable server-side agent settings.',
+            });
+            return;
+          }
+          res.status(400).json({ error: readErr.message || 'Could not read existing user settings.' });
+          return;
+        }
+
+        const prev = (existing as Record<string, unknown> | null) || null;
+        const upsertPayload = {
+          workspace_id: wsId,
+          user_id: userId,
+          agents:
+            body.agents !== undefined
+              ? sanitizeUserAgentsArray(body.agents)
+              : Array.isArray(prev?.agents)
+                ? prev.agents
+                : [],
+          agent_safety:
+            body.agentSafety !== undefined
+              ? sanitizeAgentSafety(body.agentSafety)
+              : prev?.agent_safety && typeof prev.agent_safety === 'object'
+                ? prev.agent_safety
+                : {},
+          campaigns:
+            body.campaigns !== undefined
+              ? sanitizeCampaigns(body.campaigns)
+              : Array.isArray(prev?.campaigns)
+                ? prev.campaigns
+                : [],
+          business_verification:
+            body.businessVerification !== undefined
+              ? sanitizeBusinessVerification(body.businessVerification)
+              : prev?.business_verification && typeof prev.business_verification === 'object'
+                ? prev.business_verification
+                : {},
+          support_tickets:
+            body.supportTickets !== undefined
+              ? sanitizeSupportTickets(body.supportTickets)
+              : Array.isArray(prev?.support_tickets)
+                ? prev.support_tickets
+                : [],
+          updated_at: new Date().toISOString(),
+        };
+
+        const { data: saved, error: saveErr } = await admin
+          .from('user_agent_settings')
+          .upsert(upsertPayload, { onConflict: 'workspace_id,user_id' })
+          .select('*')
+          .single();
+
+        if (saveErr) {
+          res.status(400).json({ error: saveErr.message || 'Could not save user agent settings.' });
+          return;
+        }
+
+        res.json({
+          ok: true,
+          ...mapUserAgentSettingsRow((saved as Record<string, unknown> | null) || null),
+        });
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Failed to save user agent settings.',
         });
       }
     },

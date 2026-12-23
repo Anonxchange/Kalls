@@ -30,13 +30,13 @@ export function getDeepgramAuraVoiceLabel(id?: string): string {
   return match ? `${match.name} (Relaytone Studio)` : 'Thalia (Relaytone Studio)';
 }
 
-const STORAGE_PREFIX = 'relaytone_ws_v1';
+const STORAGE_PREFIX = 'relaytone_user_v2';
 
-function storageKey(workspaceId: string, section: string): string {
-  return `${STORAGE_PREFIX}:${workspaceId || 'default'}:${section}`;
+function storageKey(workspaceId: string, userId: string, section: string): string {
+  return `${STORAGE_PREFIX}:${workspaceId || 'default'}:${userId || 'anon'}:${section}`;
 }
 
-function hydrateAgentDefaults(agent: VoiceAgentConfig, idx: number): VoiceAgentConfig {
+export function hydrateAgentDefaults(agent: VoiceAgentConfig, idx: number): VoiceAgentConfig {
   const defaultAura: DeepgramAuraVoiceId = idx % 2 === 0 ? 'aura-2-thalia-en' : 'aura-2-apollo-en';
   const defaultStt = idx % 2 === 0 ? 'deepgram' : 'assemblyai';
   return {
@@ -189,11 +189,13 @@ export function createDefaultAgents(
 
 export function loadWorkspaceAgents(
   workspaceId: string,
+  userId: string,
   defaultVoiceName: string,
   defaultPhoneNumber: string,
 ): VoiceAgentConfig[] {
+  if (!userId) return createDefaultAgents(defaultVoiceName, defaultPhoneNumber);
   try {
-    const raw = localStorage.getItem(storageKey(workspaceId, 'agents'));
+    const raw = localStorage.getItem(storageKey(workspaceId, userId, 'agents'));
     if (raw) {
       const parsed = JSON.parse(raw) as VoiceAgentConfig[];
       if (Array.isArray(parsed) && parsed.length > 0) {
@@ -206,9 +208,14 @@ export function loadWorkspaceAgents(
   return createDefaultAgents(defaultVoiceName, defaultPhoneNumber);
 }
 
-export function saveWorkspaceAgents(workspaceId: string, agents: VoiceAgentConfig[]): void {
+export function saveWorkspaceAgents(
+  workspaceId: string,
+  userId: string,
+  agents: VoiceAgentConfig[],
+): void {
+  if (!userId) return;
   try {
-    localStorage.setItem(storageKey(workspaceId, 'agents'), JSON.stringify(agents));
+    localStorage.setItem(storageKey(workspaceId, userId, 'agents'), JSON.stringify(agents));
   } catch {
     // ignore storage quota errors
   }
@@ -221,9 +228,10 @@ export const DEFAULT_SAFETY_SETTINGS: AgentSafetySettings = {
   dailySpendCapUsd: 15,
 };
 
-export function loadAgentSafety(workspaceId: string): AgentSafetySettings {
+export function loadAgentSafety(workspaceId: string, userId: string): AgentSafetySettings {
+  if (!userId) return DEFAULT_SAFETY_SETTINGS;
   try {
-    const raw = localStorage.getItem(storageKey(workspaceId, 'agent_safety'));
+    const raw = localStorage.getItem(storageKey(workspaceId, userId, 'agent_safety'));
     if (raw) {
       return { ...DEFAULT_SAFETY_SETTINGS, ...(JSON.parse(raw) as Partial<AgentSafetySettings>) };
     }
@@ -233,17 +241,23 @@ export function loadAgentSafety(workspaceId: string): AgentSafetySettings {
   return DEFAULT_SAFETY_SETTINGS;
 }
 
-export function saveAgentSafety(workspaceId: string, settings: AgentSafetySettings): void {
+export function saveAgentSafety(
+  workspaceId: string,
+  userId: string,
+  settings: AgentSafetySettings,
+): void {
+  if (!userId) return;
   try {
-    localStorage.setItem(storageKey(workspaceId, 'agent_safety'), JSON.stringify(settings));
+    localStorage.setItem(storageKey(workspaceId, userId, 'agent_safety'), JSON.stringify(settings));
   } catch {
     // ignore
   }
 }
 
-export function loadCampaigns(workspaceId: string): OutboundCampaignDraft[] {
+export function loadCampaigns(workspaceId: string, userId: string): OutboundCampaignDraft[] {
+  if (!userId) return [];
   try {
-    const raw = localStorage.getItem(storageKey(workspaceId, 'campaigns'));
+    const raw = localStorage.getItem(storageKey(workspaceId, userId, 'campaigns'));
     if (raw) {
       const parsed = JSON.parse(raw) as OutboundCampaignDraft[];
       if (Array.isArray(parsed)) return parsed;
@@ -254,9 +268,14 @@ export function loadCampaigns(workspaceId: string): OutboundCampaignDraft[] {
   return [];
 }
 
-export function saveCampaigns(workspaceId: string, campaigns: OutboundCampaignDraft[]): void {
+export function saveCampaigns(
+  workspaceId: string,
+  userId: string,
+  campaigns: OutboundCampaignDraft[],
+): void {
+  if (!userId) return;
   try {
-    localStorage.setItem(storageKey(workspaceId, 'campaigns'), JSON.stringify(campaigns));
+    localStorage.setItem(storageKey(workspaceId, userId, 'campaigns'), JSON.stringify(campaigns));
   } catch {
     // ignore
   }
@@ -272,9 +291,13 @@ export const DEFAULT_VERIFICATION: BusinessVerificationRecord = {
   documentName: '',
 };
 
-export function loadBusinessVerification(workspaceId: string): BusinessVerificationRecord {
+export function loadBusinessVerification(
+  workspaceId: string,
+  userId: string,
+): BusinessVerificationRecord {
+  if (!userId) return DEFAULT_VERIFICATION;
   try {
-    const raw = localStorage.getItem(storageKey(workspaceId, 'business_verification'));
+    const raw = localStorage.getItem(storageKey(workspaceId, userId, 'business_verification'));
     if (raw) {
       return { ...DEFAULT_VERIFICATION, ...(JSON.parse(raw) as Partial<BusinessVerificationRecord>) };
     }
@@ -286,18 +309,24 @@ export function loadBusinessVerification(workspaceId: string): BusinessVerificat
 
 export function saveBusinessVerification(
   workspaceId: string,
+  userId: string,
   record: BusinessVerificationRecord,
 ): void {
+  if (!userId) return;
   try {
-    localStorage.setItem(storageKey(workspaceId, 'business_verification'), JSON.stringify(record));
+    localStorage.setItem(
+      storageKey(workspaceId, userId, 'business_verification'),
+      JSON.stringify(record),
+    );
   } catch {
     // ignore
   }
 }
 
-export function loadSupportTickets(workspaceId: string): SupportTicket[] {
+export function loadSupportTickets(workspaceId: string, userId: string): SupportTicket[] {
+  if (!userId) return [];
   try {
-    const raw = localStorage.getItem(storageKey(workspaceId, 'support_tickets'));
+    const raw = localStorage.getItem(storageKey(workspaceId, userId, 'support_tickets'));
     if (raw) {
       const parsed = JSON.parse(raw) as SupportTicket[];
       if (Array.isArray(parsed)) return parsed;
@@ -308,9 +337,14 @@ export function loadSupportTickets(workspaceId: string): SupportTicket[] {
   return [];
 }
 
-export function saveSupportTickets(workspaceId: string, tickets: SupportTicket[]): void {
+export function saveSupportTickets(
+  workspaceId: string,
+  userId: string,
+  tickets: SupportTicket[],
+): void {
+  if (!userId) return;
   try {
-    localStorage.setItem(storageKey(workspaceId, 'support_tickets'), JSON.stringify(tickets));
+    localStorage.setItem(storageKey(workspaceId, userId, 'support_tickets'), JSON.stringify(tickets));
   } catch {
     // ignore
   }

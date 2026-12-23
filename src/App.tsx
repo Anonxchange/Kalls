@@ -103,6 +103,8 @@ import { playHangupTone, startInboundRingtone, unlockAudio } from './utils/ringt
 import {
   DEFAULT_SAFETY_SETTINGS,
   DEFAULT_VERIFICATION,
+  createDefaultAgents,
+  hydrateAgentDefaults,
   loadAgentSafety,
   loadBusinessVerification,
   loadCampaigns,
@@ -255,6 +257,15 @@ export default function App() {
   const activeTabRef = useRef<ActiveTab>(activeTab);
   const incomingCallNotifRef = useRef<Notification | null>(null);
   const lastWalletNotifKeyRef = useRef<string>('');
+  const pendingUserSettingsPatchRef = useRef<{
+    agents?: VoiceAgentConfig[];
+    agentSafety?: AgentSafetySettings;
+    campaigns?: OutboundCampaignDraft[];
+    businessVerification?: BusinessVerificationRecord;
+    supportTickets?: SupportTicket[];
+  }>({});
+  const userSettingsSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastLocalSettingsEditAtRef = useRef<number>(0);
 
   const [notifPermission, setNotifPermission] = useState<BrowserNotificationPermissionState>(() =>
     getBrowserNotificationPermission(),
@@ -291,19 +302,20 @@ export default function App() {
   }, [activeTab]);
 
   useEffect(() => {
-    if (!activeWorkspaceId) return;
+    if (!activeWorkspaceId || !user?.uid) return;
     setAgents(
       loadWorkspaceAgents(
         activeWorkspaceId,
+        user.uid,
         workspaceRef.current?.voiceName || 'My Voice',
         workspaceRef.current?.phoneNumber || '',
       ),
     );
-    setAgentSafety(loadAgentSafety(activeWorkspaceId));
-    setCampaigns(loadCampaigns(activeWorkspaceId));
-    setBusinessVerification(loadBusinessVerification(activeWorkspaceId));
-    setSupportTickets(loadSupportTickets(activeWorkspaceId));
-  }, [activeWorkspaceId]);
+    setAgentSafety(loadAgentSafety(activeWorkspaceId, user.uid));
+    setCampaigns(loadCampaigns(activeWorkspaceId, user.uid));
+    setBusinessVerification(loadBusinessVerification(activeWorkspaceId, user.uid));
+    setSupportTickets(loadSupportTickets(activeWorkspaceId, user.uid));
+  }, [activeWorkspaceId, user?.uid]);
 
   useEffect(() => {
     const onGlobalKeyDown = (e: KeyboardEvent) => {
@@ -572,6 +584,16 @@ export default function App() {
       setAllWorkspaceNumbers([]);
       setLiveWalletAlert(null);
       setCarrierBalances(null);
+      setAgents([]);
+      setAgentSafety(DEFAULT_SAFETY_SETTINGS);
+      setCampaigns([]);
+      setBusinessVerification(DEFAULT_VERIFICATION);
+      setSupportTickets([]);
+      if (userSettingsSaveTimerRef.current) {
+        clearTimeout(userSettingsSaveTimerRef.current);
+        userSettingsSaveTimerRef.current = null;
+      }
+      pendingUserSettingsPatchRef.current = {};
       syncedInitialTelephonyRef.current = false;
       return;
     }
@@ -781,6 +803,15 @@ export default function App() {
         rateCard?: BillingRateCard | null;
         allWallets?: UserWallet[];
         allWorkspaceNumbers?: OwnedPhoneNumber[];
+        userAgentSettings?: {
+          exists?: boolean;
+          migrationPending?: boolean;
+          agents?: VoiceAgentConfig[];
+          agentSafety?: AgentSafetySettings | null;
+          campaigns?: OutboundCampaignDraft[];
+          businessVerification?: BusinessVerificationRecord | null;
+          supportTickets?: SupportTicket[];
+        } | null;
       }>(resp);
 
       if (data.workspace) setWorkspace(data.workspace);
@@ -804,6 +835,47 @@ export default function App() {
       if (data.rateCard !== undefined) setRateCard(data.rateCard);
       if (data.allWallets) setAllWallets(data.allWallets);
       if (data.allWorkspaceNumbers) setAllWorkspaceNumbers(data.allWorkspaceNumbers);
+
+      const serverSettings = data.userAgentSettings;
+      const recentlyEditedLocally =
+        Date.now() - lastLocalSettingsEditAtRef.current < 1500 ||
+        Object.keys(pendingUserSettingsPatchRef.current).length > 0;
+      if (serverSettings && !serverSettings.migrationPending && !recentlyEditedLocally) {
+        const wsVoiceName = data.workspace?.voiceName || workspaceRef.current?.voiceName || 'My Voice';
+        const wsPhone = data.workspace?.phoneNumber || workspaceRef.current?.phoneNumber || '';
+        if (serverSettings.exists) {
+          if (Array.isArray(serverSettings.agents) && serverSettings.agents.length > 0) {
+            const hydrated = serverSettings.agents.map((a, idx) => hydrateAgentDefaults(a, idx));
+            setAgents(hydrated);
+            saveWorkspaceAgents(activeWorkspaceId, user.uid, hydrated);
+          } else {
+            const defaults = createDefaultAgents(wsVoiceName, wsPhone);
+            setAgents(defaults);
+            saveWorkspaceAgents(activeWorkspaceId, user.uid, defaults);
+          }
+          if (serverSettings.agentSafety) {
+            const mergedSafety = { ...DEFAULT_SAFETY_SETTINGS, ...serverSettings.agentSafety };
+            setAgentSafety(mergedSafety);
+            saveAgentSafety(activeWorkspaceId, user.uid, mergedSafety);
+          }
+          if (Array.isArray(serverSettings.campaigns)) {
+            setCampaigns(serverSettings.campaigns);
+            saveCampaigns(activeWorkspaceId, user.uid, serverSettings.campaigns);
+          }
+          if (serverSettings.businessVerification) {
+            const mergedVerification = {
+              ...DEFAULT_VERIFICATION,
+              ...serverSettings.businessVerification,
+            };
+            setBusinessVerification(mergedVerification);
+            saveBusinessVerification(activeWorkspaceId, user.uid, mergedVerification);
+          }
+          if (Array.isArray(serverSettings.supportTickets)) {
+            setSupportTickets(serverSettings.supportTickets);
+            saveSupportTickets(activeWorkspaceId, user.uid, serverSettings.supportTickets);
+          }
+        }
+      }
     } catch {
       // Ignore transient fetch failure
     }
@@ -963,6 +1035,16 @@ export default function App() {
           schema: 'public',
           table: 'user_notifications',
           filter: `workspace_id=eq.${activeWorkspaceId}`,
+        },
+        triggerRefresh,
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'user_agent_settings',
+          filter: `user_id=eq.${user.uid}`,
         },
         triggerRefresh,
       )
@@ -2719,29 +2801,86 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
+  const queueSaveUserSettingsToSupabase = useCallback(
+    (patch: {
+      agents?: VoiceAgentConfig[];
+      agentSafety?: AgentSafetySettings;
+      campaigns?: OutboundCampaignDraft[];
+      businessVerification?: BusinessVerificationRecord;
+      supportTickets?: SupportTicket[];
+    }) => {
+      if (!activeWorkspaceId || !user?.uid) return;
+      lastLocalSettingsEditAtRef.current = Date.now();
+      pendingUserSettingsPatchRef.current = {
+        ...pendingUserSettingsPatchRef.current,
+        ...patch,
+      };
+      if (userSettingsSaveTimerRef.current) {
+        clearTimeout(userSettingsSaveTimerRef.current);
+      }
+      userSettingsSaveTimerRef.current = setTimeout(() => {
+        userSettingsSaveTimerRef.current = null;
+        const payload = { ...pendingUserSettingsPatchRef.current };
+        pendingUserSettingsPatchRef.current = {};
+        void (async () => {
+          try {
+            const token = await getToken();
+            if (!token) return;
+            await fetch('/api/user/agent-settings', {
+              method: 'PUT',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify(payload),
+            });
+          } catch {
+            // Keep per-user local cache intact on transient network failure
+          }
+        })();
+      }, 280);
+    },
+    [activeWorkspaceId, user?.uid, getToken],
+  );
+
   const handleSaveAgentsList = (next: VoiceAgentConfig[]) => {
     setAgents(next);
-    if (activeWorkspaceId) saveWorkspaceAgents(activeWorkspaceId, next);
+    if (activeWorkspaceId && user?.uid) {
+      saveWorkspaceAgents(activeWorkspaceId, user.uid, next);
+      queueSaveUserSettingsToSupabase({ agents: next });
+    }
   };
 
   const handleSaveSafetyConfig = (next: AgentSafetySettings) => {
     setAgentSafety(next);
-    if (activeWorkspaceId) saveAgentSafety(activeWorkspaceId, next);
+    if (activeWorkspaceId && user?.uid) {
+      saveAgentSafety(activeWorkspaceId, user.uid, next);
+      queueSaveUserSettingsToSupabase({ agentSafety: next });
+    }
   };
 
   const handleSaveCampaignList = (next: OutboundCampaignDraft[]) => {
     setCampaigns(next);
-    if (activeWorkspaceId) saveCampaigns(activeWorkspaceId, next);
+    if (activeWorkspaceId && user?.uid) {
+      saveCampaigns(activeWorkspaceId, user.uid, next);
+      queueSaveUserSettingsToSupabase({ campaigns: next });
+    }
   };
 
   const handleSaveVerificationRecord = (next: BusinessVerificationRecord) => {
     setBusinessVerification(next);
-    if (activeWorkspaceId) saveBusinessVerification(activeWorkspaceId, next);
+    if (activeWorkspaceId && user?.uid) {
+      saveBusinessVerification(activeWorkspaceId, user.uid, next);
+      queueSaveUserSettingsToSupabase({ businessVerification: next });
+    }
   };
 
   const handleSaveSupportTickets = (next: SupportTicket[]) => {
     setSupportTickets(next);
-    if (activeWorkspaceId) saveSupportTickets(activeWorkspaceId, next);
+    if (activeWorkspaceId && user?.uid) {
+      saveSupportTickets(activeWorkspaceId, user.uid, next);
+      queueSaveUserSettingsToSupabase({ supportTickets: next });
+    }
   };
 
   const renderBrandLockup = () => (
