@@ -3148,19 +3148,42 @@ export default function App() {
               <div className="flex items-start gap-3">
                 <DashAlertIcon size={20} className="text-amber-600 shrink-0 mt-0.5" />
                 <div className="space-y-1 text-xs text-amber-950">
-                  <p className="font-display font-bold text-sm text-amber-950">Account Activation Pending</p>
+                  <p className="font-display font-bold text-sm text-amber-950">Workspace Approval Pending</p>
                   <p className="leading-relaxed text-amber-900/90">
-                    Your private portal is awaiting activation before live calling, SMS, and phone number purchases are unlocked. You can personalize your branding, subdomain, voices, and contacts right away.
+                    Your workspace is awaiting approval before live calling, SMS, and phone number purchases are unlocked. Please contact{' '}
+                    <a
+                      href={`mailto:support@relaytones.com?subject=${encodeURIComponent(
+                        `Workspace Approval Request - ${workspace.brandName || workspace.name}`,
+                      )}&body=${encodeURIComponent(
+                        `Hi Relaytone Support,\n\nPlease approve my workspace.\n\nWorkspace: ${workspace.brandName || workspace.name}\nAccount Email: ${user?.email || ''}\n\nThank you!`,
+                      )}`}
+                      className="font-semibold underline text-amber-950 hover:text-[#5b3df5]"
+                    >
+                      support@relaytones.com
+                    </a>{' '}
+                    to get approved. You can personalize your branding, subdomain, voices, and contacts in the meantime.
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => void fetchWorkspaceData()}
-                className="rt-btn rt-btn-sm shrink-0"
-              >
-                Check Status
-              </button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <a
+                  href={`mailto:support@relaytones.com?subject=${encodeURIComponent(
+                    `Workspace Approval Request - ${workspace.brandName || workspace.name}`,
+                  )}&body=${encodeURIComponent(
+                    `Hi Relaytone Support,\n\nPlease approve my workspace.\n\nWorkspace: ${workspace.brandName || workspace.name}\nAccount Email: ${user?.email || ''}\n\nThank you!`,
+                  )}`}
+                  className="rt-btn rt-btn-primary rt-btn-sm no-underline"
+                >
+                  Email Support
+                </a>
+                <button
+                  type="button"
+                  onClick={() => void fetchWorkspaceData()}
+                  className="rt-btn rt-btn-sm"
+                >
+                  Check Status
+                </button>
+              </div>
             </div>
           )}
 
@@ -3264,6 +3287,7 @@ export default function App() {
               ownedNumbers={ownedNumbers}
               clonedVoices={clonedVoices}
               agents={agents}
+              onSaveAgents={handleSaveAgentsList}
               agentSafety={agentSafety}
               initialAgentId={prefillAgentId}
               onClearInitialAgent={() => setPrefillAgentId('')}
@@ -3418,6 +3442,29 @@ export default function App() {
                 setPrefillCall({ phone, name });
                 if (agentId) setPrefillAgentId(agentId);
                 navigateTo('dialer');
+              }}
+              onSaveLeadToContacts={async (lead) => {
+                try {
+                  const token = await getToken();
+                  const resp = await fetch('/api/contacts', {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      Authorization: `Bearer ${token}`,
+                    },
+                    body: JSON.stringify({
+                      name: lead.name,
+                      phone: lead.phone,
+                      company: '',
+                      notes: lead.notes || '',
+                    }),
+                  });
+                  if (!resp.ok) return false;
+                  await fetchWorkspaceData();
+                  return true;
+                } catch {
+                  return false;
+                }
               }}
             />
           )}

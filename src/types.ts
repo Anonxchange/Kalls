@@ -388,6 +388,26 @@ export interface VoiceAgentActionRule {
 
 export type AgentOrbColor = 'rose' | 'cobalt' | 'coral' | 'violet' | 'amber' | 'berry';
 
+export type AgentSpeakingSpeed = 'calm' | 'normal' | 'brisk';
+export type AgentVoiceTone = 'warm' | 'professional' | 'concise' | 'energetic';
+export type AgentAmbience = 'none' | 'soft_office' | 'quiet_cafe';
+export type AgentScheduleMode = 'always' | 'business_hours' | 'after_hours';
+export type AgentInboundRoutingMode = 'off' | 'instant' | 'fallback_ring';
+
+export interface AgentCallSummary {
+  id: string;
+  agentId: string;
+  callerName: string;
+  callerPhone: string;
+  reason: string;
+  bookedTime: string;
+  sentiment: 'positive' | 'neutral' | 'urgent';
+  summary: string;
+  followUpSmsSent?: boolean;
+  savedToContacts?: boolean;
+  createdAt: string;
+}
+
 export interface VoiceAgentConfig {
   id: string;
   name: string;
@@ -406,6 +426,26 @@ export interface VoiceAgentConfig {
   fallbackAction: 'transfer_owner' | 'take_message' | 'send_sms_followup';
   interruptionsEnabled?: boolean;
   silenceTimeoutSec?: number;
+  // Voice personality & ambience
+  speakingSpeed?: AgentSpeakingSpeed;
+  voiceTone?: AgentVoiceTone;
+  ambience?: AgentAmbience;
+  // Business hours & after-hours schedule + transfer
+  scheduleMode?: AgentScheduleMode;
+  timezone?: string;
+  businessHoursStart?: string;
+  businessHoursEnd?: string;
+  businessDays?: number[];
+  afterHoursGreeting?: string;
+  transferPhone?: string;
+  // Auto follow-up SMS template
+  autoFollowUpSmsEnabled?: boolean;
+  autoFollowUpSmsTemplate?: string;
+  // Inbound auto-answer routing
+  inboundRoutingMode?: AgentInboundRoutingMode;
+  inboundFallbackRingSec?: number;
+  // Post-call extracted summaries & leads
+  recentSummaries?: AgentCallSummary[];
   active: boolean;
   knowledge: VoiceAgentKnowledgeItem[];
   actions: VoiceAgentActionRule[];
@@ -417,6 +457,9 @@ export interface AgentSafetySettings {
   recordingConsent: boolean;
   honorOptOut: boolean;
   dailySpendCapUsd: number;
+  autoAnswerEnabled?: boolean;
+  autoFollowUpSmsMasterEnabled?: boolean;
+  autoSummarizeEnabled?: boolean;
 }
 
 export interface OutboundCampaignDraft {

@@ -30,6 +30,7 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import type {
+  AgentCallSummary,
   AgentOrbColor,
   AgentSafetySettings,
   CallLog,
@@ -44,6 +45,8 @@ import type {
   VoiceScript,
   WorkspaceConfig,
 } from '../types';
+import { startAgentAmbience, type AgentAmbienceController } from '../utils/agentAmbience';
+import { renderFollowUpSmsTemplate } from '../utils/workspaceExtras';
 import { DEEPGRAM_AURA_VOICES, getDeepgramAuraVoiceLabel } from '../utils/workspaceExtras';
 import { blobToBase64, decodeBase64ToBytes, readJsonResponse } from '../utils/http';
 import {
@@ -72,6 +75,7 @@ interface DialerPanelProps {
   ownedNumbers?: OwnedPhoneNumber[];
   clonedVoices?: ClonedVoice[];
   agents?: VoiceAgentConfig[];
+  onSaveAgents?: (next: VoiceAgentConfig[]) => void;
   agentSafety?: AgentSafetySettings;
   initialAgentId?: string;
   onClearInitialAgent?: () => void;
@@ -204,6 +208,7 @@ export function DialerPanel({
   ownedNumbers = [],
   clonedVoices = [],
   agents = [],
+  onSaveAgents,
   agentSafety,
   initialAgentId,
   onClearInitialAgent,
@@ -258,6 +263,13 @@ export function DialerPanel({
   }, [selectedCallAgent, agents]);
   const callVoiceModeRef = useRef(callVoiceMode);
   const selectedCallAgentRef = useRef(selectedCallAgent);
+  const agentsRef = useRef(agents);
+  agentsRef.current = agents;
+  const agentSafetyRef = useRef(agentSafety);
+  agentSafetyRef.current = agentSafety;
+  const agentLiveTurnsRef = useRef(agentLiveTurns);
+  agentLiveTurnsRef.current = agentLiveTurns;
+  const agentCallAmbienceRef = useRef<AgentAmbienceController | null>(null);
   const agentCallGoalRef = useRef(agentCallGoal);
   const agentGreetingRef = useRef(agentGreeting);
   useEffect(() => {
@@ -2202,6 +2214,15 @@ export function DialerPanel({
                 baseVoiceName: workspaceRef.current?.baseVoiceName || 'Charon',
                 interruptionsEnabled: agentChoice.interruptionsEnabled ?? true,
                 silenceTimeoutSec: agentChoice.silenceTimeoutSec ?? 1.0,
+                speakingSpeed: agentChoice.speakingSpeed || 'normal',
+                voiceTone: agentChoice.voiceTone || 'warm',
+                transferPhone: agentChoice.transferPhone || '',
+                scheduleMode: agentChoice.scheduleMode || 'always',
+                timezone: agentChoice.timezone || 'America/New_York',
+                businessHoursStart: agentChoice.businessHoursStart || '09:00',
+                businessHoursEnd: agentChoice.businessHoursEnd || '18:00',
+                businessDays: agentChoice.businessDays || [1, 2, 3, 4, 5],
+                afterHoursGreeting: agentChoice.afterHoursGreeting || '',
                 knowledge: agentChoice.knowledge.map((k) => ({ label: k.label, detail: k.detail })),
                 announceAi: agentSafety?.announceAi ?? true,
               }
@@ -2759,6 +2780,15 @@ export function DialerPanel({
             baseVoiceName: workspace?.baseVoiceName || 'Charon',
             interruptionsEnabled: selectedCallAgent.interruptionsEnabled ?? true,
             silenceTimeoutSec: selectedCallAgent.silenceTimeoutSec ?? 1.0,
+            speakingSpeed: selectedCallAgent.speakingSpeed || 'normal',
+            voiceTone: selectedCallAgent.voiceTone || 'warm',
+            transferPhone: selectedCallAgent.transferPhone || '',
+            scheduleMode: selectedCallAgent.scheduleMode || 'always',
+            timezone: selectedCallAgent.timezone || 'America/New_York',
+            businessHoursStart: selectedCallAgent.businessHoursStart || '09:00',
+            businessHoursEnd: selectedCallAgent.businessHoursEnd || '18:00',
+            businessDays: selectedCallAgent.businessDays || [1, 2, 3, 4, 5],
+            afterHoursGreeting: selectedCallAgent.afterHoursGreeting || '',
             knowledge: selectedCallAgent.knowledge.map((k) => ({ label: k.label, detail: k.detail })),
             announceAi: agentSafety?.announceAi ?? true,
           }
@@ -4069,9 +4099,135 @@ export function DialerPanel({
     }
   };
 
+  // Subtle room ambience strictly during live AI Voice Agent calls (never during Cloned Voice calls)
+  useEffect(() => {
+    const shouldPlayAmbience =
+      Boolean(activeCall) &&
+      callVoiceMode === 'voice-agent' &&
+      Boolean(selectedCallAgent?.ambience && selectedCallAgent.ambience !== 'none');
+    if (shouldPlayAmbience && selectedCallAgent?.ambience) {
+      agentCallAmbienceRef.current?.stop();
+      agentCallAmbienceRef.current = startAgentAmbience(selectedCallAgent.ambience);
+    } else if (agentCallAmbienceRef.current) {
+      agentCallAmbienceRef.current.stop();
+      agentCallAmbienceRef.current = null;
+    }
+    return () => {
+      if (agentCallAmbienceRef.current) {
+        agentCallAmbienceRef.current.stop();
+        agentCallAmbienceRef.current = null;
+      }
+    };
+  }, [activeCall?.providerCallId, callVoiceMode, selectedCallAgent?.ambience]);
+
+  const runPostCallAgentWrapUp = async (params: {
+    agent: VoiceAgentConfig;
+    turns: Array<{ speaker: 'caller' | 'agent'; text: string }>;
+    recipientPhone: string;
+    recipientName: string;
+    isPstnCall: boolean;
+  }) => {
+    const { agent, turns, recipientPhone, recipientName, isPstnCall } = params;
+    const safetyCfg = agentSafetyRef.current;
+    const shouldSummarize = safetyCfg?.autoSummarizeEnabled !== false;
+    const shouldAutoSms =
+      isPstnCall &&
+      Boolean(recipientPhone.trim()) &&
+      Boolean(safetyCfg?.autoFollowUpSmsMasterEnabled) &&
+      Boolean(agent.autoFollowUpSmsEnabled);
+
+    if (!shouldSummarize && !shouldAutoSms) return;
+
+    try {
+      const token = await getToken();
+      let extractedSummary: AgentCallSummary | null = null;
+
+      if (shouldSummarize && turns.length > 0) {
+        const resp = await fetch('/api/agents/summarize-call', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            agentName: agent.name,
+            callerPhone: recipientPhone,
+            transcript: turns.map((t) => ({
+              speaker: t.speaker === 'caller' ? recipientName || 'Caller' : agent.name,
+              text: t.text,
+            })),
+          }),
+        });
+        const data = await readJsonResponse<{ ok?: boolean; summary?: AgentCallSummary }>(resp);
+        if (resp.ok && data.summary) {
+          extractedSummary = data.summary;
+        }
+      }
+
+      let smsSent = false;
+      if (shouldAutoSms) {
+        const smsBody = renderFollowUpSmsTemplate(agent.autoFollowUpSmsTemplate, {
+          callerName: extractedSummary?.callerName || recipientName || 'there',
+          agentName: agent.name,
+          summary: extractedSummary?.summary || 'Thanks for speaking with us today',
+          bookedTime: extractedSummary?.bookedTime || '',
+        });
+        const fromLine =
+          agent.phoneNumber &&
+          agent.phoneNumber !== 'Unassigned line' &&
+          agent.phoneNumber !== 'Workspace default line'
+            ? agent.phoneNumber
+            : undefined;
+        const smsResp = await fetch('/api/sms/send', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            toPhone: recipientPhone,
+            fromNumber: fromLine,
+            contactName: extractedSummary?.callerName || recipientName || recipientPhone,
+            body: smsBody,
+          }),
+        });
+        if (smsResp.ok) {
+          smsSent = true;
+        }
+      }
+
+      if (extractedSummary && onSaveAgents) {
+        const finalSummary: AgentCallSummary = {
+          ...extractedSummary,
+          followUpSmsSent: smsSent,
+        };
+        const currentAgents = agentsRef.current;
+        const updated = currentAgents.map((a) =>
+          a.id === agent.id
+            ? {
+                ...a,
+                recentSummaries: [finalSummary, ...(a.recentSummaries || [])].slice(0, 15),
+                updatedAt: new Date().toISOString(),
+              }
+            : a,
+        );
+        onSaveAgents(updated);
+      }
+    } catch {
+      // Non-fatal post-call automation error
+    }
+  };
+
   const handleEndCall = async () => {
     const callToEnd = activeCall;
     if (!callToEnd) return;
+    const wasAgentCall = callVoiceModeRef.current === 'voice-agent';
+    const agentSnapshot = selectedCallAgentRef.current;
+    const turnsSnapshot = [...agentLiveTurnsRef.current];
+    if (agentCallAmbienceRef.current) {
+      agentCallAmbienceRef.current.stop();
+      agentCallAmbienceRef.current = null;
+    }
     stopOutboundRing();
     stopLiveMicSession();
     activeCallRef.current = null;
@@ -4101,6 +4257,15 @@ export function DialerPanel({
       setLastSpokenText('');
       setDtmfSentHistory('');
       setEngineNotice('');
+    }
+    if (wasAgentCall && agentSnapshot && turnsSnapshot.length >= 2) {
+      void runPostCallAgentWrapUp({
+        agent: agentSnapshot,
+        turns: turnsSnapshot,
+        recipientPhone: callToEnd.phone || '',
+        recipientName: callToEnd.name || '',
+        isPstnCall: callToEnd.mode === 'pstn',
+      });
     }
   };
 

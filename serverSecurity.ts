@@ -113,8 +113,8 @@ export function requireWorkspaceAccess(options: {
         res.status(403).json({
           error:
             workspace.approval_status === 'suspended'
-              ? 'This workspace has been suspended.'
-              : 'Workspace approval is pending before placing calls, sending SMS, buying numbers, or changing settings.',
+              ? 'This workspace has been suspended. Please contact support@relaytones.com for assistance.'
+              : 'Workspace approval is pending before placing calls, sending SMS, buying numbers, or changing settings. Please contact support@relaytones.com to get your workspace approved.',
           approvalRequired: true,
           workspaceId: workspace.id,
         });

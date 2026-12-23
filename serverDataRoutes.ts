@@ -221,8 +221,14 @@ export function mapInviteRow(i: Record<string, unknown>) {
 }
 
 const VALID_ORB_COLORS = new Set(['rose', 'cobalt', 'coral', 'violet', 'amber', 'berry']);
-const VALID_FALLBACK_ACTIONS = new Set(['transfer_owner', 'take_voicemail', 'send_sms_followup']);
+const VALID_FALLBACK_ACTIONS = new Set(['transfer_owner', 'take_message', 'take_voicemail', 'send_sms_followup']);
 const VALID_KB_KINDS = new Set(['url', 'file', 'faq']);
+const VALID_SPEAKING_SPEEDS = new Set(['calm', 'normal', 'brisk']);
+const VALID_VOICE_TONES = new Set(['warm', 'professional', 'concise', 'energetic']);
+const VALID_AMBIENCES = new Set(['none', 'soft_office', 'quiet_cafe']);
+const VALID_SCHEDULE_MODES = new Set(['always', 'business_hours', 'after_hours']);
+const VALID_INBOUND_ROUTING_MODES = new Set(['off', 'instant', 'fallback_ring']);
+const VALID_SENTIMENTS = new Set(['positive', 'neutral', 'urgent']);
 const VALID_VERIFICATION_STATUSES = new Set(['not_submitted', 'in_review', 'approved']);
 const VALID_CAMPAIGN_STATUSES = new Set(['draft', 'scheduled', 'running']);
 const VALID_TICKET_CATEGORIES = new Set(['billing', 'numbers', 'voice', 'account']);
@@ -240,6 +246,12 @@ function isMissingAgentSettingsTableError(err: { code?: string; message?: string
 function clampString(val: unknown, maxLen: number, fallback = ''): string {
   if (typeof val !== 'string') return fallback;
   return val.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim().slice(0, maxLen);
+}
+
+function clampHhMm(val: unknown, fallback: string): string {
+  if (typeof val !== 'string') return fallback;
+  const trimmed = val.trim();
+  return /^([01]\d|2[0-3]):[0-5]\d$/.test(trimmed) ? trimmed : fallback;
 }
 
 function sanitizeUserAgentsArray(raw: unknown): Record<string, unknown>[] {
@@ -270,6 +282,46 @@ function sanitizeUserAgentsArray(raw: unknown): Record<string, unknown>[] {
       : 1.0;
     const silenceTimeoutSec = Math.max(0.4, Math.min(3.0, Math.round(rawTimeout * 10) / 10));
     const active = Boolean(rec.active);
+
+    // Voice style & ambience
+    const speedRaw = clampString(rec.speakingSpeed, 16);
+    const speakingSpeed = VALID_SPEAKING_SPEEDS.has(speedRaw) ? speedRaw : 'normal';
+    const toneRaw = clampString(rec.voiceTone, 24);
+    const voiceTone = VALID_VOICE_TONES.has(toneRaw) ? toneRaw : 'warm';
+    const ambienceRaw = clampString(rec.ambience, 24);
+    const ambience = VALID_AMBIENCES.has(ambienceRaw) ? ambienceRaw : 'none';
+
+    // Schedule & after-hours routing
+    const schedRaw = clampString(rec.scheduleMode, 24);
+    const scheduleMode = VALID_SCHEDULE_MODES.has(schedRaw) ? schedRaw : 'always';
+    const timezone = clampString(rec.timezone, 64) || 'America/New_York';
+    const businessHoursStart = clampHhMm(rec.businessHoursStart, '09:00');
+    const businessHoursEnd = clampHhMm(rec.businessHoursEnd, '18:00');
+    const businessDays = Array.isArray(rec.businessDays)
+      ? Array.from(
+          new Set(
+            rec.businessDays
+              .map((d) => Number(d))
+              .filter((d) => Number.isInteger(d) && d >= 0 && d <= 6),
+          ),
+        ).sort((a, b) => a - b)
+      : [1, 2, 3, 4, 5];
+    const afterHoursGreeting = clampString(rec.afterHoursGreeting, 500);
+    const transferPhone = clampString(rec.transferPhone, 32);
+
+    // Auto follow-up SMS
+    const autoFollowUpSmsEnabled = Boolean(rec.autoFollowUpSmsEnabled);
+    const autoFollowUpSmsTemplate = clampString(rec.autoFollowUpSmsTemplate, 600);
+
+    // Inbound auto-answer routing
+    const inboundRaw = clampString(rec.inboundRoutingMode, 24);
+    const inboundRoutingMode = VALID_INBOUND_ROUTING_MODES.has(inboundRaw) ? inboundRaw : 'off';
+    const rawFallbackRing =
+      typeof rec.inboundFallbackRingSec === 'number' && Number.isFinite(rec.inboundFallbackRingSec)
+        ? rec.inboundFallbackRingSec
+        : 15;
+    const inboundFallbackRingSec = Math.max(5, Math.min(45, Math.round(rawFallbackRing)));
+
     const knowledge = Array.isArray(rec.knowledge)
       ? rec.knowledge
           .slice(0, 30)
@@ -296,6 +348,26 @@ function sanitizeUserAgentsArray(raw: unknown): Record<string, unknown>[] {
             enabled: Boolean(a.enabled),
           }))
       : [];
+    const recentSummaries = Array.isArray(rec.recentSummaries)
+      ? rec.recentSummaries
+          .slice(0, 15)
+          .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+          .map((s, sIdx) => {
+            const sentRaw = clampString(s.sentiment, 16);
+            return {
+              id: clampString(s.id, 80) || `sum-${sIdx + 1}`,
+              createdAt: clampString(s.createdAt, 48) || new Date().toISOString(),
+              callerName: clampString(s.callerName, 100),
+              callerPhone: clampString(s.callerPhone, 40),
+              reason: clampString(s.reason, 180) || 'General inquiry',
+              bookedTime: clampString(s.bookedTime, 100),
+              sentiment: VALID_SENTIMENTS.has(sentRaw) ? sentRaw : 'neutral',
+              summary: clampString(s.summary, 600),
+              followUpSmsSent: Boolean(s.followUpSmsSent),
+              savedToContacts: Boolean(s.savedToContacts),
+            };
+          })
+      : [];
     const updatedAt = clampString(rec.updatedAt, 48) || new Date().toISOString();
 
     clean.push({
@@ -316,8 +388,23 @@ function sanitizeUserAgentsArray(raw: unknown): Record<string, unknown>[] {
       interruptionsEnabled,
       silenceTimeoutSec,
       active,
+      speakingSpeed,
+      voiceTone,
+      ambience,
+      scheduleMode,
+      timezone,
+      businessHoursStart,
+      businessHoursEnd,
+      businessDays,
+      ...(afterHoursGreeting ? { afterHoursGreeting } : {}),
+      ...(transferPhone ? { transferPhone } : {}),
+      autoFollowUpSmsEnabled,
+      ...(autoFollowUpSmsTemplate ? { autoFollowUpSmsTemplate } : {}),
+      inboundRoutingMode,
+      inboundFallbackRingSec,
       knowledge,
       actions,
+      recentSummaries,
       updatedAt,
     });
   }
@@ -334,6 +421,11 @@ function sanitizeAgentSafety(raw: unknown): Record<string, unknown> {
     recordingConsent: typeof rec.recordingConsent === 'boolean' ? rec.recordingConsent : true,
     honorOptOut: typeof rec.honorOptOut === 'boolean' ? rec.honorOptOut : true,
     dailySpendCapUsd: Math.max(1, Math.min(10000, Math.round(rawCap))),
+    autoAnswerEnabled: typeof rec.autoAnswerEnabled === 'boolean' ? rec.autoAnswerEnabled : false,
+    autoFollowUpSmsMasterEnabled:
+      typeof rec.autoFollowUpSmsMasterEnabled === 'boolean' ? rec.autoFollowUpSmsMasterEnabled : false,
+    autoSummarizeEnabled:
+      typeof rec.autoSummarizeEnabled === 'boolean' ? rec.autoSummarizeEnabled : true,
   };
 }
 

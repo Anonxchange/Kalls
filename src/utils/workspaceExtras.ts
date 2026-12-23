@@ -1,4 +1,5 @@
 import type {
+  AgentOrbColor,
   AgentSafetySettings,
   BusinessVerificationRecord,
   DeepgramAuraVoiceId,
@@ -36,6 +37,186 @@ function storageKey(workspaceId: string, userId: string, section: string): strin
   return `${STORAGE_PREFIX}:${workspaceId || 'default'}:${userId || 'anon'}:${section}`;
 }
 
+export interface AgentIndustryTemplate {
+  id: string;
+  category: string;
+  name: string;
+  role: string;
+  badge: string;
+  avatarId: string;
+  orbColor: AgentOrbColor;
+  auraVoiceModel: DeepgramAuraVoiceId;
+  speakingSpeed: 'calm' | 'normal' | 'brisk';
+  voiceTone: 'warm' | 'professional' | 'concise' | 'energetic';
+  ambience: 'none' | 'soft_office' | 'quiet_cafe';
+  scheduleMode: 'always' | 'business_hours' | 'after_hours';
+  greeting: string;
+  afterHoursGreeting: string;
+  instructions: string;
+  autoFollowUpSmsTemplate: string;
+  knowledge: Array<{ label: string; kind: 'url' | 'file' | 'faq'; detail: string }>;
+}
+
+export const AGENT_TIMEZONE_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: 'America/New_York', label: 'Eastern Time (New York)' },
+  { value: 'America/Chicago', label: 'Central Time (Chicago)' },
+  { value: 'America/Los_Angeles', label: 'Pacific Time (Los Angeles)' },
+  { value: 'Europe/London', label: 'UK / GMT (London)' },
+  { value: 'Europe/Paris', label: 'Central Europe (Paris)' },
+  { value: 'Africa/Lagos', label: 'West Africa (Lagos)' },
+  { value: 'Africa/Nairobi', label: 'East Africa (Nairobi)' },
+  { value: 'Asia/Dubai', label: 'Gulf Time (Dubai)' },
+  { value: 'Asia/Singapore', label: 'Singapore (SGT)' },
+  { value: 'UTC', label: 'UTC (Universal)' },
+];
+
+export const AGENT_INDUSTRY_TEMPLATES: AgentIndustryTemplate[] = [
+  {
+    id: 'tpl-clinic',
+    category: 'Healthcare',
+    name: 'Clinic & Dental Desk',
+    role: 'Books appointments, answers insurance FAQs, and triages urgent visits',
+    badge: 'Reception',
+    avatarId: 'garden-soft',
+    orbColor: 'rose',
+    auraVoiceModel: 'aura-2-luna-en',
+    speakingSpeed: 'calm',
+    voiceTone: 'warm',
+    ambience: 'soft_office',
+    scheduleMode: 'always',
+    greeting: 'Hello, thank you for calling the clinic front desk! Are you looking to book or reschedule a visit today?',
+    afterHoursGreeting: 'Thanks for calling — our clinic is currently closed. I can reserve your next available morning slot or note an urgent callback for our on-call nurse.',
+    instructions:
+      'Speak with a calm, reassuring bedside manner. Collect the patient name, callback phone number, preferred day and time, and whether they are a new or returning patient. Never give medical diagnoses; flag emergencies to dial 911.',
+    autoFollowUpSmsTemplate:
+      'Hi {{caller_name}}, thanks for calling! We noted your request ({{booked_time}}) and our clinic team will confirm shortly.',
+    knowledge: [
+      { label: 'Clinic hours', kind: 'faq', detail: 'Mon–Fri 8:00 AM – 6:00 PM, Sat 9:00 AM – 2:00 PM.' },
+      { label: 'New patient intake', kind: 'faq', detail: 'Please arrive 15 minutes early with photo ID and insurance card.' },
+    ],
+  },
+  {
+    id: 'tpl-realestate',
+    category: 'Real Estate',
+    name: 'Property Lead Qualifier',
+    role: 'Qualifies buyer & rental inquiries and schedules private viewings',
+    badge: 'Sales',
+    avatarId: 'sunlit-park',
+    orbColor: 'cobalt',
+    auraVoiceModel: 'aura-2-apollo-en',
+    speakingSpeed: 'normal',
+    voiceTone: 'professional',
+    ambience: 'soft_office',
+    scheduleMode: 'always',
+    greeting: 'Hi, thanks for calling our property team! Are you inquiring about a specific listing or looking to schedule a viewing?',
+    afterHoursGreeting: 'Thanks for reaching out after hours! Tell me which property caught your eye and your preferred viewing window, and I will lock it in for our agent.',
+    instructions:
+      'Qualify callers smoothly without sounding pushy: ask which listing or neighborhood they are interested in, target move-in timeline, budget range, and preferred tour time. Capture their name and mobile number for tour confirmation.',
+    autoFollowUpSmsTemplate:
+      'Hi {{caller_name}}, thanks for connecting with our property desk! Here is your viewing recap: {{summary}}.',
+    knowledge: [
+      { label: 'Viewing schedule', kind: 'faq', detail: 'Private tours available daily between 10:00 AM and 6:30 PM.' },
+      { label: 'Application requirements', kind: 'faq', detail: 'Photo ID, proof of income, and refundable holding deposit.' },
+    ],
+  },
+  {
+    id: 'tpl-ecommerce',
+    category: 'E-commerce',
+    name: 'Order & Delivery Support',
+    role: 'Handles shipping questions, returns, and order status callbacks',
+    badge: 'Support',
+    avatarId: 'editorial-amber',
+    orbColor: 'coral',
+    auraVoiceModel: 'aura-2-andromeda-en',
+    speakingSpeed: 'normal',
+    voiceTone: 'concise',
+    ambience: 'none',
+    scheduleMode: 'always',
+    greeting: 'Hi there, thanks for calling customer care! Do you have an order number or a quick question about delivery?',
+    afterHoursGreeting: 'Thanks for calling! Our warehouse team is offline for the night, but I can log your order number right now so it is first in line tomorrow morning.',
+    instructions:
+      'Be upbeat, clear, and solution-focused. Ask for the caller name, order number, and issue (tracking, exchange, or refund). Explain our 30-day hassle-free return policy clearly and offer to send a tracking or return portal link by SMS.',
+    autoFollowUpSmsTemplate:
+      'Hi {{caller_name}}, thanks for calling customer care! Summary: {{summary}}. Reply here anytime with your order number.',
+    knowledge: [
+      { label: 'Shipping & delivery', kind: 'faq', detail: 'Standard delivery takes 3–5 business days; express shipping is 1–2 business days.' },
+      { label: 'Returns & exchanges', kind: 'faq', detail: 'Free 30-day returns on unused items in original packaging.' },
+    ],
+  },
+  {
+    id: 'tpl-restaurant',
+    category: 'Hospitality',
+    name: 'Restaurant Reservations',
+    role: 'Books dining tables, answers menu/dietary questions, and confirms parties',
+    badge: 'Bookings',
+    avatarId: 'studio-plum',
+    orbColor: 'amber',
+    auraVoiceModel: 'aura-2-thalia-en',
+    speakingSpeed: 'normal',
+    voiceTone: 'warm',
+    ambience: 'quiet_cafe',
+    scheduleMode: 'always',
+    greeting: 'Good day, thanks for calling! Would you like to book a table or ask about tonight’s menu?',
+    afterHoursGreeting: 'Thanks for calling — the kitchen is currently closed, but I can still reserve your table for lunch or dinner tomorrow.',
+    instructions:
+      'Sound welcoming and hospitable. Collect party size, date, preferred seating time, dietary allergies, and caller name. For groups over 8, note a private dining inquiry and confirm a manager callback.',
+    autoFollowUpSmsTemplate:
+      'Hi {{caller_name}}, we have noted your table request ({{booked_time}}). Reply CONFIRM or call us if your party size changes!',
+    knowledge: [
+      { label: 'Dining hours', kind: 'faq', detail: 'Tue–Sun 12:00 PM – 10:30 PM. Closed Mondays.' },
+      { label: 'Dietary options', kind: 'faq', detail: 'Vegetarian, vegan, and gluten-free dishes available daily.' },
+    ],
+  },
+  {
+    id: 'tpl-dispatch',
+    category: 'Field Services',
+    name: 'After-Hours Dispatch',
+    role: 'Captures urgent plumbing, HVAC, logistics, or IT tickets overnight',
+    badge: '24/7 Ops',
+    avatarId: 'arch-steps',
+    orbColor: 'violet',
+    auraVoiceModel: 'aura-2-zeus-en',
+    speakingSpeed: 'brisk',
+    voiceTone: 'concise',
+    ambience: 'none',
+    scheduleMode: 'after_hours',
+    greeting: 'Dispatch line speaking. Tell me what happened and your location so we can get the right technician on it.',
+    afterHoursGreeting: 'You have reached our 24/7 after-hours dispatch. Share your address, callback number, and whether this is an active emergency so I can page the on-call crew.',
+    instructions:
+      'Keep questions crisp and structured: confirm urgency level, service address, caller name, and callback phone. Reassure emergency callers that the on-call technician receives an immediate alert.',
+    autoFollowUpSmsTemplate:
+      'Dispatch logged for {{caller_name}}: {{summary}}. Our on-call team has your ticket and will reach out shortly.',
+    knowledge: [
+      { label: 'Emergency dispatch SLA', kind: 'faq', detail: 'Urgent callouts receive a technician callback within 20 minutes.' },
+      { label: 'Standard service hours', kind: 'faq', detail: 'Regular appointments run Mon–Sat 7:30 AM – 6:00 PM.' },
+    ],
+  },
+  {
+    id: 'tpl-sales',
+    category: 'B2B / SaaS',
+    name: 'Global Sales Concierge',
+    role: 'Answers pricing questions across time zones and books product demos',
+    badge: 'Growth',
+    avatarId: 'neon-night',
+    orbColor: 'berry',
+    auraVoiceModel: 'aura-2-orion-en',
+    speakingSpeed: 'normal',
+    voiceTone: 'energetic',
+    ambience: 'soft_office',
+    scheduleMode: 'always',
+    greeting: 'Hey there, thanks for calling! Looking for pricing details or want to set up a quick 15-minute walkthrough?',
+    afterHoursGreeting: 'Thanks for calling — our sales team is currently offline in another time zone, so I can answer pricing questions right now and book a demo slot for you.',
+    instructions:
+      'Be sharp, friendly, and consultative. Ask about their team size, main use case, and target launch timeline. Offer a 15-minute live demo and capture their name, email or mobile number, and best time zone.',
+    autoFollowUpSmsTemplate:
+      'Hi {{caller_name}}, great speaking with you! Recap: {{summary}}. Looking forward to your walkthrough ({{booked_time}}).',
+    knowledge: [
+      { label: 'Plans & pricing', kind: 'faq', detail: 'Starter, Growth, and Enterprise plans with pay-as-you-go global calling and SMS.' },
+      { label: 'Demo booking', kind: 'faq', detail: '15-minute tailored walkthroughs available Mon–Fri across US, UK, and Africa time zones.' },
+    ],
+  },
+];
+
 export function hydrateAgentDefaults(agent: VoiceAgentConfig, idx: number): VoiceAgentConfig {
   const defaultAura: DeepgramAuraVoiceId = idx % 2 === 0 ? 'aura-2-thalia-en' : 'aura-2-apollo-en';
   const defaultStt = idx % 2 === 0 ? 'deepgram' : 'assemblyai';
@@ -46,7 +227,56 @@ export function hydrateAgentDefaults(agent: VoiceAgentConfig, idx: number): Voic
     sttProvider: agent.sttProvider || defaultStt,
     interruptionsEnabled: agent.interruptionsEnabled ?? true,
     silenceTimeoutSec: typeof agent.silenceTimeoutSec === 'number' ? agent.silenceTimeoutSec : 1.0,
+    speakingSpeed: agent.speakingSpeed || 'normal',
+    voiceTone: agent.voiceTone || 'warm',
+    ambience: agent.ambience || 'none',
+    scheduleMode: agent.scheduleMode || 'always',
+    timezone: agent.timezone || 'America/New_York',
+    businessHoursStart: agent.businessHoursStart || '09:00',
+    businessHoursEnd: agent.businessHoursEnd || '18:00',
+    businessDays:
+      Array.isArray(agent.businessDays) && agent.businessDays.length > 0
+        ? agent.businessDays
+        : [1, 2, 3, 4, 5],
+    afterHoursGreeting:
+      agent.afterHoursGreeting ||
+      'Thanks for calling! Our team is currently away, but I can answer your question or book a callback right away.',
+    transferPhone: agent.transferPhone || '',
+    autoFollowUpSmsEnabled: Boolean(agent.autoFollowUpSmsEnabled),
+    autoFollowUpSmsTemplate:
+      agent.autoFollowUpSmsTemplate ||
+      'Hi {{caller_name}}, thanks for calling! Here is your quick recap: {{summary}}.',
+    inboundRoutingMode: agent.inboundRoutingMode || 'off',
+    inboundFallbackRingSec:
+      typeof agent.inboundFallbackRingSec === 'number' ? agent.inboundFallbackRingSec : 15,
+    recentSummaries: Array.isArray(agent.recentSummaries) ? agent.recentSummaries : [],
   };
+}
+
+export function renderFollowUpSmsTemplate(
+  template: string | undefined,
+  vars: {
+    callerName?: string;
+    agentName?: string;
+    summary?: string;
+    bookedTime?: string;
+  },
+): string {
+  const base =
+    (template || '').trim() ||
+    'Hi {{caller_name}}, thanks for calling! Here is your quick recap: {{summary}}.';
+  const caller = (vars.callerName || '').trim() || 'there';
+  const agent = (vars.agentName || '').trim() || 'our team';
+  const summary = (vars.summary || '').trim() || 'We noted your request and will follow up shortly';
+  const booked = (vars.bookedTime || '').trim() || 'time to be confirmed';
+  return base
+    .replace(/\{\{\s*caller_name\s*\}\}/gi, caller)
+    .replace(/\{\{\s*agent_name\s*\}\}/gi, agent)
+    .replace(/\{\{\s*summary\s*\}\}/gi, summary)
+    .replace(/\{\{\s*booked_time\s*\}\}/gi, booked)
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 600);
 }
 
 export function createDefaultAgents(
@@ -226,6 +456,9 @@ export const DEFAULT_SAFETY_SETTINGS: AgentSafetySettings = {
   recordingConsent: true,
   honorOptOut: true,
   dailySpendCapUsd: 15,
+  autoAnswerEnabled: false,
+  autoFollowUpSmsMasterEnabled: false,
+  autoSummarizeEnabled: true,
 };
 
 export function loadAgentSafety(workspaceId: string, userId: string): AgentSafetySettings {

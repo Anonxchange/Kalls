@@ -1,8 +1,10 @@
 import 'dotenv/config';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
@@ -220,6 +222,13 @@ interface LiveCallRecord {
   totalBilledCents?: number;
   billingFinalized?: boolean;
   billingTimer?: ReturnType<typeof setInterval> | null;
+  inboundAgentChecked?: boolean;
+  inboundAgentCandidate?: {
+    agent: SanitizedAgentRuntimeConfig;
+    routingMode: 'instant' | 'fallback_ring';
+    fallbackRingSec: number;
+  } | null;
+  inboundAgentAutoAnswered?: boolean;
   updatedAt: number;
 }
 
@@ -2042,6 +2051,7 @@ interface SanitizedAgentRuntimeConfig {
   name: string;
   role: string;
   greeting: string;
+  afterHoursGreeting?: string;
   instructions: string;
   language: string;
   sttProvider: 'deepgram' | 'assemblyai';
@@ -2052,6 +2062,14 @@ interface SanitizedAgentRuntimeConfig {
   baseVoiceName?: string;
   interruptionsEnabled: boolean;
   silenceTimeoutSec: number;
+  speakingSpeed?: 'calm' | 'normal' | 'brisk';
+  voiceTone?: 'warm' | 'professional' | 'concise' | 'energetic';
+  transferPhone?: string;
+  scheduleMode?: 'always' | 'business_hours' | 'after_hours';
+  timezone?: string;
+  businessHoursStart?: string;
+  businessHoursEnd?: string;
+  businessDays?: number[];
   knowledge: Array<{ label: string; detail: string }>;
   announceAi: boolean;
 }
@@ -2067,6 +2085,7 @@ function sanitizeAgentRuntimeConfig(raw: unknown): SanitizedAgentRuntimeConfig |
   const role = cleanStr(obj.role, 120) || 'Voice assistant';
   const greeting =
     cleanStr(obj.greeting, 400) || `Hello, thanks for calling. How can I help you today?`;
+  const afterHoursGreeting = cleanStr(obj.afterHoursGreeting, 400) || undefined;
   const instructions =
     cleanStr(obj.instructions, 1600) ||
     'Be warm, concise, and helpful. Answer caller questions in 1 to 2 short spoken sentences.';
@@ -2078,7 +2097,7 @@ function sanitizeAgentRuntimeConfig(raw: unknown): SanitizedAgentRuntimeConfig |
   const auraVoiceModel = resolveDeepgramAuraModel(
     typeof obj.auraVoiceModel === 'string' ? obj.auraVoiceModel : 'aura-2-thalia-en',
   ).primary;
-  const rawKnowledge = Array.isArray(obj.knowledge) ? obj.knowledge.slice(0, 12) : [];
+  const rawKnowledge = Array.isArray(obj.knowledge) ? obj.knowledge.slice(0, 14) : [];
   const knowledge = rawKnowledge
     .map((item) => {
       if (!item || typeof item !== 'object') return null;
@@ -2091,12 +2110,39 @@ function sanitizeAgentRuntimeConfig(raw: unknown): SanitizedAgentRuntimeConfig |
   const silenceRaw = Number(obj.silenceTimeoutSec);
   const silenceTimeoutSec =
     Number.isFinite(silenceRaw) && silenceRaw >= 0.4 && silenceRaw <= 3.0 ? silenceRaw : 1.0;
+  const speedRaw = cleanStr(obj.speakingSpeed, 16);
+  const speakingSpeed: 'calm' | 'normal' | 'brisk' =
+    speedRaw === 'calm' || speedRaw === 'brisk' ? speedRaw : 'normal';
+  const toneRaw = cleanStr(obj.voiceTone, 24);
+  const voiceTone: 'warm' | 'professional' | 'concise' | 'energetic' =
+    toneRaw === 'professional' || toneRaw === 'concise' || toneRaw === 'energetic'
+      ? toneRaw
+      : 'warm';
+  const schedRaw = cleanStr(obj.scheduleMode, 24);
+  const scheduleMode: 'always' | 'business_hours' | 'after_hours' =
+    schedRaw === 'business_hours' || schedRaw === 'after_hours' ? schedRaw : 'always';
+  const timezone = cleanStr(obj.timezone, 64) || 'America/New_York';
+  const startRaw = cleanStr(obj.businessHoursStart, 8);
+  const businessHoursStart = /^([01]\d|2[0-3]):[0-5]\d$/.test(startRaw) ? startRaw : '09:00';
+  const endRaw = cleanStr(obj.businessHoursEnd, 8);
+  const businessHoursEnd = /^([01]\d|2[0-3]):[0-5]\d$/.test(endRaw) ? endRaw : '18:00';
+  const businessDays = Array.isArray(obj.businessDays)
+    ? Array.from(
+        new Set(
+          obj.businessDays
+            .map((d) => Number(d))
+            .filter((d) => Number.isInteger(d) && d >= 0 && d <= 6),
+        ),
+      )
+    : [1, 2, 3, 4, 5];
+  const transferPhone = cleanStr(obj.transferPhone, 32) || undefined;
 
   return {
     id: cleanStr(obj.id, 80) || 'agent-runtime',
     name,
     role,
     greeting,
+    afterHoursGreeting,
     instructions,
     language,
     sttProvider,
@@ -2107,9 +2153,232 @@ function sanitizeAgentRuntimeConfig(raw: unknown): SanitizedAgentRuntimeConfig |
     baseVoiceName: cleanStr(obj.baseVoiceName, 40) || 'Charon',
     interruptionsEnabled: obj.interruptionsEnabled !== false,
     silenceTimeoutSec,
+    speakingSpeed,
+    voiceTone,
+    transferPhone,
+    scheduleMode,
+    timezone,
+    businessHoursStart,
+    businessHoursEnd,
+    businessDays,
     knowledge,
     announceAi: Boolean(obj.announceAi),
   };
+}
+
+function evaluateAgentSchedule(
+  agent: {
+    scheduleMode?: string;
+    timezone?: string;
+    businessHoursStart?: string;
+    businessHoursEnd?: string;
+    businessDays?: number[];
+    greeting?: string;
+    afterHoursGreeting?: string;
+  },
+  now = new Date(),
+): { withinBusinessHours: boolean; shouldAutoAnswer: boolean; effectiveGreeting: string } {
+  const mode = agent.scheduleMode || 'always';
+  const tz = agent.timezone || 'America/New_York';
+  const parseMinutes = (hhmm: string | undefined, fallback: number): number => {
+    if (!hhmm || !/^([01]\d|2[0-3]):[0-5]\d$/.test(hhmm)) return fallback;
+    const [h, m] = hhmm.split(':').map(Number);
+    return h * 60 + m;
+  };
+  const startMin = parseMinutes(agent.businessHoursStart, 9 * 60);
+  const endMin = parseMinutes(agent.businessHoursEnd, 18 * 60);
+  const days = Array.isArray(agent.businessDays) && agent.businessDays.length > 0
+    ? agent.businessDays
+    : [1, 2, 3, 4, 5];
+
+  let dayIdx = now.getUTCDay();
+  let curMin = now.getUTCHours() * 60 + now.getUTCMinutes();
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      weekday: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(now);
+    const wdMap: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+    const wdStr = parts.find((p) => p.type === 'weekday')?.value || '';
+    if (wdStr in wdMap) dayIdx = wdMap[wdStr];
+    const h = Number(parts.find((p) => p.type === 'hour')?.value || '0') % 24;
+    const m = Number(parts.find((p) => p.type === 'minute')?.value || '0');
+    curMin = h * 60 + m;
+  } catch {
+    // Fallback to UTC time if timezone is unrecognized
+  }
+
+  const inDay = days.includes(dayIdx);
+  const inWindow =
+    startMin <= endMin
+      ? curMin >= startMin && curMin < endMin
+      : curMin >= startMin || curMin < endMin;
+  const withinBusinessHours = inDay && inWindow;
+
+  const baseGreeting = agent.greeting || 'Hello, thanks for calling! How can I help you today?';
+  const afterGreeting = (agent.afterHoursGreeting || '').trim() || baseGreeting;
+
+  if (mode === 'business_hours') {
+    return {
+      withinBusinessHours,
+      shouldAutoAnswer: withinBusinessHours,
+      effectiveGreeting: baseGreeting,
+    };
+  }
+  if (mode === 'after_hours') {
+    return {
+      withinBusinessHours,
+      shouldAutoAnswer: !withinBusinessHours,
+      effectiveGreeting: afterGreeting,
+    };
+  }
+  return {
+    withinBusinessHours,
+    shouldAutoAnswer: true,
+    effectiveGreeting: withinBusinessHours ? baseGreeting : afterGreeting,
+  };
+}
+
+function isPrivateOrReservedIp(ip: string): boolean {
+  const cleaned = ip.trim().toLowerCase();
+  if (!cleaned) return true;
+  if (cleaned.startsWith('::ffff:')) {
+    return isPrivateOrReservedIp(cleaned.slice(7));
+  }
+  const ipVersion = net.isIP(cleaned);
+  if (ipVersion === 4) {
+    const octets = cleaned.split('.').map(Number);
+    if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+    const [a, b] = octets;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    if (a === 169 && b === 254) return true; // Link-local / cloud metadata
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 192 && b === 0) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
+    if (a >= 224) return true; // Multicast & reserved
+    return false;
+  }
+  if (ipVersion === 6) {
+    if (cleaned === '::' || cleaned === '::1') return true;
+    if (cleaned.startsWith('fc') || cleaned.startsWith('fd')) return true; // ULA fc00::/7
+    if (/^fe[89ab]/.test(cleaned)) return true; // Link-local fe80::/10
+    if (cleaned.startsWith('ff')) return true; // Multicast
+    return false;
+  }
+  return true;
+}
+
+async function validatePublicHttpUrl(rawUrl: string): Promise<URL> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw new Error('Enter a valid public website URL starting with https:// or http://.');
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error('Only public http:// and https:// URLs are supported.');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('URLs with embedded credentials are not allowed.');
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (
+    !hostname ||
+    hostname === 'localhost' ||
+    hostname.endsWith('.local') ||
+    hostname.endsWith('.internal') ||
+    hostname.endsWith('.localhost') ||
+    hostname === 'metadata.google.internal'
+  ) {
+    throw new Error('Private or internal hostnames cannot be imported.');
+  }
+  if (net.isIP(hostname) && isPrivateOrReservedIp(hostname)) {
+    throw new Error('Private or reserved IP addresses cannot be imported.');
+  }
+  const records = await dns.lookup(hostname, { all: true }).catch(() => []);
+  if (!records.length) {
+    throw new Error('Could not resolve that website hostname.');
+  }
+  for (const record of records) {
+    if (isPrivateOrReservedIp(record.address)) {
+      throw new Error('Target host resolves to a private network address and cannot be imported.');
+    }
+  }
+  return parsed;
+}
+
+async function fetchPublicWebsiteTextForKnowledge(rawUrl: string): Promise<{ finalUrl: string; text: string }> {
+  let currentUrl = await validatePublicHttpUrl(rawUrl);
+  let resp: globalThis.Response | null = null;
+  for (let hop = 0; hop < 3; hop += 1) {
+    resp = await fetch(currentUrl.toString(), {
+      method: 'GET',
+      redirect: 'manual',
+      headers: {
+        'User-Agent': 'RelaytoneKnowledgeBot/1.0 (+https://relaytone.com)',
+        Accept: 'text/html,text/plain,application/json;q=0.8,*/*;q=0.5',
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (resp.status >= 300 && resp.status < 400) {
+      const loc = resp.headers.get('location');
+      if (!loc) break;
+      const nextUrl = new URL(loc, currentUrl).toString();
+      currentUrl = await validatePublicHttpUrl(nextUrl);
+      continue;
+    }
+    break;
+  }
+  if (!resp || !resp.ok) {
+    throw new Error(`Website returned HTTP ${resp ? resp.status : 'error'}. Check that the page is publicly accessible.`);
+  }
+  const reader = resp.body?.getReader();
+  const maxBytes = 250 * 1024;
+  let received = 0;
+  const chunks: Uint8Array[] = [];
+  if (reader) {
+    while (received < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        const take = Math.min(value.byteLength, maxBytes - received);
+        chunks.push(take === value.byteLength ? value : value.subarray(0, take));
+        received += take;
+      }
+    }
+    try {
+      await reader.cancel();
+    } catch {
+      // ignore
+    }
+  }
+  const rawHtml = Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('utf8');
+  const cleaned = rawHtml
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, ' ')
+    .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, ' ')
+    .replace(/<\/(p|div|li|h[1-6]|tr|br|section|article)>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+    .slice(0, 12000);
+  if (cleaned.length < 40) {
+    throw new Error('That page did not contain enough readable text to extract FAQs.');
+  }
+  return { finalUrl: currentUrl.toString(), text: cleaned };
 }
 
 function mapAuraVoiceToGeminiLiveVoice(auraVoiceModel?: string, baseVoiceName?: string): string {
@@ -2128,6 +2397,23 @@ function mapAuraVoiceToGeminiLiveVoice(auraVoiceModel?: string, baseVoiceName?: 
 
 function buildVoiceAgentSystemInstruction(agent: SanitizedAgentRuntimeConfig): string {
   const kbLines = agent.knowledge.map((k) => `- ${k.label}: ${k.detail}`).join('\n');
+  const toneGuide =
+    agent.voiceTone === 'professional'
+      ? 'Keep a composed, polished, executive tone.'
+      : agent.voiceTone === 'concise'
+        ? 'Be ultra-direct and brief — keep answers under 20 words whenever possible.'
+        : agent.voiceTone === 'energetic'
+          ? 'Sound upbeat, enthusiastic, and welcoming without rushing over the caller.'
+          : 'Sound calm, warm, mature, and confident like an experienced receptionist or advisor.';
+  const speedGuide =
+    agent.speakingSpeed === 'calm'
+      ? 'Use a relaxed, measured pace with clear phrasing.'
+      : agent.speakingSpeed === 'brisk'
+        ? 'Respond briskly with crisp, energetic sentences.'
+        : 'Use a natural conversational pace.';
+  const transferGuide = agent.transferPhone
+    ? `If the caller asks to speak with a human or has an urgent escalation, let them know you will pass their note along to the team at ${agent.transferPhone} right away.`
+    : '';
   return [
     `You are "${agent.name}", a mature, natural, fluent voice agent on a live phone call.`,
     `Role: ${agent.role}`,
@@ -2137,11 +2423,13 @@ function buildVoiceAgentSystemInstruction(agent: SanitizedAgentRuntimeConfig): s
     agent.announceAi
       ? 'If the caller asks whether you are automated, answer transparently that you are an AI voice assistant.'
       : '',
+    transferGuide,
     'Rules for live spoken phone conversation:',
     '- Respond naturally and conversationally in 1 to 2 crisp spoken sentences (typically under 35 words).',
     '- No markdown, no bullet points, no emojis, no stage directions, no labels like "Agent:".',
     '- Listen carefully to what the caller actually said and answer directly, then move the conversation forward naturally.',
-    '- Sound calm, warm, mature, and confident like an experienced receptionist or advisor.',
+    `- ${toneGuide}`,
+    `- ${speedGuide}`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -8032,6 +8320,292 @@ async function startServer() {
     },
   );
 
+  // Import structured FAQ/Knowledge items from a public website URL or uploaded text/PDF file
+  app.post(
+    '/api/agents/import-knowledge',
+    requireAuth,
+    requireWorkspaceAccess({ requireApproved: false }),
+    async (req: AuthedWorkspaceRequest, res) => {
+      try {
+        const body = (req.body || {}) as {
+          mode?: 'url' | 'file';
+          url?: string;
+          fileName?: string;
+          mimeType?: string;
+          base64Data?: string;
+          textContent?: string;
+        };
+
+        const mode = body.mode === 'file' ? 'file' : 'url';
+        let sourceKind: 'url' | 'file' = mode;
+        let sourceLabel = '';
+        let plainText = '';
+        let pdfBase64 = '';
+
+        if (mode === 'url') {
+          const rawUrl = typeof body.url === 'string' ? body.url.trim() : '';
+          if (!rawUrl || rawUrl.length > 500) {
+            res.status(400).json({ error: 'Enter a valid public website URL.' });
+            return;
+          }
+          const fetched = await fetchPublicWebsiteTextForKnowledge(rawUrl);
+          sourceLabel = new URL(fetched.finalUrl).hostname.replace(/^www\./, '');
+          plainText = fetched.text;
+        } else {
+          const fileName =
+            typeof body.fileName === 'string' && body.fileName.trim()
+              ? body.fileName.trim().slice(0, 120)
+              : 'Uploaded document';
+          sourceLabel = fileName;
+          const mime = typeof body.mimeType === 'string' ? body.mimeType.toLowerCase().trim() : '';
+          if (mime === 'application/pdf' && typeof body.base64Data === 'string' && body.base64Data.trim()) {
+            const rawB64 = body.base64Data.replace(/^data:[^;]+;base64,/, '').trim();
+            if (rawB64.length > 5_600_000) {
+              res.status(400).json({ error: 'PDF must be under 4 MB.' });
+              return;
+            }
+            pdfBase64 = rawB64;
+          } else {
+            const rawText = typeof body.textContent === 'string' ? body.textContent.trim() : '';
+            if (rawText.length < 20) {
+              res.status(400).json({ error: 'File does not contain enough readable text to import.' });
+              return;
+            }
+            plainText = rawText.slice(0, 12000);
+          }
+        }
+
+        const extractPrompt = [
+          `Extract 3 to 5 concise, factual knowledge items from this ${mode === 'url' ? 'business webpage' : 'uploaded document'} (${sourceLabel}) so a live phone voice agent can answer caller questions accurately.`,
+          'Focus on hours, services, pricing, policies, booking instructions, location, or key FAQs.',
+          'Each item must have a short "label" (2 to 5 words) and a clear spoken-friendly "detail" (1 to 2 sentences, max 240 characters, no markdown).',
+          'Return strictly valid JSON: {"items":[{"label":"...","detail":"..."}]}',
+        ].join('\n');
+
+        let extracted: Array<{ label: string; detail: string }> = [];
+
+        if (process.env.GEMINI_API_KEY) {
+          const schema = {
+            type: 'object',
+            properties: {
+              items: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    label: { type: 'string' },
+                    detail: { type: 'string' },
+                  },
+                  required: ['label', 'detail'],
+                },
+              },
+            },
+            required: ['items'],
+          };
+
+          for (const modelName of ['gemini-3.5-flash-lite', 'gemini-helium'] as const) {
+            try {
+              const inputPayload: unknown = pdfBase64
+                ? [
+                    { type: 'text', text: extractPrompt },
+                    { type: 'document', data: pdfBase64, mime_type: 'application/pdf' },
+                  ]
+                : `${extractPrompt}\n\nSOURCE CONTENT:\n${plainText}`;
+
+              const interaction = await Promise.race([
+                ai.interactions.create({
+                  model: modelName,
+                  input: inputPayload as Parameters<typeof ai.interactions.create>[0]['input'],
+                  response_format: {
+                    type: 'text',
+                    mime_type: 'application/json',
+                    schema,
+                  } as unknown as Record<string, unknown>,
+                  generation_config: { thinking_level: 'minimal', max_output_tokens: 800 },
+                  store: false,
+                }),
+                new Promise<never>((_, reject) =>
+                  setTimeout(() => reject(new Error('Knowledge extraction timeout')), 12000),
+                ),
+              ]);
+
+              const rawOut = (interaction.output_text || '').trim();
+              const parsedJson = JSON.parse(rawOut) as {
+                items?: Array<{ label?: string; detail?: string }>;
+              };
+              if (Array.isArray(parsedJson.items) && parsedJson.items.length > 0) {
+                extracted = parsedJson.items
+                  .slice(0, 5)
+                  .map((it) => ({
+                    label: String(it.label || '').replace(/\s+/g, ' ').trim().slice(0, 80),
+                    detail: String(it.detail || '').replace(/[*_`#]/g, '').replace(/\s+/g, ' ').trim().slice(0, 320),
+                  }))
+                  .filter((it) => it.label && it.detail);
+                if (extracted.length > 0) break;
+              }
+            } catch {
+              // try fallback model
+            }
+          }
+        }
+
+        if (extracted.length === 0 && plainText) {
+          const paragraphs = plainText
+            .split(/\n+/)
+            .map((p) => p.replace(/\s+/g, ' ').trim())
+            .filter((p) => p.length >= 30);
+          extracted = paragraphs.slice(0, 3).map((p, idx) => ({
+            label: `${sourceLabel} note ${idx + 1}`.slice(0, 80),
+            detail: p.slice(0, 280),
+          }));
+        }
+
+        if (extracted.length === 0) {
+          res.status(422).json({ error: 'Could not extract structured FAQ items from that source. Try pasting plain text or a clearer page.' });
+          return;
+        }
+
+        const nowIso = new Date().toISOString();
+        const items = extracted.map((it, idx) => ({
+          id: `kb-imp-${Date.now()}-${idx}`,
+          label: it.label,
+          kind: sourceKind,
+          detail: it.detail,
+          addedAt: nowIso,
+        }));
+
+        res.json({ ok: true, sourceLabel, items });
+      } catch (err) {
+        const formatted = formatFriendlyError(err, 'Could not import knowledge from that source.');
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    },
+  );
+
+  // Post-call structured summary & lead extraction for Voice Agents
+  app.post(
+    '/api/agents/summarize-call',
+    requireAuth,
+    requireWorkspaceAccess({ requireApproved: false }),
+    async (req: AuthedWorkspaceRequest, res) => {
+      try {
+        const body = (req.body || {}) as {
+          agentName?: string;
+          callerPhone?: string;
+          transcript?: Array<{ speaker?: string; from?: string; text?: string }>;
+        };
+        const agentName =
+          typeof body.agentName === 'string' && body.agentName.trim()
+            ? body.agentName.trim().slice(0, 80)
+            : 'Voice Agent';
+        const callerPhoneFallback =
+          typeof body.callerPhone === 'string' ? body.callerPhone.trim().slice(0, 40) : '';
+        const rawTranscript = Array.isArray(body.transcript) ? body.transcript.slice(-40) : [];
+        const lines = rawTranscript
+          .map((turn) => {
+            if (!turn || typeof turn !== 'object') return '';
+            const who = turn.speaker || (turn.from === 'caller' ? 'Caller' : agentName);
+            const text = typeof turn.text === 'string' ? turn.text.replace(/\s+/g, ' ').trim().slice(0, 360) : '';
+            return text ? `${who}: ${text}` : '';
+          })
+          .filter(Boolean);
+
+        if (lines.length === 0) {
+          res.status(400).json({ error: 'No conversation transcript to summarize yet.' });
+          return;
+        }
+
+        const transcriptText = lines.join('\n').slice(0, 6000);
+
+        let result = {
+          callerName: '',
+          callerPhone: callerPhoneFallback,
+          reason: 'General call inquiry',
+          bookedTime: '',
+          sentiment: 'neutral' as 'positive' | 'neutral' | 'urgent',
+          summary: lines.slice(-2).join(' ').slice(0, 260),
+        };
+
+        if (process.env.GEMINI_API_KEY) {
+          const schema = {
+            type: 'object',
+            properties: {
+              callerName: { type: 'string' },
+              callerPhone: { type: 'string' },
+              reason: { type: 'string' },
+              bookedTime: { type: 'string' },
+              sentiment: { type: 'string', enum: ['positive', 'neutral', 'urgent'] },
+              summary: { type: 'string' },
+            },
+            required: ['callerName', 'callerPhone', 'reason', 'bookedTime', 'sentiment', 'summary'],
+          };
+
+          const prompt = [
+            `Analyze this phone call transcript handled by AI voice agent "${agentName}" and extract structured CRM lead details.`,
+            'Rules:',
+            '- callerName: full or first name mentioned by the caller, or empty string "" if not mentioned.',
+            `- callerPhone: phone number mentioned or "${callerPhoneFallback}", or empty string "" if unknown.`,
+            '- reason: short 3 to 8 word reason for the call.',
+            '- bookedTime: any date/time requested or confirmed, or empty string "" if none.',
+            '- sentiment: "positive", "neutral", or "urgent".',
+            '- summary: 1 to 2 crisp plain-English sentences summarizing the call and next step.',
+            '',
+            'TRANSCRIPT:',
+            transcriptText,
+          ].join('\n');
+
+          for (const modelName of ['gemini-3.5-flash-lite', 'gemini-helium'] as const) {
+            try {
+              const interaction = await Promise.race([
+                ai.interactions.create({
+                  model: modelName,
+                  input: prompt,
+                  response_format: {
+                    type: 'text',
+                    mime_type: 'application/json',
+                    schema,
+                  } as unknown as Record<string, unknown>,
+                  generation_config: { thinking_level: 'minimal', max_output_tokens: 400 },
+                  store: false,
+                }),
+                new Promise<never>((_, reject) =>
+                  setTimeout(() => reject(new Error('Summary timeout')), 8000),
+                ),
+              ]);
+              const parsed = JSON.parse((interaction.output_text || '').trim()) as Record<string, unknown>;
+              const sentRaw = String(parsed.sentiment || 'neutral').toLowerCase();
+              result = {
+                callerName: String(parsed.callerName || '').trim().slice(0, 100),
+                callerPhone: String(parsed.callerPhone || callerPhoneFallback || '').trim().slice(0, 40),
+                reason: String(parsed.reason || 'General inquiry').trim().slice(0, 160) || 'General inquiry',
+                bookedTime: String(parsed.bookedTime || '').trim().slice(0, 100),
+                sentiment: sentRaw === 'positive' || sentRaw === 'urgent' ? sentRaw : 'neutral',
+                summary: String(parsed.summary || '').trim().slice(0, 420) || result.summary,
+              };
+              break;
+            } catch {
+              // try next model
+            }
+          }
+        }
+
+        res.json({
+          ok: true,
+          summary: {
+            id: `sum-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+            createdAt: new Date().toISOString(),
+            ...result,
+            followUpSmsSent: false,
+            savedToContacts: false,
+          },
+        });
+      } catch (err) {
+        const formatted = formatFriendlyError(err, 'Could not summarize call.');
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    },
+  );
+
   app.get('/api/auth/status', async (_req, res) => {
     const migrations = await checkSupabaseMigrations();
     res.json({
@@ -9363,7 +9937,82 @@ async function startServer() {
       .send(`<?xml version="1.0" encoding="UTF-8"?><Response>${dtmfPlay}${streamRedirect}</Response>`);
   });
 
-  app.all('/api/twilio/inbound-wait/:callSid', (req, res) => {
+  async function resolveInboundAutoAnswerAgent(
+    rec: LiveCallRecord,
+  ): Promise<{
+    agent: SanitizedAgentRuntimeConfig;
+    routingMode: 'instant' | 'fallback_ring';
+    fallbackRingSec: number;
+  } | null> {
+    if (rec.inboundAgentChecked) {
+      return rec.inboundAgentCandidate || null;
+    }
+    rec.inboundAgentChecked = true;
+    rec.inboundAgentCandidate = null;
+    if (!rec.workspaceId || !rec.ownerUserId || !isSupabaseServerConfigured()) {
+      return null;
+    }
+    try {
+      const db = getSupabaseServiceClient() || getSupabaseAdmin();
+      const { data: row } = await db
+        .from('user_agent_settings')
+        .select('agents, safety')
+        .eq('workspace_id', rec.workspaceId)
+        .eq('user_id', rec.ownerUserId)
+        .maybeSingle();
+      if (!row || !Array.isArray(row.agents)) return null;
+
+      // Global master kill-switch: never auto-answer incoming calls unless explicitly turned ON by this user
+      const safetyObj =
+        row.safety && typeof row.safety === 'object' ? (row.safety as Record<string, unknown>) : null;
+      if (!safetyObj || safetyObj.autoAnswerEnabled !== true) {
+        return null;
+      }
+
+      const normalizeDigits = (val: unknown) =>
+        typeof val === 'string' ? val.replace(/\D/g, '').slice(-10) : '';
+      const targetDigits = normalizeDigits(rec.toPhone);
+      const announceAi = Boolean(safetyObj.announceAi !== false);
+
+      const candidates = (row.agents as Record<string, unknown>[]).filter((a) => {
+        if (!a || typeof a !== 'object' || !a.active) return false;
+        const mode = typeof a.inboundRoutingMode === 'string' ? a.inboundRoutingMode : 'off';
+        return mode === 'instant' || mode === 'fallback_ring';
+      });
+      if (candidates.length === 0) return null;
+
+      const matched =
+        candidates.find((a) => targetDigits && normalizeDigits(a.phoneNumber) === targetDigits) ||
+        candidates.find((a) => {
+          const p = typeof a.phoneNumber === 'string' ? a.phoneNumber.trim().toLowerCase() : '';
+          return !p || p === 'unassigned line';
+        }) ||
+        candidates[0];
+
+      if (!matched) return null;
+      const sched = evaluateAgentSchedule(matched as Record<string, unknown>);
+      if (!sched.shouldAutoAnswer) return null;
+
+      const sanitized = sanitizeAgentRuntimeConfig({
+        ...matched,
+        greeting: sched.effectiveGreeting,
+        announceAi,
+      });
+      if (!sanitized) return null;
+
+      const routingMode: 'instant' | 'fallback_ring' =
+        matched.inboundRoutingMode === 'instant' ? 'instant' : 'fallback_ring';
+      const rawSec = Number(matched.inboundFallbackRingSec);
+      const fallbackRingSec = Number.isFinite(rawSec) ? Math.max(5, Math.min(45, Math.round(rawSec))) : 15;
+
+      rec.inboundAgentCandidate = { agent: sanitized, routingMode, fallbackRingSec };
+      return rec.inboundAgentCandidate;
+    } catch {
+      return null;
+    }
+  }
+
+  app.all('/api/twilio/inbound-wait/:callSid', async (req, res) => {
     const callSid = req.params.callSid;
     const rec = liveCallStore.get(callSid);
     const carrierChoice = normalizeTelephonyProviderChoice(req.query.carrier);
@@ -9396,9 +10045,45 @@ async function startServer() {
         );
       return;
     }
+
+    const waitStartedAt = rec?.initiatedAt || rec?.updatedAt || Date.now();
+
+    // Check per-user AI Voice Agent inbound auto-answer routing (instant or fallback after ring)
+    if (rec && rec.direction === 'inbound' && rec.status === 'ringing' && !rec.inboundAgentAutoAnswered) {
+      const candidate = await resolveInboundAutoAnswerAgent(rec);
+      if (candidate) {
+        const elapsedMs = Date.now() - waitStartedAt;
+        const shouldAnswerNow =
+          candidate.routingMode === 'instant' || elapsedMs >= candidate.fallbackRingSec * 1000;
+        if (shouldAnswerNow) {
+          rec.inboundAgentAutoAnswered = true;
+          rec.status = 'active';
+          rec.updatedAt = Date.now();
+          attachLiveCallAgentBridge(callSid, candidate.agent);
+          void persistCallStatusToDb(callSid, 'active');
+          broadcastCallStatus(
+            {
+              providerCallId: callSid,
+              status: 'active',
+              rawStatus: 'agent-auto-answered',
+              provider: lamlCarrier,
+            },
+            rec.workspaceId,
+            rec.ownerUserId,
+          );
+          res
+            .status(200)
+            .type('text/xml')
+            .send(
+              `<?xml version="1.0" encoding="UTF-8"?><Response><Redirect method="POST">${escapeXml(`${baseUrl}/api/twilio/stream-twiml/${encodeURIComponent(callSid)}${carrierSuffix}`)}</Redirect></Response>`,
+            );
+          return;
+        }
+      }
+    }
+
     const rawTimeoutSec = Number.parseInt(process.env.INBOUND_RING_TIMEOUT_SEC || '45', 10);
     const ringTimeoutMs = Math.max(15, Math.min(120, Number.isFinite(rawTimeoutSec) ? rawTimeoutSec : 45)) * 1000;
-    const waitStartedAt = rec?.initiatedAt || rec?.updatedAt || Date.now();
     if (rec && Date.now() - waitStartedAt >= ringTimeoutMs) {
       clearPendingRetry(rec);
       rec.status = 'completed';
@@ -14403,7 +15088,7 @@ export class ErrorOverlay {}
             JSON.stringify({
               type: 'error',
               message:
-                'Active workspace membership and approved workspace status are required before live calling.',
+                'Active workspace membership and approved workspace status are required before live calling. Please contact support@relaytones.com to get your workspace approved.',
             }),
           );
           ws.close(1008, 'Workspace not approved');

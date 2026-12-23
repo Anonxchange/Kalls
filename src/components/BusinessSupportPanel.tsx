@@ -34,12 +34,30 @@ export const BusinessSupportPanel: React.FC<BusinessSupportPanelProps> = ({
   const [documentName, setDocumentName] = useState(verification.documentName);
   const [regStatusMessage, setRegStatusMessage] = useState('');
 
-  const [ticketTopic, setTicketTopic] = useState('Business verification');
+  const [ticketTopic, setTicketTopic] = useState('Workspace approval');
   const [ticketSubject, setTicketSubject] = useState('');
   const [ticketEmail, setTicketEmail] = useState(userEmail);
   const [ticketMessage, setTicketMessage] = useState('');
   const [ticketFeedback, setTicketFeedback] = useState('');
   const [sendingTicket, setSendingTicket] = useState(false);
+  const [copiedSupportEmail, setCopiedSupportEmail] = useState(false);
+
+  const supportMailtoHref = `mailto:support@relaytones.com?subject=${encodeURIComponent(
+    ticketSubject.trim() ||
+      `${ticketTopic} - ${workspace?.brandName || workspace?.name || 'My Workspace'}`,
+  )}&body=${encodeURIComponent(
+    `${ticketMessage.trim() || 'Hi Relaytone Support,\n\nI need help with my workspace.'}\n\n---\nWorkspace: ${workspace?.brandName || workspace?.name || 'Workspace'}\nReply Email: ${ticketEmail.trim() || userEmail}`,
+  )}`;
+
+  const handleCopySupportEmail = async () => {
+    try {
+      await navigator.clipboard.writeText('support@relaytones.com');
+      setCopiedSupportEmail(true);
+      window.setTimeout(() => setCopiedSupportEmail(false), 2200);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
 
   const handleSubmitVerification = (e: React.FormEvent) => {
     e.preventDefault();
@@ -250,6 +268,41 @@ export const BusinessSupportPanel: React.FC<BusinessSupportPanelProps> = ({
       {/* Contact support */}
       <div className="rt-card rt-s8">
         <h2>Contact support</h2>
+
+        {/* Direct Email Support Card */}
+        <div className="rounded-2xl border border-[#5b3df5]/18 bg-[#f8f8fd] p-3.5 mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <p className="text-xs font-semibold text-[#140f45]">
+              Email us directly for workspace approval or support
+            </p>
+            <p className="text-xs text-[#62678a]">
+              Reach our team anytime at{' '}
+              <a
+                href={supportMailtoHref}
+                className="font-semibold text-[#5b3df5] hover:underline"
+              >
+                support@relaytones.com
+              </a>
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <a
+              href={supportMailtoHref}
+              className="rt-btn rt-btn-primary rt-btn-sm no-underline"
+            >
+              <DashMailIcon size={14} />
+              Email support
+            </a>
+            <button
+              type="button"
+              onClick={() => void handleCopySupportEmail()}
+              className="rt-btn rt-btn-sm"
+            >
+              {copiedSupportEmail ? 'Copied!' : 'Copy email'}
+            </button>
+          </div>
+        </div>
+
         <form onSubmit={handleCreateTicket} className="space-y-3.5">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
@@ -259,8 +312,9 @@ export const BusinessSupportPanel: React.FC<BusinessSupportPanelProps> = ({
                 onChange={(e) => setTicketTopic(e.target.value)}
                 className="rt-input"
               >
+                <option value="Workspace approval">Workspace approval</option>
                 <option value="Business verification">Business verification</option>
-                <option value="Billing & top-ups">Billing & top-ups</option>
+                <option value="Billing & top-ups">Billing &amp; top-ups</option>
                 <option value="Calls and messages">Calls and messages</option>
                 <option value="AI Voice Agents">AI Voice Agents</option>
                 <option value="Other">Other</option>
@@ -303,10 +357,18 @@ export const BusinessSupportPanel: React.FC<BusinessSupportPanelProps> = ({
             <p className="text-xs font-semibold text-emerald-700">{ticketFeedback}</p>
           )}
 
-          <button type="submit" disabled={sendingTicket} className="rt-btn rt-btn-primary">
-            <DashMailIcon size={16} />
-            {sendingTicket ? 'Sending...' : 'Send support request'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="submit" disabled={sendingTicket} className="rt-btn rt-btn-primary">
+              <DashMailIcon size={16} />
+              {sendingTicket ? 'Sending...' : 'Send support request'}
+            </button>
+            <a
+              href={supportMailtoHref}
+              className="rt-btn no-underline"
+            >
+              Open in email app
+            </a>
+          </div>
         </form>
       </div>
 
