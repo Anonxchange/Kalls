@@ -2041,6 +2041,48 @@ export default function App() {
     }
   };
 
+  const queueSaveUserSettingsToSupabase = useCallback(
+    (patch: {
+      agents?: VoiceAgentConfig[];
+      agentSafety?: AgentSafetySettings;
+      campaigns?: OutboundCampaignDraft[];
+      businessVerification?: BusinessVerificationRecord;
+      supportTickets?: SupportTicket[];
+    }) => {
+      if (!activeWorkspaceId || !user?.uid) return;
+      lastLocalSettingsEditAtRef.current = Date.now();
+      pendingUserSettingsPatchRef.current = {
+        ...pendingUserSettingsPatchRef.current,
+        ...patch,
+      };
+      if (userSettingsSaveTimerRef.current) {
+        clearTimeout(userSettingsSaveTimerRef.current);
+      }
+      userSettingsSaveTimerRef.current = setTimeout(() => {
+        userSettingsSaveTimerRef.current = null;
+        const payload = { ...pendingUserSettingsPatchRef.current };
+        pendingUserSettingsPatchRef.current = {};
+        void (async () => {
+          try {
+            const token = await getToken();
+            if (!token) return;
+            await fetch('/api/user/agent-settings', {
+              method: 'PUT',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify(payload),
+            });
+          } catch {
+            // Keep per-user local cache intact on transient network failure
+          }
+        })();
+      }, 280);
+    },
+    [activeWorkspaceId, user?.uid, getToken],
+  );
+
   if (!authReady || (user && accessState === 'checking')) {
     return (
       <div className="min-h-screen app-glass-canvas flex items-center justify-center p-6">
@@ -2800,48 +2842,6 @@ export default function App() {
     setAlertsOpen(false);
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
-
-  const queueSaveUserSettingsToSupabase = useCallback(
-    (patch: {
-      agents?: VoiceAgentConfig[];
-      agentSafety?: AgentSafetySettings;
-      campaigns?: OutboundCampaignDraft[];
-      businessVerification?: BusinessVerificationRecord;
-      supportTickets?: SupportTicket[];
-    }) => {
-      if (!activeWorkspaceId || !user?.uid) return;
-      lastLocalSettingsEditAtRef.current = Date.now();
-      pendingUserSettingsPatchRef.current = {
-        ...pendingUserSettingsPatchRef.current,
-        ...patch,
-      };
-      if (userSettingsSaveTimerRef.current) {
-        clearTimeout(userSettingsSaveTimerRef.current);
-      }
-      userSettingsSaveTimerRef.current = setTimeout(() => {
-        userSettingsSaveTimerRef.current = null;
-        const payload = { ...pendingUserSettingsPatchRef.current };
-        pendingUserSettingsPatchRef.current = {};
-        void (async () => {
-          try {
-            const token = await getToken();
-            if (!token) return;
-            await fetch('/api/user/agent-settings', {
-              method: 'PUT',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${token}`,
-              },
-              body: JSON.stringify(payload),
-            });
-          } catch {
-            // Keep per-user local cache intact on transient network failure
-          }
-        })();
-      }, 280);
-    },
-    [activeWorkspaceId, user?.uid, getToken],
-  );
 
   const handleSaveAgentsList = (next: VoiceAgentConfig[]) => {
     setAgents(next);
