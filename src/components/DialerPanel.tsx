@@ -28,6 +28,10 @@ import {
   Calendar,
   ChevronLeft,
   ChevronRight,
+  Pause,
+  User,
+  Building2,
+  Check,
 } from 'lucide-react';
 import type {
   AgentCallSummary,
@@ -68,6 +72,7 @@ import {
   getContactPortraitUrl,
   getPersonInitials,
 } from './DashboardIcons';
+import { ResponsiveModal } from './ResponsiveModal';
 
 interface DialerPanelProps {
   workspace: WorkspaceConfig | null;
@@ -469,6 +474,46 @@ export function DialerPanel({
   } | null>(null);
   const [lastSpokenText, setLastSpokenText] = useState('');
   const [showKeypad, setShowKeypad] = useState(false);
+  const [showKeypadModal, setShowKeypadModal] = useState(false);
+  const [callOnHold, setCallOnHold] = useState(false);
+  const holdPrevMuteRef = useRef<{ micMuted: boolean; speakerMuted: boolean }>({
+    micMuted: false,
+    speakerMuted: false,
+  });
+  // Strictly AI Agent mode only: Book Appointment state
+  const [showBookingModal, setShowBookingModal] = useState(false);
+  const [bookingDayOffset, setBookingDayOffset] = useState(0);
+  const [selectedApptDayIdx, setSelectedApptDayIdx] = useState(0);
+  const [selectedApptSlot, setSelectedApptSlot] = useState('2:00 PM');
+  const [bookedApptBanner, setBookedApptBanner] = useState<{
+    dayLabel: string;
+    time: string;
+    contactName: string;
+    phone: string;
+  } | null>(null);
+  const [savedAppointments, setSavedAppointments] = useState<
+    Array<{
+      id: string;
+      agentId: string;
+      dayLabel: string;
+      ymd: string;
+      time: string;
+      contactName: string;
+      phone: string;
+      createdAt: string;
+    }>
+  >(() => {
+    try {
+      const raw = window.localStorage.getItem('relaytone_agent_appointments_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
   const [dtmfSentHistory, setDtmfSentHistory] = useState('');
   const [sendingDtmf, setSendingDtmf] = useState(false);
   const [telnyxSetupFeedback, setTelnyxSetupFeedback] = useState<{
@@ -4390,6 +4435,7 @@ export function DialerPanel({
       agentTransferredRef.current = false;
       setShowAgentTransferBox(false);
       setAgentEscalationNotice('');
+      setCallOnHold(false);
     }
     if (wasAgentCall && agentSnapshot && turnsSnapshot.length >= 2) {
       void runPostCallAgentWrapUp({
@@ -4574,6 +4620,300 @@ export function DialerPanel({
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   };
 
+  const formatHms = (secs: number) => {
+    const safe = Math.max(0, Math.floor(secs));
+    const h = Math.floor(safe / 3600);
+    const m = Math.floor((safe % 3600) / 60);
+    const s = safe % 60;
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  };
+
+  const formatPhonePretty = (raw?: string | null) => {
+    const clean = (raw || '').trim();
+    if (!clean) return '';
+    const digits = clean.replace(/\D/g, '');
+    if (digits.length === 10) {
+      return `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}`;
+    }
+    if (digits.length === 11 && digits.startsWith('1')) {
+      return `(${digits.slice(1, 4)}) ${digits.slice(4, 7)}-${digits.slice(7)}`;
+    }
+    return clean;
+  };
+
+  const handleToggleCallHold = async () => {
+    if (!activeCall) return;
+    if (!callOnHold) {
+      holdPrevMuteRef.current = {
+        micMuted: micMutedRef.current,
+        speakerMuted: speakerMutedRef.current,
+      };
+      if (micStreamSessionRef.current?.active && !micMutedRef.current) {
+        await handleToggleMicSpeak();
+      } else {
+        micMutedRef.current = true;
+        setMicMuted(true);
+      }
+      speakerMutedRef.current = true;
+      setSpeakerMuted(true);
+      syncAudioGains();
+      setCallOnHold(true);
+    } else {
+      const prev = holdPrevMuteRef.current;
+      speakerMutedRef.current = prev.speakerMuted;
+      setSpeakerMuted(prev.speakerMuted);
+      syncAudioGains();
+      if (!prev.micMuted) {
+        if (micStreamSessionRef.current?.active && micMutedRef.current) {
+          await handleToggleMicSpeak();
+        } else {
+          micMutedRef.current = false;
+          setMicMuted(false);
+        }
+      }
+      setCallOnHold(false);
+    }
+  };
+
+  const APPOINTMENT_TIME_SLOTS = [
+    '9:00 AM',
+    '10:00 AM',
+    '1:00 PM',
+    '2:00 PM',
+    '4:00 PM',
+    '5:00 PM',
+  ];
+
+  const upcomingBookingDays = useMemo(() => {
+    const list: Array<{
+      wk: string;
+      dayNum: number;
+      monthShort: string;
+      ymd: string;
+      fullLabel: string;
+    }> = [];
+    const base = new Date();
+    base.setHours(12, 0, 0, 0);
+    base.setDate(base.getDate() + bookingDayOffset);
+    for (let i = 0; i < 5; i += 1) {
+      const d = new Date(base);
+      d.setDate(base.getDate() + i);
+      const wk = d.toLocaleDateString('en-US', { weekday: 'short' }).toUpperCase();
+      const monthShort = d.toLocaleDateString('en-US', { month: 'short' });
+      const dayNum = d.getDate();
+      const ymd = formatYmdLocal(d);
+      list.push({
+        wk,
+        dayNum,
+        monthShort,
+        ymd,
+        fullLabel: `${wk.charAt(0)}${wk.slice(1).toLowerCase()}, ${monthShort} ${dayNum}`,
+      });
+    }
+    return list;
+  }, [bookingDayOffset]);
+
+  const activeBookingDay = upcomingBookingDays[selectedApptDayIdx] || upcomingBookingDays[0];
+
+  const resolvedAutoContact = useMemo(() => {
+    const rawPhone = (activeCall?.phone || toPhone || '').trim();
+    const rawDigits = rawPhone.replace(/\D/g, '');
+    const matched = rawDigits
+      ? contacts.find((c) => {
+          const cd = (c.phone || '').replace(/\D/g, '');
+          return cd && (cd === rawDigits || cd.endsWith(rawDigits.slice(-10)) || rawDigits.endsWith(cd.slice(-10)));
+        })
+      : contacts.find(
+          (c) =>
+            contactName.trim() &&
+            c.name.trim().toLowerCase() === contactName.trim().toLowerCase(),
+        );
+    const displayName =
+      matched?.name || activeCall?.name || contactName.trim() || 'New Caller';
+    const displayPhone = matched?.phone || rawPhone || 'No number entered';
+    const emailMatch = matched?.notes?.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
+    return {
+      isSaved: Boolean(matched),
+      name: displayName,
+      phone: displayPhone,
+      company: matched?.company || '',
+      email: emailMatch ? emailMatch[0] : '',
+      initials: getPersonInitials(displayName),
+    };
+  }, [activeCall?.phone, activeCall?.name, toPhone, contactName, contacts]);
+
+  const handleConfirmAppointment = () => {
+    if (callVoiceMode !== 'voice-agent' || !activeBookingDay || !selectedApptSlot) return;
+    const entry = {
+      id: `appt_${Date.now()}`,
+      agentId: selectedCallAgent?.id || 'default',
+      dayLabel: activeBookingDay.fullLabel,
+      ymd: activeBookingDay.ymd,
+      time: selectedApptSlot,
+      contactName: resolvedAutoContact.name,
+      phone: resolvedAutoContact.phone,
+      createdAt: new Date().toISOString(),
+    };
+    const next = [entry, ...savedAppointments].slice(0, 25);
+    setSavedAppointments(next);
+    try {
+      window.localStorage.setItem('relaytone_agent_appointments_v1', JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+    setBookedApptBanner({
+      dayLabel: entry.dayLabel,
+      time: entry.time,
+      contactName: entry.contactName,
+      phone: entry.phone,
+    });
+    if (showBookingModal) {
+      setShowBookingModal(false);
+    }
+  };
+
+  const renderAgentBookingContent = () => (
+    <div className="rt-appt-card">
+      <div className="rt-appt-head">
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="rt-appt-icon" aria-hidden="true">
+            <Calendar className="w-5 h-5" />
+          </span>
+          <div className="min-w-0">
+            <h4 className="m-0 text-[15.5px] font-bold tracking-[-0.015em] text-[#141133]">
+              Book Appointment
+            </h4>
+            <p className="m-0 text-[12px] text-[#6d718f]">
+              Select an available time
+            </p>
+          </div>
+        </div>
+        <div className="inline-flex items-center gap-1">
+          <button
+            type="button"
+            className="rt-btn rt-btn-sm px-2 min-w-[30px]"
+            aria-label="Previous dates"
+            disabled={bookingDayOffset <= 0}
+            onClick={() => {
+              setBookingDayOffset((prev) => Math.max(0, prev - 5));
+              setSelectedApptDayIdx(0);
+            }}
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            className="rt-btn rt-btn-sm px-2 min-w-[30px]"
+            aria-label="Next dates"
+            onClick={() => {
+              setBookingDayOffset((prev) => prev + 5);
+              setSelectedApptDayIdx(0);
+            }}
+          >
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Horizontal date strip matching Figma layout */}
+      <div className="rt-appt-days" role="radiogroup" aria-label="Select appointment date">
+        {upcomingBookingDays.map((day, idx) => {
+          const isSelected = idx === selectedApptDayIdx;
+          return (
+            <button
+              key={day.ymd}
+              type="button"
+              role="radio"
+              aria-checked={isSelected}
+              className={`rt-appt-day ${isSelected ? 'is-selected' : ''}`}
+              onClick={() => setSelectedApptDayIdx(idx)}
+            >
+              <span className="rt-appt-day-wk">{day.wk}</span>
+              <span className="rt-appt-day-num">{day.dayNum}</span>
+              <span className="rt-appt-day-dot" aria-hidden="true" />
+            </button>
+          );
+        })}
+      </div>
+
+      {/* 2-column time slot grid */}
+      <div className="rt-appt-slots" role="radiogroup" aria-label="Select appointment time">
+        {APPOINTMENT_TIME_SLOTS.map((slot) => {
+          const isSelected = selectedApptSlot === slot;
+          return (
+            <button
+              key={slot}
+              type="button"
+              role="radio"
+              aria-checked={isSelected}
+              className={`rt-appt-slot ${isSelected ? 'is-selected' : ''}`}
+              onClick={() => setSelectedApptSlot(slot)}
+            >
+              <span>{slot}</span>
+              {isSelected && <span className="rt-appt-slot-sub">Slot Selected</span>}
+            </button>
+          );
+        })}
+      </div>
+
+      <button
+        type="button"
+        className="rt-btn rt-btn-primary w-full justify-center py-2.5 text-[13.5px]"
+        onClick={handleConfirmAppointment}
+      >
+        <Check className="w-4 h-4" />
+        Confirm {activeBookingDay?.fullLabel} · {selectedApptSlot}
+      </button>
+
+      {bookedApptBanner && (
+        <div className="rounded-[12px] border border-[#6344f5]/20 bg-[#eeecff]/70 px-3 py-2 text-[12px] text-[#3c27a8] flex items-center justify-between gap-2">
+          <span className="font-semibold">
+            Booked: {bookedApptBanner.dayLabel} at {bookedApptBanner.time}
+          </span>
+          <button
+            type="button"
+            className="text-[11px] font-bold underline opacity-75 hover:opacity-100"
+            onClick={() => setBookedApptBanner(null)}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Auto-populated Contact Card matching Figma screenshot */}
+      <div className="rt-auto-contact">
+        <div className="flex items-baseline gap-1.5">
+          <span className="text-[14px] font-bold text-[#141133]">Contact</span>
+          <span className="text-[11.5px] font-medium text-[#7b7f9c]">(Auto-populated)</span>
+        </div>
+
+        <div className="rt-auto-contact-card">
+          <span className="rt-auto-contact-av">{resolvedAutoContact.initials}</span>
+          <div className="min-w-0 flex-1 space-y-1">
+            <p className="m-0 text-[14px] font-bold text-[#141133] truncate">
+              {resolvedAutoContact.name}
+            </p>
+            <p className="m-0 text-[12px] text-[#5e6280] flex items-center gap-1.5 tabular-nums truncate">
+              <Phone className="w-3 h-3 shrink-0 text-[#7c5cff]" />
+              <span>{formatPhonePretty(resolvedAutoContact.phone)}</span>
+            </p>
+            {(resolvedAutoContact.email || resolvedAutoContact.company) && (
+              <p className="m-0 text-[12px] text-[#5e6280] flex items-center gap-1.5 truncate">
+                <Building2 className="w-3 h-3 shrink-0 text-[#7c5cff]" />
+                <span>{resolvedAutoContact.email || resolvedAutoContact.company}</span>
+              </p>
+            )}
+            <div className="pt-1">
+              <span className="inline-flex items-center rounded-full bg-[#eeecff] px-2.5 py-0.5 text-[10.5px] font-bold text-[#5b3df5]">
+                {resolvedAutoContact.isSaved ? 'Saved Contact' : 'New Lead'}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
   const todayCalls = useMemo(
     () => callLogs.filter((c) => (c.createdAt || "").slice(0, 10) === todayYmd),
     [callLogs, todayYmd],
@@ -4708,337 +5048,621 @@ export function DialerPanel({
         </div>
       </div>
 
-      {/* 2. New call — exact HTML .card.s7 */}
+      {/* 2. Primary Live Call Stage & Dialer — Mature Figma Arrangement */}
       <section className="rt-card rt-s7">
-        <h3>
-          {callVoiceMode === "normal"
-            ? "Normal call"
-            : callVoiceMode === "voice-agent"
-              ? "AI Agents call"
-              : "New call"}
-        </h3>
-
-        {callVoiceMode === "normal" ? (
-          <div className="mb-3 space-y-2.5">
-            <AcousticWaveBar
-              live={Boolean(activeCall) || micLevel > 0.04 || callerSpeaking}
-              bars={48}
-            />
-            <div className="rounded-[14px] border border-[rgba(15,23,42,.08)] bg-[rgba(15,23,42,.025)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
-              <div className="min-w-0">
-                <p className="m-0 text-[13px] font-semibold text-[#0f172a]">
-                  Direct voice · Your natural microphone
-                </p>
-                <p className="m-0 text-[12px] text-[#475569]">
-                  {previewOnly
-                    ? "Audio Test · Check your microphone level live (enable headphones loopback below to hear yourself)."
-                    : "Standard two-way phone call with your real voice — no voice cloning and no AI agent."}
-                </p>
-              </div>
-              <span className="text-[11px] font-semibold uppercase tracking-wide text-[#0e9f76]">
-                {activeCall ? (micMuted ? "Muted" : "Live mic") : "Direct"}
-              </span>
-            </div>
+        {/* Top bar: Mode selector + Agent-only Book Appointment trigger */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3.5">
+          <div className="rt-tabs" role="tablist" aria-label="Call mode">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={callVoiceMode === "voice-agent"}
+              disabled={Boolean(activeCall)}
+              className={callVoiceMode === "voice-agent" ? "on" : ""}
+              onClick={() => {
+                setCallVoiceMode("voice-agent");
+                if (selectedCallAgent?.greeting && !agentGreeting.trim()) {
+                  setAgentGreeting(selectedCallAgent.greeting);
+                }
+              }}
+            >
+              AI Agent
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={callVoiceMode === "cloned"}
+              disabled={Boolean(activeCall)}
+              className={callVoiceMode === "cloned" ? "on" : ""}
+              onClick={() => setCallVoiceMode("cloned")}
+            >
+              Cloned Voice
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={callVoiceMode === "normal"}
+              disabled={Boolean(activeCall)}
+              className={callVoiceMode === "normal" ? "on" : ""}
+              onClick={() => setCallVoiceMode("normal")}
+            >
+              Normal
+            </button>
           </div>
-        ) : callVoiceMode === "voice-agent" ? (
-          <div className="mb-3 space-y-2.5">
-            <AgentVoiceOrb
-              state={
-                activeCall
-                  ? speaking
-                    ? "speaking"
-                    : agentThinking
-                      ? "thinking"
-                      : "listening"
-                  : "idle"
-              }
-              color={agentOrbColor}
-              showColorPicker={false}
-              audioLevelRef={agentOrbAudioLevelRef}
-              size={208}
-              agentName={selectedCallAgent?.name || "AI Agent"}
-              subtitle={
-                activeCall
-                  ? speaking
-                    ? "Agent speaking…"
-                    : agentThinking
-                      ? "Thinking…"
-                      : liveCaption
-                        ? "Hearing speech…"
-                        : activeCall.mode === "local-preview"
-                          ? "Listening to your mic"
-                          : "Listening to caller"
-                  : selectedCallAgent
-                    ? selectedCallAgent.voiceEngine === "cloned-voice"
-                      ? workspace?.voiceName || "Cloned voice ready"
-                      : `${getDeepgramAuraVoiceLabel(selectedCallAgent.auraVoiceModel)} · Ready`
-                    : "Select an AI Agent"
-              }
-            />
-            <div className="rounded-[14px] border border-[rgba(14,159,118,.22)] bg-[rgba(14,159,118,.06)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
-              <div className="min-w-0">
-                <p className="m-0 text-[13px] font-semibold text-[#0f172a]">
-                  {selectedCallAgent
-                    ? `${selectedCallAgent.name} · ${
-                        selectedCallAgent.voiceEngine === "cloned-voice"
-                          ? workspace?.voiceName || "Cloned voice"
-                          : getDeepgramAuraVoiceLabel(selectedCallAgent.auraVoiceModel)
-                      }`
-                    : "Select an AI Agent"}
-                </p>
-                <p className="m-0 text-[12px] text-[#475569]">
-                  {previewOnly
-                    ? "Audio Test · Speak into your mic or type below — the AI Agent listens and talks back fluently."
-                    : "Hands-off real call · Agent dials, listens, and handles the entire call autonomously."}
-                </p>
-              </div>
-              <span className="text-[11px] font-semibold uppercase tracking-wide text-[#0e9f76]">
+
+          {/* Book Appointment button — STRICTLY ONLY in AI Agent mode (opens Bottom Sheet on mobile, Dialog on desktop) */}
+          {callVoiceMode === "voice-agent" && (
+            <button
+              type="button"
+              className="rt-btn rt-btn-sm"
+              style={{
+                borderColor: "rgba(99, 68, 245, 0.28)",
+                background: bookedApptBanner ? "#eeecff" : "#ffffff",
+                color: "#5b3df5",
+              }}
+              onClick={() => setShowBookingModal(true)}
+            >
+              <Calendar className="w-3.5 h-3.5" />
+              <span>
+                {bookedApptBanner
+                  ? `${bookedApptBanner.dayLabel} · ${bookedApptBanner.time}`
+                  : "Book Appointment"}
+              </span>
+            </button>
+          )}
+        </div>
+
+        {/* Mature Figma Live Call Stage Card */}
+        <div className="rt-call-stage mb-4">
+          <div className="flex items-center justify-between gap-2">
+            <span
+              className={`rt-live-badge ${
+                callOnHold
+                  ? "is-hold"
+                  : activeCall
+                    ? "is-live"
+                    : "is-idle"
+              }`}
+            >
+              <span className="rt-live-dot" aria-hidden="true" />
+              {callOnHold
+                ? "ON HOLD"
+                : activeCall
+                  ? activeCall.phase === "ringing"
+                    ? "RINGING"
+                    : "LIVE CALL"
+                  : callVoiceMode === "voice-agent"
+                    ? selectedCallAgent?.name || "AI AGENT READY"
+                    : callVoiceMode === "normal"
+                      ? "DIRECT CALL"
+                      : "CLONED VOICE"}
+            </span>
+
+            <span className="text-[11.5px] font-semibold text-[#6b6f8c]">
+              {callVoiceMode === "voice-agent"
+                ? previewOnly
+                  ? "Audio Test"
+                  : "Autonomous"
+                : callVoiceMode === "normal"
+                  ? "Direct Mic"
+                  : workspace?.voiceName || "Cloned Voice"}
+            </span>
+          </div>
+
+          {/* Stage Header: Call Title + Formatted Number on left, Circular Avatar + 00:00:24 Timer on right */}
+          <div className="rt-stage-head">
+            <div className="min-w-0">
+              <h3 className="rt-stage-title truncate">
                 {activeCall
-                  ? agentTransferred
-                    ? "Transferred"
-                    : agentTakenOver
-                      ? "Human Live"
-                      : speaking
-                        ? "Agent speaking"
-                        : agentThinking
-                          ? "Thinking"
-                          : "Agent listening"
-                  : previewOnly
-                    ? "Test ready"
-                    : "Autonomous"}
-              </span>
+                  ? activeCall.name ||
+                    (callVoiceMode === "voice-agent"
+                      ? selectedCallAgent?.name || "Incoming Call"
+                      : "Live Call")
+                  : contactName.trim() ||
+                    (callVoiceMode === "voice-agent"
+                      ? selectedCallAgent?.name || "AI Agent Call"
+                      : callVoiceMode === "normal"
+                        ? "Direct Voice Call"
+                        : "Cloned Voice Call")}
+              </h3>
+              <p className="rt-stage-phone truncate">
+                {formatPhonePretty(activeCall?.phone || toPhone) ||
+                  (callVoiceMode === "voice-agent"
+                    ? previewOnly
+                      ? "Browser microphone simulation"
+                      : "Enter a number below to dial"
+                    : callVoiceMode === "normal"
+                      ? "Your natural microphone"
+                      : "Enter a number below to dial")}
+              </p>
             </div>
 
-            {/* AI Agent Live Escalation Bar — STRICTLY AI Agent mode ONLY */}
-            {activeCall && (
-              <div className="rounded-[14px] border border-[#140f45]/12 bg-white px-3.5 py-2.5 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold text-[#140f45]">
-                    AI Agent Escalation Controls
-                  </span>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={agentTakenOver || agentTransferred}
-                      onClick={handleAgentTakeOverLive}
-                      className={`rt-btn rt-btn-sm ${agentTakenOver ? "rt-btn-lime" : ""} disabled:opacity-60`}
-                    >
-                      {agentTakenOver ? "Human Live (Active)" : "Take Over Live"}
-                    </button>
-                    {activeCall.mode === "pstn" && (
-                      <button
-                        type="button"
-                        disabled={agentTransferred || transferringAgentCall}
-                        onClick={() => {
-                          setAgentTransferPhoneInput(
-                            (prev) => prev || selectedCallAgent?.transferPhone || "",
-                          );
-                          setShowAgentTransferBox((v) => !v);
-                        }}
-                        className="rt-btn rt-btn-primary rt-btn-sm disabled:opacity-60"
-                      >
-                        {agentTransferred ? "Transferred to Human" : "Transfer to Real Caller"}
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {showAgentTransferBox && activeCall.mode === "pstn" && !agentTransferred && (
-                  <form
-                    onSubmit={handleAgentTransferToHuman}
-                    className="flex flex-wrap items-center gap-2 pt-1 border-t border-[#e8e9f1]"
-                  >
-                    <input
-                      type="tel"
-                      value={agentTransferPhoneInput}
-                      onChange={(e) => setAgentTransferPhoneInput(e.target.value)}
-                      placeholder="Specialist phone (+14155550199)"
-                      className="rt-input flex-1 min-w-[180px]"
-                    />
-                    <button
-                      type="submit"
-                      disabled={transferringAgentCall || !agentTransferPhoneInput.trim()}
-                      className="rt-btn rt-btn-primary rt-btn-sm disabled:opacity-55"
-                    >
-                      {transferringAgentCall ? "Transferring..." : "Confirm Transfer"}
-                    </button>
-                  </form>
-                )}
-
-                {agentEscalationNotice && (
-                  <p className="m-0 text-[11px] font-medium text-[#5b3df5]">
-                    {agentEscalationNotice}
-                  </p>
-                )}
+            <div className="rt-stage-avatar-col">
+              <div className="rt-stage-avatar" aria-hidden="true">
+                {(() => {
+                  const who = activeCall?.name || contactName.trim();
+                  const portrait = who ? getContactPortraitUrl(who) : "";
+                  if (portrait) return <img src={portrait} alt={who} />;
+                  if (who) return getPersonInitials(who);
+                  return <User className="w-7 h-7" />;
+                })()}
               </div>
-            )}
+              <span className="rt-stage-timer">
+                {formatHms(activeCall?.phase === "connected" ? elapsedSec : 0)}
+              </span>
+            </div>
           </div>
-        ) : micControlMode === "ptt" ? (
-          <button
-            type="button"
-            aria-pressed={pttHeld}
-            aria-label={pttHeld ? "Transmitting voice, release to send" : "Press and hold to talk"}
-            className={`rt-ptt-pad ${pttHeld ? "is-held" : ""}`}
-            onContextMenu={(e) => e.preventDefault()}
-            onDragStart={(e) => e.preventDefault()}
-            onPointerDown={(e) => {
-              e.preventDefault();
-              try {
-                e.currentTarget.setPointerCapture(e.pointerId);
-              } catch {
-                // ignore
-              }
-              pttHeldRef.current = true;
-              setPttHeld(true);
-              unlockAudio();
-              if (activeCall) {
-                const activeMic = micStreamSessionRef.current;
-                if (!activeMic?.active) {
-                  void startLiveMicSession();
-                } else if (
-                  activeMic.stream.getAudioTracks().every((t) => t.readyState === "ended")
-                ) {
-                  stopLiveMicSession();
-                  void startLiveMicSession();
-                } else if (
-                  activeMic.captureCtx &&
-                  activeMic.captureCtx.state !== "running" &&
-                  activeMic.captureCtx.state !== "closed"
-                ) {
-                  void activeMic.captureCtx.resume().catch(() => {});
+
+          {/* Centerpiece Visual: Keep exact PTT pad for Cloned PTT mode, Figma symmetrical purple waveform for all other modes */}
+          {callVoiceMode === "cloned" && micControlMode === "ptt" ? (
+            <button
+              type="button"
+              aria-pressed={pttHeld}
+              aria-label={pttHeld ? "Transmitting voice, release to send" : "Press and hold to talk"}
+              className={`rt-ptt-pad ${pttHeld ? "is-held" : ""}`}
+              style={{ marginBottom: 0 }}
+              onContextMenu={(e) => e.preventDefault()}
+              onDragStart={(e) => e.preventDefault()}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // ignore
                 }
-                if (micMutedRef.current) {
-                  void handleToggleMicSpeak();
+                pttHeldRef.current = true;
+                setPttHeld(true);
+                unlockAudio();
+                if (activeCall) {
+                  const activeMic = micStreamSessionRef.current;
+                  if (!activeMic?.active) {
+                    void startLiveMicSession();
+                  } else if (
+                    activeMic.stream.getAudioTracks().every((t) => t.readyState === "ended")
+                  ) {
+                    stopLiveMicSession();
+                    void startLiveMicSession();
+                  } else if (
+                    activeMic.captureCtx &&
+                    activeMic.captureCtx.state !== "running" &&
+                    activeMic.captureCtx.state !== "closed"
+                  ) {
+                    void activeMic.captureCtx.resume().catch(() => {});
+                  }
+                  if (micMutedRef.current) {
+                    void handleToggleMicSpeak();
+                  }
+                  notifyMicActivity(true);
+                  syncAudioGains();
                 }
-                notifyMicActivity(true);
-                syncAudioGains();
-              }
-            }}
-            onPointerUp={(e) => {
-              e.preventDefault();
-              try {
-                if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                  e.currentTarget.releasePointerCapture(e.pointerId);
+              }}
+              onPointerUp={(e) => {
+                e.preventDefault();
+                try {
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                } catch {
+                  // ignore
                 }
-              } catch {
-                // ignore
-              }
-              pttHeldRef.current = false;
-              setPttHeld(false);
-              if (activeCall) {
-                notifyMicActivity(false);
-                syncAudioGains();
-              }
-              e.currentTarget.blur();
-            }}
-            onPointerCancel={() => {
-              pttHeldRef.current = false;
-              setPttHeld(false);
-              if (activeCall) {
-                notifyMicActivity(false);
-                syncAudioGains();
-              }
-            }}
-            onLostPointerCapture={() => {
-              if (pttHeldRef.current) {
                 pttHeldRef.current = false;
                 setPttHeld(false);
                 if (activeCall) {
                   notifyMicActivity(false);
                   syncAudioGains();
                 }
-              }
-            }}
-          >
-            <div className="rt-ptt-stage" aria-hidden="true">
-              {/* Left mirrored acoustic wavelength */}
-              <div className="rt-ptt-wing rt-ptt-wing-left">
-                {Array.from({ length: 18 }, (_, i) => {
-                  const distFromCenter = 17 - i;
-                  const envelope = Math.max(0.22, 1 - distFromCenter / 20);
-                  const harmonic = 0.55 + Math.abs(Math.sin((i + 1) * 0.72) * Math.cos((i + 1) * 0.31)) * 0.45;
-                  const liveBoost = pttHeld ? Math.min(1.35, 0.92 + micLevel * 2.2) : 0.7;
-                  const px = Math.round(8 + envelope * harmonic * 38 * liveBoost);
-                  return (
-                    <span
-                      key={`l-${i}`}
-                      className="rt-ptt-bar"
-                      style={{
-                        height: `${Math.min(50, px)}px`,
-                        animationDelay: `${(distFromCenter % 8) * 0.06}s`,
-                      }}
-                    />
-                  );
-                })}
+                e.currentTarget.blur();
+              }}
+              onPointerCancel={() => {
+                pttHeldRef.current = false;
+                setPttHeld(false);
+                if (activeCall) {
+                  notifyMicActivity(false);
+                  syncAudioGains();
+                }
+              }}
+              onLostPointerCapture={() => {
+                if (pttHeldRef.current) {
+                  pttHeldRef.current = false;
+                  setPttHeld(false);
+                  if (activeCall) {
+                    notifyMicActivity(false);
+                    syncAudioGains();
+                  }
+                }
+              }}
+            >
+              <div className="rt-ptt-stage" aria-hidden="true">
+                {/* Left mirrored acoustic wavelength */}
+                <div className="rt-ptt-wing rt-ptt-wing-left">
+                  {Array.from({ length: 18 }, (_, i) => {
+                    const distFromCenter = 17 - i;
+                    const envelope = Math.max(0.22, 1 - distFromCenter / 20);
+                    const harmonic = 0.55 + Math.abs(Math.sin((i + 1) * 0.72) * Math.cos((i + 1) * 0.31)) * 0.45;
+                    const liveBoost = pttHeld ? Math.min(1.35, 0.92 + micLevel * 2.2) : 0.7;
+                    const px = Math.round(8 + envelope * harmonic * 38 * liveBoost);
+                    return (
+                      <span
+                        key={`l-${i}`}
+                        className="rt-ptt-bar"
+                        style={{
+                          height: `${Math.min(50, px)}px`,
+                          animationDelay: `${(distFromCenter % 8) * 0.06}s`,
+                        }}
+                      />
+                    );
+                  })}
+                </div>
+
+                {/* Center studio condenser mic trigger orb */}
+                <div className="rt-ptt-orb-wrap">
+                  <span className="rt-ptt-ring" />
+                  <span className="rt-ptt-ring rt-ptt-ring-2" />
+                  <span className="rt-ptt-orb">
+                    <svg
+                      viewBox="0 0 24 24"
+                      width="24"
+                      height="24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <rect x="9" y="2.5" width="6" height="11" rx="3" />
+                      <path d="M9 6.5h2M13 6.5h2M9 9.5h2M13 9.5h2" strokeOpacity="0.65" />
+                      <path d="M5.5 10.5a6.5 6.5 0 0 0 13 0" />
+                      <path d="M12 17v4M9 21h6" />
+                    </svg>
+                  </span>
+                </div>
+
+                {/* Right mirrored acoustic wavelength */}
+                <div className="rt-ptt-wing rt-ptt-wing-right">
+                  {Array.from({ length: 18 }, (_, i) => {
+                    const distFromCenter = i;
+                    const envelope = Math.max(0.22, 1 - distFromCenter / 20);
+                    const harmonic = 0.55 + Math.abs(Math.sin((i + 2) * 0.72) * Math.cos((i + 1) * 0.29)) * 0.45;
+                    const liveBoost = pttHeld ? Math.min(1.35, 0.92 + micLevel * 2.2) : 0.7;
+                    const px = Math.round(8 + envelope * harmonic * 38 * liveBoost);
+                    return (
+                      <span
+                        key={`r-${i}`}
+                        className="rt-ptt-bar"
+                        style={{
+                          height: `${Math.min(50, px)}px`,
+                          animationDelay: `${(distFromCenter % 8) * 0.06}s`,
+                        }}
+                      />
+                    );
+                  })}
+                </div>
               </div>
 
-              {/* Center studio condenser mic trigger orb */}
-              <div className="rt-ptt-orb-wrap">
-                <span className="rt-ptt-ring" />
-                <span className="rt-ptt-ring rt-ptt-ring-2" />
-                <span className="rt-ptt-orb">
-                  <svg
-                    viewBox="0 0 24 24"
-                    width="24"
-                    height="24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <rect x="9" y="2.5" width="6" height="11" rx="3" />
-                    <path d="M9 6.5h2M13 6.5h2M9 9.5h2M13 9.5h2" strokeOpacity="0.65" />
-                    <path d="M5.5 10.5a6.5 6.5 0 0 0 13 0" />
-                    <path d="M12 17v4M9 21h6" />
-                  </svg>
+              <div className="rt-ptt-meta">
+                <span>
+                  {pttHeld
+                    ? activeCall
+                      ? "Listening — release to transmit"
+                      : "Push-to-talk pressed — start call to transmit"
+                    : activeCall
+                      ? "Press & hold mic wave to talk"
+                      : "Push-to-talk ready · Press & hold"}
+                </span>
+                <span className="rt-ptt-hint">
+                  {pttHeld ? "LIVE TX" : activeCall ? "HOLD SPACE" : "PTT ARMED"}
                 </span>
               </div>
+            </button>
+          ) : (
+            <div
+              className={`rt-figma-wave ${
+                callOnHold
+                  ? "is-hold"
+                  : activeCall || speaking || micSpeechDetected || callerSpeaking || micLevel > 0.04
+                    ? "is-active"
+                    : ""
+              }`}
+              aria-hidden="true"
+            >
+              {Array.from({ length: 45 }, (_, idx) => {
+                const center = 22;
+                const dist = Math.abs(idx - center) / center;
+                const cluster =
+                  0.35 +
+                  0.65 * Math.abs(Math.sin(idx * 0.46 + 0.6)) *
+                  Math.max(0.22, 1 - dist * 0.72);
+                const liveEnergy =
+                  !callOnHold && (speaking || callerSpeaking || micSpeechDetected)
+                    ? Math.min(1.22, 0.9 + micLevel * 1.4)
+                    : !callOnHold && activeCall
+                      ? 0.88
+                      : 0.68;
+                const heightPx = Math.max(8, Math.min(64, Math.round(cluster * 58 * liveEnergy)));
+                return (
+                  <span
+                    key={idx}
+                    className="rt-figma-wave-bar"
+                    style={{
+                      height: `${heightPx}px`,
+                      animationDelay: `${(idx % 9) * 0.075}s`,
+                    }}
+                  />
+                );
+              })}
+            </div>
+          )}
 
-              {/* Right mirrored acoustic wavelength */}
-              <div className="rt-ptt-wing rt-ptt-wing-right">
-                {Array.from({ length: 18 }, (_, i) => {
-                  const distFromCenter = i;
-                  const envelope = Math.max(0.22, 1 - distFromCenter / 20);
-                  const harmonic = 0.55 + Math.abs(Math.sin((i + 2) * 0.72) * Math.cos((i + 1) * 0.29)) * 0.45;
-                  const liveBoost = pttHeld ? Math.min(1.35, 0.92 + micLevel * 2.2) : 0.7;
-                  const px = Math.round(8 + envelope * harmonic * 38 * liveBoost);
-                  return (
-                    <span
-                      key={`r-${i}`}
-                      className="rt-ptt-bar"
-                      style={{
-                        height: `${Math.min(50, px)}px`,
-                        animationDelay: `${(distFromCenter % 8) * 0.06}s`,
-                      }}
-                    />
-                  );
-                })}
+          {/* Live Transcript Card matching Figma reference */}
+          <div className="rt-transcript-box">
+            <div className="rt-transcript-head">
+              <span className="inline-flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-[#6344f5]" />
+                <span>Live Transcript</span>
+              </span>
+              <span className="text-[11.5px] font-medium text-[#6344f5]">
+                {callOnHold
+                  ? "Call on hold"
+                  : activeCall
+                    ? speaking
+                      ? callVoiceMode === "voice-agent"
+                        ? "Agent speaking…"
+                        : "Cloned voice speaking…"
+                      : agentThinking
+                        ? "Thinking…"
+                        : "Listening…"
+                    : "Ready"}
+              </span>
+            </div>
+
+            <div className="rt-transcript-surface">
+              {agentLiveTurns.length > 0 || liveCaption || lastSpokenText ? (
+                <div className="max-h-32 overflow-y-auto space-y-1.5">
+                  {agentLiveTurns.slice(-4).map((turn, idx) => (
+                    <div
+                      key={`${turn.speaker}-${idx}`}
+                      className="flex items-baseline justify-between gap-3 text-[13px] leading-snug"
+                    >
+                      <p className="m-0 text-[#1b1f3b] min-w-0">
+                        <strong className="mr-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#6b6f8c]">
+                          {turn.speaker === "agent"
+                            ? selectedCallAgent?.name || "Agent"
+                            : activeCall?.mode === "local-preview"
+                              ? "You"
+                              : "Caller"}:
+                        </strong>
+                        {turn.text}
+                      </p>
+                      <span className="text-[11px] text-[#8a8ea8] tabular-nums shrink-0">
+                        {formatHms(elapsedSec)}
+                      </span>
+                    </div>
+                  ))}
+                  {liveCaption && (
+                    <div className="flex items-baseline justify-between gap-3 text-[13px] leading-snug text-[#4f5470] italic">
+                      <p className="m-0 min-w-0">“{liveCaption}”</p>
+                      <span className="text-[11px] text-[#8a8ea8] tabular-nums shrink-0">
+                        {formatHms(elapsedSec)}
+                      </span>
+                    </div>
+                  )}
+                  {!liveCaption && agentLiveTurns.length === 0 && lastSpokenText && (
+                    <div className="flex items-baseline justify-between gap-3 text-[13px] leading-snug text-[#1b1f3b]">
+                      <p className="m-0 min-w-0">{lastSpokenText}</p>
+                      <span className="text-[11px] text-[#8a8ea8] tabular-nums shrink-0">
+                        {formatHms(elapsedSec)}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="flex items-baseline justify-between gap-3 text-[13px] text-[#6d718f]">
+                  <p className="m-0">
+                    {activeCall
+                      ? callVoiceMode === "voice-agent"
+                        ? activeCall.mode === "local-preview"
+                          ? "Speak into your microphone or type below to test your AI Agent."
+                          : "Agent is live on the line and listening for the caller."
+                        : "Call connected — speak naturally to stream audio."
+                      : callVoiceMode === "voice-agent"
+                        ? selectedCallAgent?.greeting ||
+                          "Live conversation transcript will appear here once the call connects."
+                        : "Live speech and call captions will appear here during your call."}
+                  </p>
+                  <span className="text-[11px] text-[#9a9eb6] tabular-nums shrink-0">
+                    {formatHms(activeCall?.phase === "connected" ? elapsedSec : 0)}
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Mature 4-Button Circular Call Action Dock (Mute · Keypad · Hold · End Call / Start Call) */}
+          <div className="rt-call-dock" role="group" aria-label="Call controls">
+            {/* 1. Mute */}
+            <div className="rt-dock-item">
+              <button
+                type="button"
+                className={`rt-dock-circle ${micMuted ? "is-on" : ""}`}
+                aria-pressed={micMuted}
+                aria-label={micMuted ? "Unmute microphone" : "Mute microphone"}
+                onClick={() => {
+                  if (activeCall) {
+                    void handleToggleMicSpeak();
+                  } else {
+                    const next = !micMuted;
+                    setMicMuted(next);
+                    micMutedRef.current = next;
+                  }
+                }}
+              >
+                {micMuted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+              </button>
+              <span className="rt-dock-label">{micMuted ? "Unmute" : "Mute"}</span>
+            </div>
+
+            {/* 2. Keypad */}
+            <div className="rt-dock-item">
+              <button
+                type="button"
+                className={`rt-dock-circle ${showKeypadModal ? "is-on" : ""}`}
+                aria-expanded={showKeypadModal}
+                aria-label="Open keypad"
+                onClick={() => setShowKeypadModal(true)}
+              >
+                <Grid3x3 className="w-5 h-5" />
+              </button>
+              <span className="rt-dock-label">Keypad</span>
+            </div>
+
+            {/* 3. Hold */}
+            <div className="rt-dock-item">
+              <button
+                type="button"
+                className={`rt-dock-circle ${callOnHold ? "is-hold-on" : ""}`}
+                disabled={!activeCall}
+                aria-pressed={callOnHold}
+                aria-label={callOnHold ? "Resume call" : "Hold call"}
+                onClick={() => void handleToggleCallHold()}
+              >
+                {callOnHold ? <Play className="w-5 h-5" /> : <Pause className="w-5 h-5" />}
+              </button>
+              <span className="rt-dock-label">{callOnHold ? "Resume" : "Hold"}</span>
+            </div>
+
+            {/* 4. End Call (red circle when active) / Start Call (indigo circle when idle) */}
+            <div className="rt-dock-item">
+              {activeCall ? (
+                <button
+                  type="button"
+                  className="rt-dock-circle is-end"
+                  aria-label="End call"
+                  onClick={() => void handleEndCall()}
+                >
+                  <PhoneOff className="w-5 h-5" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="rt-dock-circle is-start"
+                  disabled={calling || (callVoiceMode === "voice-agent" && !selectedCallAgent)}
+                  aria-label="Start call"
+                  onClick={() => void handleStartCall()}
+                >
+                  <Phone className="w-5 h-5" />
+                </button>
+              )}
+              <span className="rt-dock-label">
+                {activeCall
+                  ? "End Call"
+                  : calling
+                    ? "Starting…"
+                    : previewOnly
+                      ? "Test Call"
+                      : "Start Call"}
+              </span>
+            </div>
+          </div>
+
+          {/* Subtle centered status cue directly under dock — matching Figma "✦ AI is listening..." */}
+          <div className="rt-dock-status" role="status">
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>
+              {errorMsg
+                ? errorMsg
+                : callOnHold
+                  ? "Call is on hold…"
+                  : activeCall
+                    ? callVoiceMode === "voice-agent"
+                      ? agentTransferred
+                        ? "Transferred to live specialist"
+                        : agentTakenOver
+                          ? "Human operator live on call"
+                          : speaking
+                            ? `${selectedCallAgent?.name || "AI"} is speaking…`
+                            : agentThinking
+                              ? "AI is thinking…"
+                              : "AI is listening…"
+                      : callVoiceMode === "normal"
+                        ? micMuted
+                          ? "Microphone muted"
+                          : "Direct voice active"
+                        : speaking
+                          ? "Cloned voice transmitting…"
+                          : "Cloned voice ready"
+                    : callStatusMessage ||
+                      (callVoiceMode === "voice-agent"
+                        ? "Select a recipient or tap Start Call to launch AI Agent"
+                        : "Enter a number and tap Start Call")}
+            </span>
+          </div>
+        </div>
+
+        {/* AI Agent Live Escalation Bar — STRICTLY AI Agent mode ONLY */}
+        {callVoiceMode === "voice-agent" && activeCall && (
+          <div className="mb-4 rounded-[14px] border border-[#140f45]/12 bg-white px-3.5 py-2.5 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11.5px] font-semibold text-[#140f45]">
+                AI Agent Live Escalation
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={agentTakenOver || agentTransferred}
+                  onClick={handleAgentTakeOverLive}
+                  className={`rt-btn rt-btn-sm ${agentTakenOver ? "rt-btn-lime" : ""} disabled:opacity-60`}
+                >
+                  {agentTakenOver ? "Human Live (Active)" : "Take Over Live"}
+                </button>
+                {activeCall.mode === "pstn" && (
+                  <button
+                    type="button"
+                    disabled={agentTransferred || transferringAgentCall}
+                    onClick={() => {
+                      setAgentTransferPhoneInput(
+                        (prev) => prev || selectedCallAgent?.transferPhone || "",
+                      );
+                      setShowAgentTransferBox((v) => !v);
+                    }}
+                    className="rt-btn rt-btn-primary rt-btn-sm disabled:opacity-60"
+                  >
+                    {agentTransferred ? "Transferred to Human" : "Transfer to Real Caller"}
+                  </button>
+                )}
               </div>
             </div>
 
-            <div className="rt-ptt-meta">
-              <span>
-                {pttHeld
-                  ? activeCall
-                    ? "Listening — release to transmit"
-                    : "Push-to-talk pressed — start call to transmit"
-                  : activeCall
-                    ? "Press & hold mic wave to talk"
-                    : "Push-to-talk ready · Press & hold"}
-              </span>
-              <span className="rt-ptt-hint">
-                {pttHeld ? "LIVE TX" : activeCall ? "HOLD SPACE" : "PTT ARMED"}
-              </span>
-            </div>
-          </button>
-        ) : (
-          <AcousticWaveBar
-            live={Boolean(activeCall) || speaking || micSpeechDetected || callerSpeaking}
-            bars={48}
-          />
+            {showAgentTransferBox && activeCall.mode === "pstn" && !agentTransferred && (
+              <form
+                onSubmit={handleAgentTransferToHuman}
+                className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-[#e8e9f1]"
+              >
+                <input
+                  type="tel"
+                  value={agentTransferPhoneInput}
+                  onChange={(e) => setAgentTransferPhoneInput(e.target.value)}
+                  placeholder="Specialist phone (+14155550199)"
+                  className="rt-input flex-1 min-w-[180px]"
+                />
+                <button
+                  type="submit"
+                  disabled={transferringAgentCall || !agentTransferPhoneInput.trim()}
+                  className="rt-btn rt-btn-primary rt-btn-sm disabled:opacity-55"
+                >
+                  {transferringAgentCall ? "Transferring..." : "Confirm Transfer"}
+                </button>
+              </form>
+            )}
+
+            {agentEscalationNotice && (
+              <p className="m-0 text-[11px] font-medium text-[#5b3df5]">
+                {agentEscalationNotice}
+              </p>
+            )}
+          </div>
         )}
 
+        {/* Recipient & Call Setup Fields */}
         <label className="block mb-3">
           <span className="rt-field-label">Quick-pick contact</span>
           <select
@@ -5096,7 +5720,7 @@ export function DialerPanel({
         )}
 
         {callVoiceMode !== "normal" && (
-          <label className="block mb-3">
+          <label className="block mb-1">
             <span className="rt-field-label">
               {callVoiceMode === "voice-agent" ? "Opening greeting" : "Opening line (optional)"}
             </span>
@@ -5119,125 +5743,17 @@ export function DialerPanel({
             />
           </label>
         )}
-
-        <details
-          className="rt-details"
-          open={showKeypad}
-          onToggle={(e) => setShowKeypad((e.currentTarget as HTMLDetailsElement).open)}
-        >
-          <summary>
-            Keypad{dtmfSentHistory ? ` · Sent ${dtmfSentHistory}` : ""}
-          </summary>
-          <div className="rt-keys">
-            {KEYPAD_KEYS.map((k) => (
-              <button
-                key={k.digit}
-                type="button"
-                disabled={sendingDtmf}
-                onClick={() => void handlePressKeypadKey(k.digit)}
-              >
-                {k.digit}
-              </button>
-            ))}
-          </div>
-          <button
-            type="button"
-            className="rt-btn"
-            disabled={!toPhone || Boolean(activeCall)}
-            onClick={() => setToPhone((prev) => prev.slice(0, -1))}
-          >
-            Delete last digit
-          </button>
-        </details>
-
-        {activeCall && (callVoiceMode === "voice-agent" || agentLiveTurns.length > 0 || liveCaption) && (
-          <div className="mb-3 rounded-[16px] border border-[rgba(15,23,42,.08)] bg-white/85 p-3 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold uppercase tracking-wide text-[#5b667a]">
-                {callVoiceMode === "voice-agent"
-                  ? `${selectedCallAgent?.name || "AI Agent"} live transcript`
-                  : "Live speech"}
-              </span>
-              <span className="text-[11px] font-medium text-[#0e9f76]">
-                {speaking
-                  ? "Agent speaking…"
-                  : agentThinking
-                    ? "Thinking…"
-                    : activeCall.mode === "local-preview"
-                      ? "Listening to your mic"
-                      : "Listening to caller"}
-              </span>
-            </div>
-            <div className="max-h-36 overflow-y-auto space-y-1.5 text-[12.5px] leading-snug">
-              {agentLiveTurns.slice(-6).map((turn, idx) => (
-                <div
-                  key={`${turn.speaker}-${idx}`}
-                  className={
-                    turn.speaker === "agent"
-                      ? "rounded-[10px] bg-[rgba(14,159,118,.08)] px-2.5 py-1.5 text-[#0f172a]"
-                      : "rounded-[10px] bg-[rgba(15,23,42,.04)] px-2.5 py-1.5 text-[#334155]"
-                  }
-                >
-                  <strong className="mr-1.5 text-[11px] uppercase tracking-wide text-[#5b667a]">
-                    {turn.speaker === "agent" ? selectedCallAgent?.name || "Agent" : activeCall.mode === "local-preview" ? "You (Caller)" : "Caller"}:
-                  </strong>
-                  <span>{turn.text}</span>
-                </div>
-              ))}
-              {liveCaption && (
-                <div className="rounded-[10px] border border-dashed border-[rgba(14,159,118,.35)] bg-white px-2.5 py-1.5 text-[#5b667a] italic">
-                  Hearing: {liveCaption}
-                </div>
-              )}
-              {agentLiveTurns.length === 0 && !liveCaption && (
-                <p className="text-[12px] text-[#64748b] m-0">
-                  {activeCall.mode === "local-preview"
-                    ? "Speak into your microphone (or type below) to test your AI Agent."
-                    : "Agent is live on the line and listening for the caller."}
-                </p>
-              )}
-            </div>
-          </div>
-        )}
-
-        <div className="rt-bar">
-          {activeCall ? (
-            <button
-              type="button"
-              className="rt-btn rt-btn-primary"
-              onClick={() => void handleEndCall()}
-            >
-              End call
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="rt-btn rt-btn-primary"
-              disabled={calling || (callVoiceMode === "voice-agent" && !selectedCallAgent)}
-              onClick={() => void handleStartCall()}
-            >
-              {calling
-                ? "Starting..."
-                : callVoiceMode === "normal"
-                  ? previewOnly
-                    ? "Test microphone"
-                    : "Start normal call"
-                  : callVoiceMode === "voice-agent"
-                    ? previewOnly
-                      ? "Test AI Agent"
-                      : "Launch AI Agent call"
-                    : "Start call"}
-            </button>
-          )}
-
-          <span className="rt-m" role="status">
-            {callStatusMessage}
-          </span>
-        </div>
       </section>
 
-      {/* 3. Voice and audio — exact HTML .card.s5 */}
-      <section className="rt-card rt-s5">
+      {/* 3A. Desktop Right Side Panel: STRICTLY AI Agent mode ONLY — Book Appointment + Auto-populated Contact */}
+      {callVoiceMode === "voice-agent" && (
+        <aside className="rt-card rt-s5 rt-desktop-only-card">
+          {renderAgentBookingContent()}
+        </aside>
+      )}
+
+      {/* 3B. Voice and audio settings — sits beside stage in Cloned/Normal modes, or cleanly full-width below in AI Agent mode */}
+      <section className={`rt-card ${callVoiceMode === "voice-agent" ? "rt-s12" : "rt-s5"}`}>
         <h3>Voice and audio</h3>
 
         <div className="rt-g">
@@ -5821,6 +6337,79 @@ export function DialerPanel({
           </div>
         )}
       </section>
+
+      {/* ResponsiveModal: AI Agent Book Appointment (Bottom Sheet on mobile, Dialog on desktop) — STRICTLY AI Agent mode ONLY */}
+      {callVoiceMode === "voice-agent" && (
+        <ResponsiveModal
+          open={showBookingModal}
+          onClose={() => setShowBookingModal(false)}
+          title="Book Appointment"
+          subtitle="Schedule a follow-up time during or before an AI Agent call"
+          size="sm"
+        >
+          {renderAgentBookingContent()}
+        </ResponsiveModal>
+      )}
+
+      {/* ResponsiveModal: DTMF Dial Keypad (Bottom Sheet on mobile, Dialog on desktop) */}
+      <ResponsiveModal
+        open={showKeypadModal}
+        onClose={() => setShowKeypadModal(false)}
+        title="Dial Keypad"
+        subtitle={
+          activeCall
+            ? dtmfSentHistory
+              ? `Live call tones · Sent ${dtmfSentHistory}`
+              : "Tap keys to send live DTMF tones"
+            : formatPhonePretty(toPhone) || "Enter a phone number"
+        }
+        size="sm"
+      >
+        <div className="space-y-3">
+          <div className="rounded-[14px] bg-[#f5f6fc] border border-[#140f45]/8 px-4 py-3 text-center">
+            <p className="m-0 text-[20px] font-bold tracking-tight text-[#141133] tabular-nums min-h-[28px]">
+              {activeCall
+                ? dtmfSentHistory || "—"
+                : formatPhonePretty(toPhone) || "Enter digits"}
+            </p>
+          </div>
+          <div className="rt-keys">
+            {KEYPAD_KEYS.map((k) => (
+              <button
+                key={k.digit}
+                type="button"
+                disabled={sendingDtmf}
+                onClick={() => void handlePressKeypadKey(k.digit)}
+              >
+                <span className="block text-[18px] font-bold leading-none">{k.digit}</span>
+                {k.sub && (
+                  <span className="block text-[9.5px] font-semibold tracking-widest text-[#7c809c] mt-0.5">
+                    {k.sub}
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <button
+              type="button"
+              className="rt-btn flex-1 justify-center"
+              disabled={!toPhone || Boolean(activeCall)}
+              onClick={() => setToPhone((prev) => prev.slice(0, -1))}
+            >
+              <Delete className="w-4 h-4" />
+              Delete digit
+            </button>
+            <button
+              type="button"
+              className="rt-btn rt-btn-primary flex-1 justify-center"
+              onClick={() => setShowKeypadModal(false)}
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      </ResponsiveModal>
     </div>
   );
 }

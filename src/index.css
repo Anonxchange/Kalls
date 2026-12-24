@@ -5216,5 +5216,510 @@ html {
   flex-shrink: 0;
 }
 
+/* ==========================================================================
+   Mature Figma-Grade Dialer: Live Call Stage, 4-Button Circular Dock,
+   and Agent-Only Book Appointment + Auto-Populated Contact Card
+   ========================================================================== */
+.rt-call-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 22px 22px 20px;
+  border-radius: 22px;
+  background: linear-gradient(180deg, #ffffff 0%, #f8f7ff 100%);
+  border: 1px solid rgba(99, 68, 245, 0.12);
+  box-shadow: 0 14px 36px -24px rgba(20, 15, 69, 0.22);
+}
+
+.rt-live-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #eeecff;
+  color: #5b3df5;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.rt-live-badge.is-hold {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.rt-live-badge.is-idle {
+  background: rgba(20, 15, 69, 0.05);
+  color: #5b6080;
+}
+
+.rt-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.rt-live-badge.is-live .rt-live-dot {
+  animation: rt-live-dot-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes rt-live-dot-pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.4;
+    transform: scale(0.75);
+  }
+}
+
+.rt-stage-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.rt-stage-title {
+  margin: 0;
+  font-family: var(--rt-font-display, 'Manrope', sans-serif);
+  font-size: clamp(20px, 2.2vw, 25px);
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.18;
+  color: #141133;
+}
+
+.rt-stage-phone {
+  margin: 4px 0 0;
+  font-size: 14px;
+  font-weight: 500;
+  color: #636782;
+  font-variant-numeric: tabular-nums;
+}
+
+.rt-stage-avatar-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.rt-stage-avatar {
+  width: 60px;
+  height: 60px;
+  border-radius: 50%;
+  background: linear-gradient(145deg, #ece8ff 0%, #e1dcff 100%);
+  border: 1px solid rgba(99, 68, 245, 0.16);
+  color: #5b3df5;
+  display: grid;
+  place-items: center;
+  font-family: var(--rt-font-display, 'Manrope', sans-serif);
+  font-size: 18px;
+  font-weight: 700;
+  overflow: hidden;
+}
+
+.rt-stage-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 20%;
+}
+
+.rt-stage-timer {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #464a66;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
+/* Symmetrical purple Figma-grade acoustic waveform */
+.rt-figma-wave {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3.5px;
+  height: 78px;
+  padding: 6px 8px;
+  overflow: hidden;
+}
+
+.rt-figma-wave-bar {
+  width: 3px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #9f8aff 0%, #6344f5 50%, #9f8aff 100%);
+  opacity: 0.48;
+  transform-origin: center;
+  transition: height 140ms ease, opacity 180ms ease;
+}
+
+.rt-figma-wave.is-active .rt-figma-wave-bar {
+  opacity: 0.94;
+  animation: rt-figma-wave-beat 0.85s ease-in-out infinite alternate;
+}
+
+.rt-figma-wave.is-hold .rt-figma-wave-bar {
+  opacity: 0.25;
+  animation: none;
+}
+
+@keyframes rt-figma-wave-beat {
+  0% {
+    transform: scaleY(0.42);
+  }
+  100% {
+    transform: scaleY(1.08);
+  }
+}
+
+/* Live Transcript card inside stage */
+.rt-transcript-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rt-transcript-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #484c6b;
+}
+
+.rt-transcript-surface {
+  border-radius: 16px;
+  background: #f5f6fc;
+  border: 1px solid rgba(20, 15, 69, 0.06);
+  padding: 13px 15px;
+  min-height: 58px;
+}
+
+/* Mature 4-button circular call action dock (Mute · Keypad · Hold · End Call) */
+.rt-call-dock {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: clamp(14px, 3vw, 28px);
+  padding-top: 6px;
+}
+
+.rt-dock-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  min-width: 58px;
+}
+
+.rt-dock-circle {
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  border: 1px solid rgba(20, 15, 69, 0.08);
+  background: #f1f2f8;
+  color: #343852;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease,
+    transform 120ms ease, box-shadow 150ms ease;
+}
+
+.rt-dock-circle:hover:not(:disabled) {
+  background: #e7e9f5;
+  border-color: rgba(91, 61, 245, 0.24);
+  color: #140f45;
+  transform: translateY(-1px);
+}
+
+.rt-dock-circle:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.rt-dock-circle:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.rt-dock-circle.is-on {
+  background: #eeecff;
+  border-color: rgba(99, 68, 245, 0.36);
+  color: #5b3df5;
+  box-shadow: 0 6px 16px -8px rgba(91, 61, 245, 0.45);
+}
+
+.rt-dock-circle.is-hold-on {
+  background: #fef3c7;
+  border-color: rgba(217, 119, 6, 0.36);
+  color: #b45309;
+}
+
+.rt-dock-circle.is-end {
+  border-color: #ef4444;
+  background: #ef4444;
+  color: #ffffff;
+  box-shadow: 0 12px 24px -8px rgba(239, 68, 68, 0.55);
+}
+
+.rt-dock-circle.is-end:hover:not(:disabled) {
+  background: #dc2626;
+  border-color: #dc2626;
+  color: #ffffff;
+}
+
+.rt-dock-circle.is-start {
+  border-color: #5b3df5;
+  background: #5b3df5;
+  color: #ffffff;
+  box-shadow: 0 12px 24px -8px rgba(91, 61, 245, 0.52);
+}
+
+.rt-dock-circle.is-start:hover:not(:disabled) {
+  background: #4c2ee8;
+  border-color: #4c2ee8;
+  color: #ffffff;
+}
+
+.rt-dock-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #4f5470;
+  line-height: 1.2;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.rt-dock-status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  font-size: 12px;
+  font-weight: 600;
+  color: #5b3df5;
+  margin-top: -2px;
+}
+
+/* Agent-Only Book Appointment + Auto-populated Contact Card */
+.rt-appt-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.rt-appt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.rt-appt-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: #6344f5;
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-shadow: 0 8px 18px -8px rgba(99, 68, 245, 0.55);
+}
+
+.rt-appt-days {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+  padding: 6px 0 4px;
+}
+
+.rt-appt-day {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 4px;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  border-radius: 12px;
+  transition: background-color 140ms ease;
+}
+
+.rt-appt-day:hover {
+  background: rgba(99, 68, 245, 0.05);
+}
+
+.rt-appt-day-wk {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #8488a3;
+}
+
+.rt-appt-day-num {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 14px;
+  font-weight: 700;
+  color: #1c1942;
+  font-variant-numeric: tabular-nums;
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.rt-appt-day.is-selected .rt-appt-day-wk {
+  color: #5b3df5;
+}
+
+.rt-appt-day.is-selected .rt-appt-day-num {
+  background: #6344f5;
+  color: #ffffff;
+  box-shadow: 0 8px 18px -6px rgba(99, 68, 245, 0.58);
+}
+
+.rt-appt-day-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: transparent;
+}
+
+.rt-appt-day.is-selected .rt-appt-day-dot {
+  background: #6344f5;
+}
+
+.rt-appt-slots {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.rt-appt-slot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 54px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid rgba(20, 15, 69, 0.08);
+  background: #f6f7fc;
+  color: #1f2240;
+  font-size: 13.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease,
+    box-shadow 150ms ease, transform 120ms ease;
+}
+
+.rt-appt-slot:hover {
+  border-color: rgba(99, 68, 245, 0.34);
+  background: #ffffff;
+}
+
+.rt-appt-slot.is-selected {
+  border-color: #6344f5;
+  background: linear-gradient(135deg, #6344f5 0%, #7a52ff 100%);
+  color: #ffffff;
+  box-shadow: 0 12px 24px -10px rgba(99, 68, 245, 0.62);
+}
+
+.rt-appt-slot-sub {
+  font-size: 10.5px;
+  font-weight: 500;
+  opacity: 0.9;
+}
+
+.rt-auto-contact {
+  margin-top: 4px;
+  padding-top: 16px;
+  border-top: 1px solid rgba(20, 15, 69, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.rt-auto-contact-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: #f6f7fc;
+  border: 1px solid rgba(20, 15, 69, 0.06);
+}
+
+.rt-auto-contact-av {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: #e9e5ff;
+  color: #5b3df5;
+  font-family: var(--rt-font-display, 'Manrope', sans-serif);
+  font-size: 14px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+@media (max-width: 640px) {
+  .rt-call-stage {
+    padding: 16px 15px 16px;
+    gap: 14px;
+  }
+
+  .rt-stage-avatar {
+    width: 52px;
+    height: 52px;
+  }
+
+  .rt-dock-circle {
+    width: 50px;
+    height: 50px;
+  }
+
+  .rt-call-dock {
+    gap: 14px;
+  }
+}
+
+@media (max-width: 1100px) {
+  .rt-grid > .rt-card.rt-desktop-only-card {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rt-figma-wave.is-active .rt-figma-wave-bar,
+  .rt-live-badge.is-live .rt-live-dot {
+    animation: none;
+  }
+}
+
+
+
 
 
