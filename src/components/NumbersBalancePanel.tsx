@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { PhoneCall, Wallet } from 'lucide-react';
 import type {
   AvailablePhoneNumber,
   BillingRateCard,
@@ -16,6 +17,7 @@ import type {
 import { readJsonResponse } from '../utils/http';
 import { formatCallServerLabel } from '../utils/serverLabels';
 import { getPersonInitials } from './DashboardIcons';
+import { ResponsiveModal } from './ResponsiveModal';
 
 interface NumbersBalancePanelProps {
   isOwner: boolean;
@@ -268,9 +270,12 @@ export function NumbersBalancePanel({
     }
   };
 
+  const [showTopupModal, setShowTopupModal] = useState(false);
+  const [showBuyModal, setShowBuyModal] = useState(false);
+
   return (
     <div className="rt-grid">
-      {/* 1. Top KPI strip — exact HTML .card.strip.s12 */}
+      {/* 1. Top KPI strip */}
       <div className="rt-card rt-strip rt-s12">
         <div>
           <small>Available credit</small>
@@ -293,24 +298,72 @@ export function NumbersBalancePanel({
       </div>
 
       {(statusMsg || errorMsg) && (
-        <div className="rt-s12">
+        <div className="rt-card rt-s12 flex items-center justify-between gap-3 py-3!">
           <p
-            className={`text-xs font-medium ${errorMsg ? 'text-rose-700' : 'text-emerald-700'}`}
+            className={`text-xs font-semibold ${errorMsg ? 'text-rose-700' : 'text-emerald-700'}`}
             role="status"
           >
             {errorMsg || statusMsg}
           </p>
+          <button
+            type="button"
+            onClick={() => {
+              setStatusMsg('');
+              setErrorMsg('');
+            }}
+            className="rt-btn rt-btn-sm shrink-0"
+          >
+            Dismiss
+          </button>
         </div>
       )}
 
-      {/* 2. My dedicated phone numbers — exact HTML .card.s8 */}
-      <section className="rt-card rt-s8">
-        <h3>My dedicated phone numbers</h3>
+      {/* 2. My dedicated phone numbers */}
+      <section className="rt-card rt-s12">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+          <div>
+            <h3 className="!mb-0">My dedicated phone numbers ({activeOwnedNumbers.length})</h3>
+            <p className="text-xs text-[#62678a] mt-0.5">
+              {wallet?.topupRequested
+                ? `Top-up pending: ${formatUsd(wallet.topupRequestedAmountCents || 2000)}${wallet.topupRequestedAt ? ` · ${formatTimestamp(wallet.topupRequestedAt)}` : ''}`
+                : 'Manage active voice/SMS lines or purchase additional numbers.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className="rt-btn rt-btn-sm"
+              onClick={() => setShowTopupModal(true)}
+            >
+              <Wallet className="w-3.5 h-3.5 text-[#5b3df5]" />
+              {wallet?.topupRequested ? 'Top-up pending' : 'Request top-up'}
+            </button>
+            <button
+              type="button"
+              className="rt-btn rt-btn-primary rt-btn-sm"
+              onClick={() => setShowBuyModal(true)}
+            >
+              <PhoneCall className="w-3.5 h-3.5" />
+              Buy phone number
+            </button>
+          </div>
+        </div>
 
         {activeOwnedNumbers.length === 0 ? (
-          <p className="rt-m">
-            You have not bought a phone number yet. Search live inventory below to purchase your line.
-          </p>
+          <div className="rounded-2xl border border-dashed border-[#140f45]/14 bg-[#f8f8fd]/80 p-5 text-center space-y-2">
+            <p className="text-xs font-semibold text-[#140f45]">No phone number yet</p>
+            <p className="rt-m !mb-0">
+              Search live carrier inventory to buy your dedicated voice and SMS line.
+            </p>
+            <button
+              type="button"
+              className="rt-btn rt-btn-primary rt-btn-sm mt-1"
+              onClick={() => setShowBuyModal(true)}
+            >
+              <PhoneCall className="w-3.5 h-3.5" />
+              Search available numbers
+            </button>
+          </div>
         ) : (
           <div>
             {activeOwnedNumbers.map((num, idx) => {
@@ -361,81 +414,40 @@ export function NumbersBalancePanel({
         )}
       </section>
 
-      {/* 3. Request a balance top-up — exact HTML .card.s4 */}
-      <section className="rt-card rt-s4">
-        <h3>Request a balance top-up</h3>
-
-        <form onSubmit={handleSubmitTopupRequest} className="space-y-3">
-          <label className="block">
-            <span className="rt-field-label">Amount (USD)</span>
-            <input
-              type="number"
-              min={1}
-              step="1"
-              className="rt-input"
-              value={topupAmountUsd}
-              onChange={(e) => setTopupAmountUsd(e.target.value)}
-              placeholder="20"
-            />
-          </label>
-
-          <label className="block">
-            <span className="rt-field-label">Note</span>
-            <input
-              type="text"
-              className="rt-input"
-              value={topupNote}
-              onChange={(e) => setTopupNote(e.target.value)}
-              placeholder="Optional"
-            />
-          </label>
-
-          <button type="submit" className="rt-btn rt-btn-primary" disabled={submittingTopupRequest}>
-            {submittingTopupRequest ? 'Sending...' : 'Send request'}
-          </button>
-        </form>
-
-        <div className="mt-4">
-          <div className="rt-row rt-row-first">
-            <span className="rt-av">TU</span>
-            <div className="rt-row-who">
-              <b>Top-up status</b>
-              <small>
-                {wallet?.topupRequested
-                  ? `${formatUsd(wallet.topupRequestedAmountCents || 2000)}${wallet.topupRequestedAt ? `, ${formatTimestamp(wallet.topupRequestedAt)}` : ''}`
-                  : 'No pending request'}
-              </small>
-            </div>
-            <span className={wallet?.topupRequested ? 'rt-tag rt-tag-warn' : 'rt-tag'}>
-              {wallet?.topupRequested ? 'Pending' : 'Ready'}
-            </span>
-          </div>
-        </div>
-      </section>
-
-      {/* 4. Balance alerts and history — exact HTML .card.s8 */}
-      <section className="rt-card rt-s8">
+      {/* 3. Balance alerts and history */}
+      <section className="rt-card rt-s12">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
           <h3 className="!mb-0">Balance alerts and history</h3>
-          <div className="rt-tabs">
-            <button
-              type="button"
-              className={historyTab === 'history' ? 'on' : ''}
-              onClick={() => setHistoryTab('history')}
-            >
-              History
-            </button>
-            <button
-              type="button"
-              className={historyTab === 'alerts' ? 'on' : ''}
-              onClick={() => setHistoryTab('alerts')}
-            >
-              Alerts{unreadNotifications.length ? ` (${unreadNotifications.length})` : ''}
-            </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="rt-tabs">
+              <button
+                type="button"
+                className={historyTab === 'history' ? 'on' : ''}
+                onClick={() => setHistoryTab('history')}
+              >
+                History
+              </button>
+              <button
+                type="button"
+                className={historyTab === 'alerts' ? 'on' : ''}
+                onClick={() => setHistoryTab('alerts')}
+              >
+                Alerts{unreadNotifications.length ? ` (${unreadNotifications.length})` : ''}
+              </button>
+            </div>
+            {unreadNotifications.length > 0 && (
+              <button
+                type="button"
+                className="rt-btn rt-btn-sm"
+                onClick={() => void onMarkNotificationsRead()}
+              >
+                Mark all read
+              </button>
+            )}
           </div>
         </div>
 
-        <div className="mb-3 max-h-[340px] overflow-y-auto">
+        <div className="max-h-[380px] overflow-y-auto">
           {historyTab === 'history' ? (
             usageLedger.length === 0 ? (
               <p className="rt-m">No balance transactions recorded yet.</p>
@@ -480,32 +492,91 @@ export function NumbersBalancePanel({
             ))
           )}
         </div>
-
-        <div className="mt-auto pt-2">
-          <button
-            type="button"
-            className="rt-btn"
-            disabled={unreadNotifications.length === 0}
-            onClick={() => void onMarkNotificationsRead()}
-          >
-            Mark all read
-          </button>
-        </div>
       </section>
 
-      {/* 5. Buy your own number — exact HTML .card.s4 */}
-      <section className="rt-card rt-s4">
-        <h3>Buy your own number</h3>
-
-        <div className="space-y-3">
+      {/* Request Top-Up Modal */}
+      <ResponsiveModal
+        open={showTopupModal}
+        onClose={() => setShowTopupModal(false)}
+        size="sm"
+        title="Request a balance top-up"
+        subtitle="Add prepaid voice, SMS, and AI calling credit to your workspace."
+      >
+        <form
+          onSubmit={async (e) => {
+            await handleSubmitTopupRequest(e);
+            setShowTopupModal(false);
+          }}
+          className="space-y-3"
+        >
           <label className="block">
-            <span className="rt-field-label">Provider</span>
-            <select className="rt-input" value={carrier} disabled>
-              <option value="signalwire">SignalWire</option>
-            </select>
+            <span className="rt-field-label">Amount (USD)</span>
+            <input
+              type="number"
+              min={1}
+              step="1"
+              className="rt-input"
+              value={topupAmountUsd}
+              onChange={(e) => setTopupAmountUsd(e.target.value)}
+              placeholder="20"
+              autoFocus
+            />
           </label>
 
-          <div className="rt-g">
+          <label className="block">
+            <span className="rt-field-label">Note</span>
+            <input
+              type="text"
+              className="rt-input"
+              value={topupNote}
+              onChange={(e) => setTopupNote(e.target.value)}
+              placeholder="Optional"
+            />
+          </label>
+
+          <div className="rounded-xl border border-[#140f45]/8 bg-[#f8f8fd] px-3 py-2.5 flex items-center justify-between gap-2 text-xs">
+            <span className="text-[#62678a]">Current status</span>
+            <span className={wallet?.topupRequested ? 'rt-tag rt-tag-warn' : 'rt-tag'}>
+              {wallet?.topupRequested ? 'Pending review' : 'Ready'}
+            </span>
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#140f45]/8">
+            <button
+              type="button"
+              className="rt-btn rt-btn-sm"
+              onClick={() => setShowTopupModal(false)}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="rt-btn rt-btn-primary rt-btn-sm"
+              disabled={submittingTopupRequest}
+            >
+              {submittingTopupRequest ? 'Sending...' : 'Send request'}
+            </button>
+          </div>
+        </form>
+      </ResponsiveModal>
+
+      {/* Buy Phone Number Modal */}
+      <ResponsiveModal
+        open={showBuyModal}
+        onClose={() => setShowBuyModal(false)}
+        size="lg"
+        title="Buy a dedicated phone number"
+        subtitle="Search live SignalWire carrier inventory for local or toll-free voice & SMS lines."
+      >
+        <div className="space-y-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <label className="block">
+              <span className="rt-field-label">Provider</span>
+              <select className="rt-input" value={carrier} disabled>
+                <option value="signalwire">SignalWire</option>
+              </select>
+            </label>
+
             <label className="block">
               <span className="rt-field-label">Country</span>
               <select
@@ -539,9 +610,7 @@ export function NumbersBalancePanel({
                 <option value="tollfree">Toll-Free</option>
               </select>
             </label>
-          </div>
 
-          <div className="rt-g">
             <label className="block">
               <span className="rt-field-label">Area code</span>
               <input
@@ -552,8 +621,10 @@ export function NumbersBalancePanel({
                 placeholder={country === 'GB' ? '20' : country === 'AU' ? '2' : '415'}
               />
             </label>
+          </div>
 
-            <label className="block">
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="block flex-1 min-w-[160px]">
               <span className="rt-field-label">{supportsStateRegion ? 'State' : 'Contains'}</span>
               {supportsStateRegion ? (
                 <input
@@ -561,7 +632,9 @@ export function NumbersBalancePanel({
                   className="rt-input"
                   value={regionFilter}
                   onChange={(e) =>
-                    setRegionFilter(e.target.value.replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 2))
+                    setRegionFilter(
+                      e.target.value.replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 2),
+                    )
                   }
                   placeholder="NY, TX"
                 />
@@ -575,48 +648,51 @@ export function NumbersBalancePanel({
                 />
               )}
             </label>
+
+            <button
+              type="button"
+              className="rt-btn rt-btn-primary"
+              disabled={searchingNumbers}
+              onClick={() => void handleSearchNumbers()}
+            >
+              {searchingNumbers ? 'Searching...' : 'Search numbers'}
+            </button>
           </div>
 
-          <button
-            type="button"
-            className="rt-btn rt-btn-primary"
-            disabled={searchingNumbers}
-            onClick={() => void handleSearchNumbers()}
-          >
-            {searchingNumbers ? 'Searching...' : 'Search numbers'}
-          </button>
-        </div>
+          {errorMsg && <p className="text-xs font-medium text-rose-700">{errorMsg}</p>}
+          {statusMsg && <p className="text-xs font-medium text-emerald-700">{statusMsg}</p>}
 
-        {searchResults.length > 0 && (
-          <div className="mt-4 max-h-[260px] overflow-y-auto">
-            {searchResults.map((item, idx) => {
-              const canAfford = hasToppedUp && walletBalanceCents >= item.monthlyCostCents;
-              return (
-                <div key={item.phoneNumber} className={idx === 0 ? 'rt-row rt-row-first' : 'rt-row'}>
-                  <div className="rt-row-who">
-                    <b>{item.phoneNumber}</b>
-                    <small>
-                      {item.region} · {formatUsd(item.monthlyCostCents)}/mo
-                    </small>
+          {searchResults.length > 0 && (
+            <div className="pt-2 border-t border-[#140f45]/8 max-h-[300px] overflow-y-auto">
+              {searchResults.map((item, idx) => {
+                const canAfford = hasToppedUp && walletBalanceCents >= item.monthlyCostCents;
+                return (
+                  <div key={item.phoneNumber} className={idx === 0 ? 'rt-row rt-row-first' : 'rt-row'}>
+                    <div className="rt-row-who">
+                      <b>{item.phoneNumber}</b>
+                      <small>
+                        {item.region} · {formatUsd(item.monthlyCostCents)}/mo
+                      </small>
+                    </div>
+                    <button
+                      type="button"
+                      className="rt-btn rt-btn-sm rt-btn-primary"
+                      disabled={!canAfford || buyingPhone === item.phoneNumber}
+                      onClick={() => void handlePurchase(item)}
+                    >
+                      {buyingPhone === item.phoneNumber
+                        ? 'Buying...'
+                        : !hasToppedUp
+                          ? 'Top up first'
+                          : 'Buy'}
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    className="rt-btn rt-btn-sm rt-btn-primary"
-                    disabled={!canAfford || buyingPhone === item.phoneNumber}
-                    onClick={() => void handlePurchase(item)}
-                  >
-                    {buyingPhone === item.phoneNumber
-                      ? 'Buying...'
-                      : !hasToppedUp
-                        ? 'Top up first'
-                        : 'Buy'}
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </ResponsiveModal>
     </div>
   );
 }

@@ -1,6 +1,8 @@
 import { useState } from 'react';
+import { UserPlus } from 'lucide-react';
 import type { StaffInvite, WorkspaceMember } from '../types';
 import { getContactPortraitUrl, getPersonInitials } from './DashboardIcons';
+import { ResponsiveModal } from './ResponsiveModal';
 
 interface StaffPanelProps {
   isOwner: boolean;
@@ -27,6 +29,7 @@ export function StaffPanel({
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
   const [copiedId, setCopiedId] = useState('');
+  const [showInviteModal, setShowInviteModal] = useState(false);
 
   const handleCopyToken = async (id: string, token: string) => {
     try {
@@ -55,6 +58,7 @@ export function StaffPanel({
       setSuccessMsg(`Invite created for ${cleanEmail}.${tokenNote}`);
       setEmail('');
       setName('');
+      setShowInviteModal(false);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to invite staff member.');
     } finally {
@@ -66,9 +70,37 @@ export function StaffPanel({
 
   return (
     <div className="rt-grid">
-      {/* Left: Staff & invites — exact HTML .card.s8 */}
-      <section className={`rt-card ${isOwner ? 'rt-s8' : 'rt-s12'}`}>
-        <h3>Staff</h3>
+      {successMsg && (
+        <div className="rt-card rt-s12 flex items-center justify-between gap-3 py-3!">
+          <span className="text-xs font-semibold text-emerald-700 break-all">{successMsg}</span>
+          <button type="button" onClick={() => setSuccessMsg('')} className="rt-btn rt-btn-sm shrink-0">
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      <section className="rt-card rt-s12">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+          <div>
+            <h3 className="!mb-0">Team &amp; invites ({members.length})</h3>
+            <p className="text-xs text-[#62678a] mt-0.5">
+              Manage workspace members, access status, and pending staff invitations.
+            </p>
+          </div>
+          {isOwner && (
+            <button
+              type="button"
+              className="rt-btn rt-btn-primary rt-btn-sm"
+              onClick={() => {
+                setErrorMsg('');
+                setShowInviteModal(true);
+              }}
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              Invite staff
+            </button>
+          )}
+        </div>
 
         {members.length === 0 && pendingAndPastInvites.length === 0 ? (
           <p className="rt-m">No team members yet.</p>
@@ -153,11 +185,14 @@ export function StaffPanel({
         )}
       </section>
 
-      {/* Right: Invite staff member — exact HTML .card.s4 */}
       {isOwner && (
-        <section className="rt-card rt-s4">
-          <h3>Invite staff member</h3>
-
+        <ResponsiveModal
+          open={showInviteModal}
+          onClose={() => setShowInviteModal(false)}
+          size="sm"
+          title="Invite staff member"
+          subtitle="Generate a workspace invite for a teammate to join your account."
+        >
           <form onSubmit={handleInvite} className="space-y-3">
             <label className="block">
               <span className="rt-field-label">Full name</span>
@@ -167,6 +202,7 @@ export function StaffPanel({
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="Jordan Lee"
+                autoFocus
               />
             </label>
 
@@ -182,13 +218,21 @@ export function StaffPanel({
             </label>
 
             {errorMsg && <p className="text-xs text-rose-700 font-medium">{errorMsg}</p>}
-            {successMsg && <p className="text-xs text-emerald-700 font-medium break-all">{successMsg}</p>}
 
-            <button type="submit" className="rt-btn rt-btn-primary" disabled={inviting}>
-              {inviting ? 'Sending...' : 'Send invite'}
-            </button>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#140f45]/8">
+              <button
+                type="button"
+                className="rt-btn rt-btn-sm"
+                onClick={() => setShowInviteModal(false)}
+              >
+                Cancel
+              </button>
+              <button type="submit" className="rt-btn rt-btn-primary rt-btn-sm" disabled={inviting}>
+                {inviting ? 'Sending...' : 'Send invite'}
+              </button>
+            </div>
           </form>
-        </section>
+        </ResponsiveModal>
       )}
     </div>
   );

@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import type {
   ActiveTab,
   AgentCallSummary,
@@ -8,6 +8,7 @@ import type {
   VoiceAgentConfig,
 } from '../types';
 import { DashDialerIcon, DashShieldIcon } from './DashboardIcons';
+import { ResponsiveModal } from './ResponsiveModal';
 
 interface AnalyticsPanelProps {
   callLogs: CallLog[];
@@ -42,6 +43,10 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
   onNavigate,
   onQuickCall,
 }) => {
+  const [inspectedItem, setInspectedItem] = useState<
+    (AgentCallSummary & { agentId: string; agentName: string }) | null
+  >(null);
+
   const allSummaries = useMemo(() => {
     const list: Array<AgentCallSummary & { agentId: string; agentName: string }> = [];
     for (const agent of agents) {
@@ -379,16 +384,25 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
                   {item.agentName} · {item.reason}
                 </p>
                 <p className="text-[11px] text-[#4e5478] line-clamp-2">{item.summary}</p>
-                {item.callerPhone && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
                   <button
                     type="button"
-                    onClick={() => onQuickCall(item.callerPhone, item.callerName || item.callerPhone)}
-                    className="rt-btn rt-btn-sm mt-1"
+                    onClick={() => setInspectedItem(item)}
+                    className="rt-btn rt-btn-sm"
                   >
-                    <DashDialerIcon size={12} />
-                    Call back
+                    Inspect call
                   </button>
-                )}
+                  {item.callerPhone && (
+                    <button
+                      type="button"
+                      onClick={() => onQuickCall(item.callerPhone, item.callerName || item.callerPhone)}
+                      className="rt-btn rt-btn-sm"
+                    >
+                      <DashDialerIcon size={12} />
+                      Call back
+                    </button>
+                  )}
+                </div>
               </div>
             ))}
           </div>
@@ -463,6 +477,108 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
           </table>
         </div>
       </div>
+
+      {/* QA Call Inspection Sheet / Dialog */}
+      <ResponsiveModal
+        open={inspectedItem !== null}
+        onClose={() => setInspectedItem(null)}
+        size="md"
+        title={inspectedItem ? inspectedItem.callerName || inspectedItem.callerPhone || 'Call inspection' : ''}
+        subtitle={
+          inspectedItem
+            ? `${inspectedItem.agentName} · ${inspectedItem.reason}${inspectedItem.durationSec ? ` · ${inspectedItem.durationSec}s` : ''}`
+            : undefined
+        }
+        footer={
+          inspectedItem ? (
+            <div className="flex items-center justify-end gap-2 w-full">
+              {inspectedItem.callerPhone && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const phone = inspectedItem.callerPhone;
+                    const name = inspectedItem.callerName || inspectedItem.callerPhone;
+                    setInspectedItem(null);
+                    onQuickCall(phone, name);
+                  }}
+                  className="rt-btn rt-btn-primary rt-btn-sm"
+                >
+                  <DashDialerIcon size={13} />
+                  Call back
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setInspectedItem(null)}
+                className="rt-btn rt-btn-sm"
+              >
+                Close
+              </button>
+            </div>
+          ) : undefined
+        }
+      >
+        {inspectedItem && (
+          <div className="space-y-3.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`text-[10px] font-semibold px-2 py-0.5 rounded-md ${
+                  inspectedItem.sentiment === 'positive'
+                    ? 'bg-emerald-50 text-emerald-700'
+                    : inspectedItem.sentiment === 'urgent'
+                      ? 'bg-rose-50 text-rose-700'
+                      : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                {inspectedItem.sentiment}
+              </span>
+              {inspectedItem.piiRedacted && (
+                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200/80">
+                  PII Redacted
+                </span>
+              )}
+              {inspectedItem.transferredToHuman && (
+                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-amber-50 text-amber-800">
+                  Transferred to human
+                </span>
+              )}
+              {inspectedItem.callerPhone && (
+                <span className="text-[11px] font-mono text-[#62678a]">
+                  {inspectedItem.callerPhone}
+                </span>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-[#140f45]/10 bg-[#f8f8fd] p-3">
+              <p className="text-[11px] font-semibold text-[#62678a] uppercase tracking-wider mb-1">
+                Summary
+              </p>
+              <p className="text-xs text-[#140f45] leading-relaxed">{inspectedItem.summary}</p>
+            </div>
+
+            {inspectedItem.recordingUrl && (
+              <div>
+                <p className="rt-field-label">Recording</p>
+                <audio controls preload="none" src={inspectedItem.recordingUrl} className="w-full h-9" />
+              </div>
+            )}
+
+            {inspectedItem.transcript && inspectedItem.transcript.length > 0 && (
+              <div>
+                <p className="rt-field-label">Transcript ({inspectedItem.transcript.length} turns)</p>
+                <div className="rounded-xl border border-[#140f45]/10 bg-white p-3 space-y-2 max-h-64 overflow-y-auto">
+                  {inspectedItem.transcript.map((turn, idx) => (
+                    <div key={idx} className="text-[11.5px] leading-relaxed">
+                      <span className="font-semibold text-[#140f45]">{turn.speaker}: </span>
+                      <span className="text-[#4e5478]">{turn.text}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </ResponsiveModal>
     </div>
   );
 };

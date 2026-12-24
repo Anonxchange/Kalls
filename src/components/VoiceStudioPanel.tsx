@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Mic, Plus } from 'lucide-react';
 import type {
   BaseVoiceName,
   BillingRateCard,
@@ -16,6 +17,7 @@ import {
 } from '../utils/audioCodec';
 import { formatVoiceEngineLabel } from '../utils/serverLabels';
 import { AcousticWaveBar, getPersonInitials } from './DashboardIcons';
+import { ResponsiveModal } from './ResponsiveModal';
 
 interface VoiceStudioPanelProps {
   isOwner: boolean;
@@ -86,6 +88,7 @@ export function VoiceStudioPanel({
   const [synthesizing, setSynthesizing] = useState(false);
   const [playingScriptId, setPlayingScriptId] = useState('');
   const [switchingVoiceId, setSwitchingVoiceId] = useState('');
+  const [showAddVoiceModal, setShowAddVoiceModal] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const [warningMsg, setWarningMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
@@ -399,15 +402,65 @@ export function VoiceStudioPanel({
     <div className="rt-grid">
       <audio ref={audioRef} className="hidden" />
 
-      {/* Left: Your private voices — exact HTML .card.s7 */}
-      <section className="rt-card rt-s7">
-        <h3>Your private voices</h3>
+      {(statusMsg || warningMsg || errorMsg) && (
+        <div className="rt-card rt-s12 flex items-center justify-between gap-3 py-3!">
+          <span
+            className={`text-xs font-semibold ${
+              errorMsg ? 'text-rose-700' : warningMsg ? 'text-amber-800' : 'text-emerald-700'
+            }`}
+          >
+            {errorMsg || warningMsg || statusMsg}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setStatusMsg('');
+              setWarningMsg('');
+              setErrorMsg('');
+            }}
+            className="rt-btn rt-btn-sm shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Top full-width: Your private voices */}
+      <section className="rt-card rt-s12">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+          <div>
+            <h3 className="!mb-0">Your private voices ({clonedVoices.length})</h3>
+            <p className="text-xs text-[#62678a] mt-0.5">
+              Switch active voice for Cloned Voice calls or preview any line below.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="rt-btn rt-btn-primary rt-btn-sm"
+            onClick={() => setShowAddVoiceModal(true)}
+          >
+            <Mic className="w-3.5 h-3.5" />
+            Add / clone voice
+          </button>
+        </div>
+
         <AcousticWaveBar live={recordingSample || synthesizing} bars={48} />
 
         {clonedVoices.length === 0 ? (
-          <p className="rt-m mb-4">
-            No custom voices cloned yet. Upload a 10–30 second recording or record on the right.
-          </p>
+          <div className="rounded-2xl border border-dashed border-[#140f45]/14 bg-[#f8f8fd]/80 p-5 text-center space-y-2 mb-4">
+            <p className="text-xs font-semibold text-[#140f45]">No custom voices cloned yet</p>
+            <p className="rt-m !mb-0">
+              Upload a 10–30 second recording or record directly from your mic.
+            </p>
+            <button
+              type="button"
+              className="rt-btn rt-btn-primary rt-btn-sm mt-1"
+              onClick={() => setShowAddVoiceModal(true)}
+            >
+              <Mic className="w-3.5 h-3.5" />
+              Clone your first voice
+            </button>
+          </div>
         ) : (
           <div className="mb-4">
             {clonedVoices.map((voice, idx) => {
@@ -476,108 +529,22 @@ export function VoiceStudioPanel({
         </div>
       </section>
 
-      {/* Right: Add a voice — exact HTML .card.s5 */}
-      <section className="rt-card rt-s5">
-        <h3>Add a voice</h3>
-
-        <div className="space-y-3">
-          <label className="block">
-            <span className="rt-field-label">Voice label</span>
-            <input
-              type="text"
-              className="rt-input"
-              value={voiceName}
-              onChange={(e) => setVoiceName(e.target.value)}
-              placeholder="e.g. My Voice"
-            />
-          </label>
-
-          <label className="block">
-            <span className="rt-field-label">Default preset voice</span>
-            <select
-              className="rt-input"
-              value={baseVoiceName}
-              onChange={(e) => setBaseVoiceName(e.target.value as BaseVoiceName)}
-            >
-              <option value="Charon">Charon (Deep &amp; steady)</option>
-              <option value="Puck">Puck (Crisp &amp; upbeat)</option>
-              <option value="Fenrir">Fenrir (Direct &amp; warm)</option>
-              <option value="Kore">Kore (Clear &amp; composed)</option>
-              <option value="Zephyr">Zephyr (Light &amp; friendly)</option>
-            </select>
-          </label>
-
-          <label className="block">
-            <span className="rt-field-label">Delivery notes</span>
-            <input
-              type="text"
-              className="rt-input"
-              value={stylePrompt}
-              onChange={(e) => setStylePrompt(e.target.value)}
-              placeholder="Optional"
-            />
-          </label>
-
-          <label className="block">
-            <span className="rt-field-label">
-              Recording (
-              {nextCloneIsPaid
-                ? `extra clone ${extraClonePriceLabel}`
-                : `${Math.min(customVoiceCount, freeCloneLimit)}/${freeCloneLimit} free used`}
-              )
-            </span>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept={SUPPORTED_VOICE_ACCEPT}
-              disabled={uploadingSample}
-              className="rt-input"
-              onChange={(e) => {
-                void handleFileUpload(e.target.files?.[0]);
-                e.target.value = '';
-              }}
-            />
-          </label>
-
-          <div className="rt-bar pt-1">
-            <button
-              type="button"
-              className="rt-btn rt-btn-primary"
-              disabled={uploadingSample}
-              onClick={() => fileInputRef.current?.click()}
-            >
-              {uploadingSample
-                ? uploadStage === 'extracting'
-                  ? 'Extracting...'
-                  : uploadStage === 'refreshing'
-                    ? 'Activating...'
-                    : 'Cloning...'
-                : 'Upload recording'}
-            </button>
-            <button
-              type="button"
-              className={recordingSample ? 'rt-btn rt-btn-lime' : 'rt-btn'}
-              disabled={uploadingSample}
-              onClick={() => void handleToggleSampleRecording()}
-            >
-              {recordingSample ? `Stop & clone (${recordSec}s)` : 'Record'}
-            </button>
-            {isOwner && (
-              <button type="button" className="rt-btn" onClick={() => void handleSaveManualSettings()}>
-                Save default notes
-              </button>
-            )}
-          </div>
-
-          {statusMsg && <p className="text-xs text-emerald-700 font-medium">{statusMsg}</p>}
-          {warningMsg && <p className="text-xs text-amber-800 font-medium">{warningMsg}</p>}
-          {errorMsg && <p className="text-xs text-rose-700 font-medium">{errorMsg}</p>}
-        </div>
-      </section>
-
-      {/* Bottom full-width: Quick-speak scripts — exact HTML .card.s12 */}
+      {/* Bottom full-width: Quick-speak scripts */}
       <section className="rt-card rt-s12">
-        <h3>Quick-speak scripts</h3>
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+          <h3 className="!mb-0">Quick-speak scripts</h3>
+          <button
+            type="button"
+            className="rt-btn rt-btn-primary rt-btn-sm"
+            onClick={() => {
+              setScriptCategory(activeCategory);
+              setShowAddScript(true);
+            }}
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Add script
+          </button>
+        </div>
 
         <div className="mb-3">
           <div className="rt-tabs">
@@ -598,11 +565,11 @@ export function VoiceStudioPanel({
         </div>
 
         {filteredScripts.length === 0 ? (
-          <p className="rt-m mb-3">
+          <p className="rt-m mb-1">
             No scripts in {SCRIPT_CATEGORIES.find((c) => c.id === activeCategory)?.label} yet.
           </p>
         ) : (
-          <div className="mb-3">
+          <div>
             {filteredScripts.map((sc, idx) => (
               <div key={sc.id} className={idx === 0 ? 'rt-row rt-row-first' : 'rt-row'}>
                 <span className="rt-av">{getPersonInitials(sc.title)}</span>
@@ -631,77 +598,181 @@ export function VoiceStudioPanel({
             ))}
           </div>
         )}
+      </section>
 
-        {showAddScript ? (
-          <form onSubmit={handleAddScript} className="pt-3 border-t border-[var(--rt-line)] space-y-3">
-            <div className="rt-g">
-              <label className="block">
-                <span className="rt-field-label">Script title</span>
-                <input
-                  type="text"
-                  className="rt-input"
-                  value={scriptTitle}
-                  onChange={(e) => setScriptTitle(e.target.value)}
-                  placeholder="e.g. Confirm 2 PM appointment"
-                />
-              </label>
-              <label className="block">
-                <span className="rt-field-label">Category</span>
-                <select
-                  className="rt-input"
-                  value={scriptCategory}
-                  onChange={(e) => setScriptCategory(e.target.value as VoiceScript['category'])}
-                >
-                  {SCRIPT_CATEGORIES.map((cat) => (
-                    <option key={cat.id} value={cat.id}>
-                      {cat.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
+      {/* Add / Clone Voice Modal */}
+      <ResponsiveModal
+        open={showAddVoiceModal}
+        onClose={() => setShowAddVoiceModal(false)}
+        size="md"
+        title="Add or clone a voice"
+        subtitle={
+          nextCloneIsPaid
+            ? `Upload a clean 10–30s voice clip or record live (extra clone ${extraClonePriceLabel}).`
+            : `Upload a clean 10–30s voice clip or record live (${Math.min(customVoiceCount, freeCloneLimit)}/${freeCloneLimit} free used).`
+        }
+      >
+        <div className="space-y-3.5">
+          <label className="block">
+            <span className="rt-field-label">Voice label</span>
+            <input
+              type="text"
+              className="rt-input"
+              value={voiceName}
+              onChange={(e) => setVoiceName(e.target.value)}
+              placeholder="e.g. My Voice"
+            />
+          </label>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="block">
-              <span className="rt-field-label">Exact words to speak</span>
+              <span className="rt-field-label">Default preset voice</span>
+              <select
+                className="rt-input"
+                value={baseVoiceName}
+                onChange={(e) => setBaseVoiceName(e.target.value as BaseVoiceName)}
+              >
+                <option value="Charon">Charon (Deep &amp; steady)</option>
+                <option value="Puck">Puck (Crisp &amp; upbeat)</option>
+                <option value="Fenrir">Fenrir (Direct &amp; warm)</option>
+                <option value="Kore">Kore (Clear &amp; composed)</option>
+                <option value="Zephyr">Zephyr (Light &amp; friendly)</option>
+              </select>
+            </label>
+
+            <label className="block">
+              <span className="rt-field-label">Delivery notes</span>
               <input
                 type="text"
                 className="rt-input"
-                value={scriptBody}
-                onChange={(e) => setScriptBody(e.target.value)}
-                placeholder="Hello, how can I help today?"
+                value={stylePrompt}
+                onChange={(e) => setStylePrompt(e.target.value)}
+                placeholder="Optional"
               />
             </label>
-            <div className="rt-bar">
-              <button
-                type="submit"
-                className="rt-btn rt-btn-primary"
-                disabled={savingScript || !scriptTitle.trim() || !scriptBody.trim()}
-              >
-                {savingScript ? 'Saving...' : 'Save script'}
-              </button>
+          </div>
+
+          <label className="block">
+            <span className="rt-field-label">Audio or video sample (MP3, WAV, M4A, MP4)</span>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept={SUPPORTED_VOICE_ACCEPT}
+              disabled={uploadingSample}
+              className="rt-input"
+              onChange={(e) => {
+                void handleFileUpload(e.target.files?.[0]);
+                e.target.value = '';
+              }}
+            />
+          </label>
+
+          {statusMsg && <p className="text-xs text-emerald-700 font-medium">{statusMsg}</p>}
+          {warningMsg && <p className="text-xs text-amber-800 font-medium">{warningMsg}</p>}
+          {errorMsg && <p className="text-xs text-rose-700 font-medium">{errorMsg}</p>}
+
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#140f45]/8">
+            {isOwner && (
               <button
                 type="button"
-                className="rt-btn"
-                onClick={() => setShowAddScript(false)}
+                className="rt-btn rt-btn-sm mr-auto"
+                onClick={() => void handleSaveManualSettings()}
               >
-                Cancel
+                Save default notes
               </button>
-            </div>
-          </form>
-        ) : (
-          <div className="rt-bar">
+            )}
             <button
               type="button"
-              className="rt-btn"
-              onClick={() => {
-                setScriptCategory(activeCategory);
-                setShowAddScript(true);
-              }}
+              className={recordingSample ? 'rt-btn rt-btn-lime rt-btn-sm' : 'rt-btn rt-btn-sm'}
+              disabled={uploadingSample}
+              onClick={() => void handleToggleSampleRecording()}
             >
-              Add script
+              {recordingSample ? `Stop & clone (${recordSec}s)` : 'Record mic'}
+            </button>
+            <button
+              type="button"
+              className="rt-btn rt-btn-primary rt-btn-sm"
+              disabled={uploadingSample}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              {uploadingSample
+                ? uploadStage === 'extracting'
+                  ? 'Extracting...'
+                  : uploadStage === 'refreshing'
+                    ? 'Activating...'
+                    : 'Cloning...'
+                : 'Upload recording'}
             </button>
           </div>
-        )}
-      </section>
+        </div>
+      </ResponsiveModal>
+
+      {/* Add Quick-Speak Script Modal */}
+      <ResponsiveModal
+        open={showAddScript}
+        onClose={() => setShowAddScript(false)}
+        size="md"
+        title="Add quick-speak script"
+        subtitle="Save frequently used call phrases for one-tap playback during calls."
+      >
+        <form onSubmit={handleAddScript} className="space-y-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="block">
+              <span className="rt-field-label">Script title</span>
+              <input
+                type="text"
+                className="rt-input"
+                value={scriptTitle}
+                onChange={(e) => setScriptTitle(e.target.value)}
+                placeholder="e.g. Confirm 2 PM appointment"
+                autoFocus
+              />
+            </label>
+            <label className="block">
+              <span className="rt-field-label">Category</span>
+              <select
+                className="rt-input"
+                value={scriptCategory}
+                onChange={(e) => setScriptCategory(e.target.value as VoiceScript['category'])}
+              >
+                {SCRIPT_CATEGORIES.map((cat) => (
+                  <option key={cat.id} value={cat.id}>
+                    {cat.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <label className="block">
+            <span className="rt-field-label">Exact words to speak</span>
+            <textarea
+              rows={3}
+              className="rt-input min-h-[84px]"
+              value={scriptBody}
+              onChange={(e) => setScriptBody(e.target.value)}
+              placeholder="Hello, how can I help today?"
+            />
+          </label>
+
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#140f45]/8">
+            <button
+              type="button"
+              className="rt-btn rt-btn-sm"
+              onClick={() => setShowAddScript(false)}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="rt-btn rt-btn-primary rt-btn-sm"
+              disabled={savingScript || !scriptTitle.trim() || !scriptBody.trim()}
+            >
+              {savingScript ? 'Saving...' : 'Save script'}
+            </button>
+          </div>
+        </form>
+      </ResponsiveModal>
     </div>
   );
 }

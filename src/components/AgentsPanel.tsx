@@ -34,13 +34,24 @@ import { AGENT_AVATAR_PRESETS, getAgentAvatar } from '../utils/agentAvatars';
 import { AGENT_ORB_PALETTES, AgentVoiceOrb } from './AgentVoiceOrb';
 import { readJsonResponse } from '../utils/http';
 import {
+  BookOpen,
+  ChevronRight,
+  FileText,
+  Megaphone,
+  ShieldCheck,
+  Sliders,
+  Sparkles,
+  Webhook,
+  Zap,
+} from 'lucide-react';
+import { ResponsiveModal } from './ResponsiveModal';
+import {
   DashDialerIcon,
   DashFileIcon,
   DashLinkIcon,
   DashPlayIcon,
   DashPlusIcon,
   DashSendIcon,
-  DashShieldIcon,
   DashSpeakerIcon,
   DashStopIcon,
   DashTrashIcon,
@@ -106,9 +117,11 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
   onSaveLeadToContacts,
 }) => {
   const [selectedId, setSelectedId] = useState<string>(() => agents[0]?.id || '');
-  const [editorTab, setEditorTab] = useState<AgentEditorTab>('setup');
+  const [activeSheet, setActiveSheet] = useState<AgentEditorTab | null>(null);
   const [statusMessage, setStatusMessage] = useState('');
   const [showTemplates, setShowTemplates] = useState(false);
+  const [showCampaignModal, setShowCampaignModal] = useState(false);
+  const [showComplianceModal, setShowComplianceModal] = useState(false);
 
   // Knowledge add & auto-import fields
   const [newKbLabel, setNewKbLabel] = useState('');
@@ -379,7 +392,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
     const next = [...agents, fresh];
     onSaveAgents(next);
     setSelectedId(fresh.id);
-    setEditorTab('setup');
+    setActiveSheet('setup');
     setStatusMessage(`Created "${fresh.name}" with Relaytone Studio voice.`);
   };
 
@@ -414,7 +427,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
         knowledge: kbItems,
       });
       setShowTemplates(false);
-      setEditorTab('setup');
+      setActiveSheet('setup');
       setStatusMessage(`Applied "${tpl.name}" template to current agent.`);
       return;
     }
@@ -479,7 +492,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
     onSaveAgents([...agents, fresh]);
     setSelectedId(fresh.id);
     setShowTemplates(false);
-    setEditorTab('setup');
+    setActiveSheet('setup');
     setStatusMessage(`Created "${tpl.name}" from template — ready to test or activate.`);
   };
 
@@ -673,7 +686,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
       updateSelectedAgent({
         recentSummaries: [data.summary, ...existing].slice(0, 20),
       });
-      setEditorTab('logs');
+      setActiveSheet('logs');
       setStatusMessage(
         data.summary.piiRedacted
           ? 'Extracted PII-redacted call summary & transcript — saved in Logs & leads.'
@@ -1209,6 +1222,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
     setCampaignName('');
     setCampaignTime('');
     setCampaignCustomPhones('');
+    setShowCampaignModal(false);
     setStatusMessage(`Scheduled campaign "${draft.name}" (${phones.length} numbers).`);
   };
 
@@ -1280,6 +1294,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
       onSaveCampaigns(nextList);
       setCampaignName('');
       setCampaignCustomPhones('');
+      setShowCampaignModal(false);
       setStatusMessage(`Launched AI Agent batch campaign "${campName}" dialing ${phones.length} numbers.`);
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : 'Campaign launch failed.');
@@ -1390,72 +1405,17 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
             >
               Auto Call Summaries: {safety.autoSummarizeEnabled !== false ? 'ON' : 'OFF'}
             </button>
+            <button
+              type="button"
+              onClick={() => setShowComplianceModal(true)}
+              className="rt-btn rt-btn-sm"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-[#5b3df5]" />
+              Compliance &amp; safety
+            </button>
           </div>
         </div>
       </div>
-
-      {showTemplates && (
-        <div className="rt-card rt-s12">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <div>
-              <h2 className="mb-0!">Industry starter templates</h2>
-              <p className="text-xs text-[#62678a]">
-                One click prefills voice, tone, greeting, after-hours message, FAQs, and follow-up SMS.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowTemplates(false)}
-              className="rt-btn rt-btn-sm"
-            >
-              Close templates
-            </button>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {AGENT_INDUSTRY_TEMPLATES.map((tpl) => (
-              <div
-                key={tpl.id}
-                className="rounded-2xl border border-[#140f45]/10 bg-[#f8f8fd] p-3.5 flex flex-col justify-between gap-3"
-              >
-                <div>
-                  <div className="flex items-center justify-between gap-2 mb-1.5">
-                    <span className="text-[11px] font-semibold uppercase tracking-wide text-[#5b3df5]">
-                      {tpl.category}
-                    </span>
-                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-white border border-[#140f45]/10 text-[#140f45]">
-                      {tpl.badge}
-                    </span>
-                  </div>
-                  <p className="text-sm font-semibold text-[#140f45]">{tpl.name}</p>
-                  <p className="text-xs text-[#62678a] mt-0.5">{tpl.role}</p>
-                  <p className="text-[11px] text-[#62678a] mt-2">
-                    {getDeepgramAuraVoiceLabel(tpl.auraVoiceModel).split(' ')[0]} · {tpl.voiceTone} ·{' '}
-                    {tpl.knowledge.length} FAQs
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => handleApplyTemplate(tpl, 'new')}
-                    className="rt-btn rt-btn-primary rt-btn-sm"
-                  >
-                    Create agent
-                  </button>
-                  {selectedAgent && (
-                    <button
-                      type="button"
-                      onClick={() => handleApplyTemplate(tpl, 'replace')}
-                      className="rt-btn rt-btn-sm"
-                    >
-                      Apply to selected
-                    </button>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
 
       {/* Left: Your agents list */}
       <div className="rt-card rt-s4">
@@ -1598,36 +1558,229 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
             </div>
           </div>
 
-          <div className="rt-tabs mb-4" role="tablist">
-            {(
-              [
-                ['setup', 'Setup'],
-                ['knowledge', `Knowledge (${selectedAgent.knowledge.length})`],
-                [
-                  'tools',
-                  `Tools & API${(selectedAgent.apiTools?.length || 0) > 0 ? ` (${selectedAgent.apiTools!.length})` : ''}`,
-                ],
-                ['actions', 'Actions & SMS'],
-                [
-                  'logs',
-                  `Logs & leads${(selectedAgent.recentSummaries?.length || 0) > 0 ? ` (${selectedAgent.recentSummaries!.length})` : ''}`,
-                ],
-              ] as Array<[AgentEditorTab, string]>
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                role="tab"
-                aria-selected={editorTab === key}
-                onClick={() => setEditorTab(key)}
-                className={editorTab === key ? 'on' : ''}
-              >
-                {label}
-              </button>
-            ))}
+          {/* Clean single-glance overview + clickable module launchers (open Bottom Sheet on mobile / Dialog on tablet & desktop) */}
+          <div className="rounded-2xl border border-[#140f45]/8 bg-[#f8f8fd]/80 p-3.5 mb-4 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#62678a]">
+                Active configuration
+              </span>
+              <span className="text-[11px] font-medium text-[#62678a] tabular-nums">
+                {selectedAgent.language} ·{' '}
+                {selectedAgent.scheduleMode === 'business_hours'
+                  ? `Business hours (${selectedAgent.businessHoursStart || '09:00'}–${selectedAgent.businessHoursEnd || '18:00'})`
+                  : selectedAgent.scheduleMode === 'after_hours'
+                    ? 'After-hours only'
+                    : '24/7 Always on'}
+              </span>
+            </div>
+            <p className="text-xs text-[#140f45] leading-relaxed line-clamp-2">
+              “{selectedAgent.greeting}”
+            </p>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#62678a] pt-0.5">
+              <span>
+                Inbound AI:{' '}
+                <b className="text-[#140f45]">
+                  {(selectedAgent.inboundRoutingMode || 'off') === 'off'
+                    ? 'Manual pickup'
+                    : selectedAgent.inboundRoutingMode === 'instant'
+                      ? 'Instant AI answer'
+                      : `AI after ${selectedAgent.inboundFallbackRingSec || 15}s`}
+                </b>
+              </span>
+              <span>
+                Human transfer:{' '}
+                <b className="text-[#140f45]">
+                  {selectedAgent.autoTransferEnabled && selectedAgent.transferPhone
+                    ? selectedAgent.transferPhone
+                    : 'Off'}
+                </b>
+              </span>
+              <span>
+                Follow-up SMS:{' '}
+                <b className="text-[#140f45]">
+                  {selectedAgent.autoFollowUpSmsEnabled ? 'Enabled' : 'Off'}
+                </b>
+              </span>
+            </div>
           </div>
 
-          {editorTab === 'setup' && (
+          <div className="rt-launcher-grid">
+            <button
+              type="button"
+              onClick={() => setActiveSheet('setup')}
+              className="rt-launcher-tile"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="rt-launcher-icon">
+                  <Sliders className="w-4 h-4" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[#140f45]">Setup &amp; Voice</p>
+                  <p className="text-[11px] text-[#62678a] truncate">
+                    Identity, voice engine, greeting, schedule &amp; transfer
+                  </p>
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-[#62678a] shrink-0" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveSheet('knowledge')}
+              className="rt-launcher-tile"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="rt-launcher-icon">
+                  <BookOpen className="w-4 h-4" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[#140f45]">
+                    Knowledge ({selectedAgent.knowledge.length})
+                  </p>
+                  <p className="text-[11px] text-[#62678a] truncate">
+                    Website scan, PDF docs &amp; spoken FAQs
+                  </p>
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-[#62678a] shrink-0" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveSheet('tools')}
+              className="rt-launcher-tile"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="rt-launcher-icon">
+                  <Webhook className="w-4 h-4" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[#140f45]">
+                    Tools &amp; API
+                    {(selectedAgent.apiTools?.length || 0) > 0
+                      ? ` (${selectedAgent.apiTools!.length})`
+                      : ''}
+                  </p>
+                  <p className="text-[11px] text-[#62678a] truncate">
+                    Live mid-call API lookups &amp; CRM webhooks
+                  </p>
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-[#62678a] shrink-0" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveSheet('actions')}
+              className="rt-launcher-tile"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="rt-launcher-icon">
+                  <Zap className="w-4 h-4" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[#140f45]">Actions &amp; SMS</p>
+                  <p className="text-[11px] text-[#62678a] truncate">
+                    Fallback handoff, follow-up SMS &amp; rules
+                  </p>
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-[#62678a] shrink-0" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveSheet('logs')}
+              className="rt-launcher-tile sm:col-span-2"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="rt-launcher-icon">
+                  <FileText className="w-4 h-4" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[#140f45]">
+                    Logs &amp; leads
+                    {(selectedAgent.recentSummaries?.length || 0) > 0
+                      ? ` (${selectedAgent.recentSummaries!.length})`
+                      : ''}
+                  </p>
+                  <p className="text-[11px] text-[#62678a] truncate">
+                    Searchable PII-redacted transcripts, audio recordings &amp; captured leads
+                  </p>
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-[#62678a] shrink-0" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Agent Module Sheet / Dialog (Setup, Knowledge, Tools & API, Actions & SMS, Logs & leads) */}
+      {selectedAgent && (
+        <ResponsiveModal
+          open={activeSheet !== null}
+          onClose={() => setActiveSheet(null)}
+          size={activeSheet === 'setup' || activeSheet === 'tools' || activeSheet === 'logs' ? 'lg' : 'md'}
+          title={
+            activeSheet === 'setup'
+              ? `${selectedAgent.name} — Setup & Voice`
+              : activeSheet === 'knowledge'
+                ? `${selectedAgent.name} — Knowledge (${selectedAgent.knowledge.length})`
+                : activeSheet === 'tools'
+                  ? `${selectedAgent.name} — Tools & API`
+                  : activeSheet === 'actions'
+                    ? `${selectedAgent.name} — Actions & SMS`
+                    : `${selectedAgent.name} — Logs & leads`
+          }
+          subtitle={
+            activeSheet === 'setup'
+              ? 'Configure voice engine, greeting, schedule, inbound auto-answer, and live specialist transfer.'
+              : activeSheet === 'knowledge'
+                ? 'Scan websites, upload docs, or add spoken FAQs your agent references live.'
+                : activeSheet === 'tools'
+                  ? 'Connect live HTTPS endpoints and HMAC-signed post-call CRM webhooks.'
+                  : activeSheet === 'actions'
+                    ? 'Manage escalation fallbacks, follow-up SMS templates, and post-call automation.'
+                    : 'Review searchable PII-redacted transcripts, recordings, and captured leads.'
+          }
+          footer={
+            <div className="flex items-center justify-between w-full gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    ['setup', 'Setup'],
+                    ['knowledge', 'Knowledge'],
+                    ['tools', 'Tools'],
+                    ['actions', 'Actions'],
+                    ['logs', 'Logs'],
+                  ] as Array<[AgentEditorTab, string]>
+                ).map(([tabKey, tabLabel]) => (
+                  <button
+                    key={tabKey}
+                    type="button"
+                    onClick={() => setActiveSheet(tabKey)}
+                    className={`rt-btn rt-btn-sm ${activeSheet === tabKey ? 'rt-btn-primary' : ''}`}
+                  >
+                    {tabLabel}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (activeSheet === 'setup') {
+                    setStatusMessage(`Saved changes to "${selectedAgent.name}".`);
+                  }
+                  setActiveSheet(null);
+                }}
+                className="rt-btn rt-btn-primary rt-btn-sm"
+              >
+                Done
+              </button>
+            </div>
+          }
+        >
+          {activeSheet === 'setup' && (
             <div className="space-y-3.5">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -2161,19 +2314,10 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
                 </div>
               </div>
 
-              <div className="pt-1 flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setStatusMessage(`Saved changes to "${selectedAgent.name}".`)}
-                  className="rt-btn rt-btn-primary"
-                >
-                  Save agent
-                </button>
-              </div>
             </div>
           )}
 
-          {editorTab === 'knowledge' && (
+          {activeSheet === 'knowledge' && (
             <div className="space-y-4">
               {/* Smart Website & Document Import */}
               <div className="rounded-2xl border border-[#140f45]/10 bg-[#f8f8fd] p-3.5 space-y-2.5">
@@ -2285,7 +2429,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
             </div>
           )}
 
-          {editorTab === 'tools' && (
+          {activeSheet === 'tools' && (
             <div className="space-y-4">
               {/* Mid-Call Live API Tools */}
               <div className="rounded-2xl border border-[#140f45]/10 bg-[#f8f8fd] p-3.5 space-y-3">
@@ -2525,7 +2669,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
             </div>
           )}
 
-          {editorTab === 'actions' && (
+          {activeSheet === 'actions' && (
             <div className="space-y-4">
               <div>
                 <label className="rt-field-label">When caller asks for a human</label>
@@ -2660,7 +2804,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
             </div>
           )}
 
-          {editorTab === 'logs' && (
+          {activeSheet === 'logs' && (
             <div className="space-y-4">
               {/* Post-Call Summaries, Transcripts & Lead Capture */}
               <div>
@@ -2862,7 +3006,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
               </div>
             </div>
           )}
-        </div>
+        </ResponsiveModal>
       )}
 
       {/* Test your agent — Fish Audio-inspired interactive rough-gradient orb */}
@@ -2995,79 +3139,44 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
         </form>
       </div>
 
-      {/* Outbound batch campaign dialer */}
+      {/* Outbound batch campaign dialer — clean list inline, creation form in Bottom Sheet / Dialog */}
       <div className="rt-card rt-s8">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
           <div>
-            <h2 className="mb-0!">Outbound batch campaign dialer</h2>
+            <h2 className="mb-0!">Outbound batch campaigns</h2>
             <p className="text-xs text-[#62678a]">
               Place paced AI Agent calls across contacts or a custom phone list (up to 25 numbers per batch).
             </p>
           </div>
+          <button
+            type="button"
+            disabled={!selectedAgent}
+            onClick={() => setShowCampaignModal(true)}
+            className="rt-btn rt-btn-primary rt-btn-sm disabled:opacity-55"
+          >
+            <Megaphone className="w-3.5 h-3.5" />
+            New batch campaign
+          </button>
         </div>
-        <form onSubmit={handleScheduleCampaign} className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
-          <div>
-            <label className="rt-field-label">Campaign name</label>
-            <input
-              type="text"
-              value={campaignName}
-              onChange={(e) => setCampaignName(e.target.value)}
-              placeholder="Payment reminders / Follow-ups"
-              className="rt-input"
-            />
-          </div>
-          <div>
-            <label className="rt-field-label">Contact list</label>
-            <select
-              value={campaignAudience}
-              onChange={(e) => setCampaignAudience(e.target.value)}
-              className="rt-input"
-            >
-              <option value="All saved contacts">All saved contacts ({contacts.length})</option>
-              <option value="Recent callers">Recent callers ({callLogs.length})</option>
-              <option value="Custom phone list">Custom phone list</option>
-            </select>
-          </div>
-          <div>
-            <label className="rt-field-label">Schedule time (optional)</label>
-            <input
-              type="datetime-local"
-              value={campaignTime}
-              onChange={(e) => setCampaignTime(e.target.value)}
-              className="rt-input"
-            />
-          </div>
-          {campaignAudience === 'Custom phone list' && (
-            <div className="sm:col-span-3">
-              <label className="rt-field-label">Phone numbers (one per line or comma-separated, E.164)</label>
-              <textarea
-                rows={2}
-                value={campaignCustomPhones}
-                onChange={(e) => setCampaignCustomPhones(e.target.value)}
-                placeholder="+14155550199, +447700900123"
-                className="rt-input min-h-[64px]"
-              />
-            </div>
-          )}
-          <div className="sm:col-span-3 flex flex-wrap items-center gap-2">
+
+        {campaigns.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-[#140f45]/14 bg-[#f8f8fd]/80 p-5 text-center space-y-2 my-auto">
+            <p className="text-xs font-semibold text-[#140f45]">No batch campaigns yet</p>
+            <p className="text-[11px] text-[#62678a] max-w-sm mx-auto">
+              Launch automated payment reminders, onboarding follow-ups, or appointment confirmations with your selected AI Agent.
+            </p>
             <button
               type="button"
-              disabled={launchingCampaign || !selectedAgent}
-              onClick={() => void handleLaunchCampaignNow()}
-              className="rt-btn rt-btn-primary disabled:opacity-55"
+              disabled={!selectedAgent}
+              onClick={() => setShowCampaignModal(true)}
+              className="rt-btn rt-btn-sm mt-1"
             >
-              <DashPlayIcon size={15} />
-              {launchingCampaign ? 'Launching batch...' : 'Launch AI batch now'}
-            </button>
-            <button type="submit" className="rt-btn">
-              Save scheduled draft
+              Create first campaign
             </button>
           </div>
-        </form>
-
-        {campaigns.length > 0 && (
+        ) : (
           <div className="space-y-2.5">
-            {campaigns.slice(0, 5).map((camp) => {
+            {campaigns.slice(0, 6).map((camp) => {
               const total = camp.contactCount || camp.targetPhones?.length || 0;
               const done = camp.completedCount || 0;
               const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
@@ -3126,7 +3235,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
                           style={{ width: `${pct}%` }}
                         />
                       </div>
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#62678a]">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#62678a] tabular-nums">
                         <span>
                           Dialed: <b className="text-[#140f45]">{done}/{total}</b>
                         </span>
@@ -3144,117 +3253,263 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
         )}
       </div>
 
-      {/* Cost, compliance & safety */}
-      <div className="rt-card rt-s12">
-        <div className="flex items-center gap-2 mb-3">
-          <DashShieldIcon size={19} className="text-[#5b3df5]" />
-          <h2 className="mb-0!">Cost, compliance &amp; safety</h2>
+      {/* Industry Templates Modal (Bottom Sheet on mobile / Dialog on tablet & desktop) */}
+      <ResponsiveModal
+        open={showTemplates}
+        onClose={() => setShowTemplates(false)}
+        size="xl"
+        title="Industry starter templates"
+        subtitle="One click prefills voice, tone, greeting, after-hours message, FAQs, and follow-up SMS."
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {AGENT_INDUSTRY_TEMPLATES.map((tpl) => (
+            <div
+              key={tpl.id}
+              className="rounded-2xl border border-[#140f45]/10 bg-[#f8f8fd] p-3.5 flex flex-col justify-between gap-3"
+            >
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <span className="text-[11px] font-semibold uppercase tracking-wide text-[#5b3df5] inline-flex items-center gap-1">
+                    <Sparkles className="w-3 h-3" />
+                    {tpl.category}
+                  </span>
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-white border border-[#140f45]/10 text-[#140f45]">
+                    {tpl.badge}
+                  </span>
+                </div>
+                <p className="text-sm font-semibold text-[#140f45]">{tpl.name}</p>
+                <p className="text-xs text-[#62678a] mt-0.5">{tpl.role}</p>
+                <p className="text-[11px] text-[#62678a] mt-2">
+                  {getDeepgramAuraVoiceLabel(tpl.auraVoiceModel).split(' ')[0]} · {tpl.voiceTone} ·{' '}
+                  {tpl.knowledge.length} FAQs
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => handleApplyTemplate(tpl, 'new')}
+                  className="rt-btn rt-btn-primary rt-btn-sm"
+                >
+                  Create agent
+                </button>
+                {selectedAgent && (
+                  <button
+                    type="button"
+                    onClick={() => handleApplyTemplate(tpl, 'replace')}
+                    className="rt-btn rt-btn-sm"
+                  >
+                    Apply to selected
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
         </div>
+      </ResponsiveModal>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
+      {/* New Outbound Batch Campaign Modal */}
+      <ResponsiveModal
+        open={showCampaignModal}
+        onClose={() => setShowCampaignModal(false)}
+        size="md"
+        title="New outbound batch campaign"
+        subtitle={`Dial up to 25 numbers automatically using ${selectedAgent?.name || 'your AI Agent'}.`}
+      >
+        <form onSubmit={handleScheduleCampaign} className="space-y-3.5">
           <div>
-            <label className="rt-field-label">Daily spending cap (USD)</label>
-            <input
-              type="number"
-              min={1}
-              max={1000}
-              value={safety.dailySpendCapUsd}
-              onChange={(e) =>
-                onSaveSafety({
-                  ...safety,
-                  dailySpendCapUsd: Math.max(1, Number(e.target.value) || 1),
-                })
-              }
-              className="rt-input"
-            />
-          </div>
-          <div>
-            <label className="rt-field-label">Caller opt-out phrase</label>
+            <label className="rt-field-label">Campaign name</label>
             <input
               type="text"
-              defaultValue="Stop calling me"
+              value={campaignName}
+              onChange={(e) => setCampaignName(e.target.value)}
+              placeholder="Payment reminders / Follow-ups"
               className="rt-input"
             />
           </div>
-        </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="rt-field-label">Contact list</label>
+              <select
+                value={campaignAudience}
+                onChange={(e) => setCampaignAudience(e.target.value)}
+                className="rt-input"
+              >
+                <option value="All saved contacts">All saved contacts ({contacts.length})</option>
+                <option value="Recent callers">Recent callers ({callLogs.length})</option>
+                <option value="Custom phone list">Custom phone list</option>
+              </select>
+            </div>
+            <div>
+              <label className="rt-field-label">Schedule time (optional)</label>
+              <input
+                type="datetime-local"
+                value={campaignTime}
+                onChange={(e) => setCampaignTime(e.target.value)}
+                className="rt-input"
+              />
+            </div>
+          </div>
+          {campaignAudience === 'Custom phone list' && (
+            <div>
+              <label className="rt-field-label">
+                Phone numbers (one per line or comma-separated, E.164)
+              </label>
+              <textarea
+                rows={3}
+                value={campaignCustomPhones}
+                onChange={(e) => setCampaignCustomPhones(e.target.value)}
+                placeholder="+14155550199, +447700900123"
+                className="rt-input min-h-[76px]"
+              />
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#140f45]/8">
+            <button
+              type="button"
+              onClick={() => setShowCampaignModal(false)}
+              className="rt-btn rt-btn-sm"
+            >
+              Cancel
+            </button>
+            <button type="submit" className="rt-btn rt-btn-sm">
+              Save scheduled draft
+            </button>
+            <button
+              type="button"
+              disabled={launchingCampaign || !selectedAgent}
+              onClick={() => void handleLaunchCampaignNow()}
+              className="rt-btn rt-btn-primary rt-btn-sm disabled:opacity-55"
+            >
+              <DashPlayIcon size={14} />
+              {launchingCampaign ? 'Launching batch...' : 'Launch AI batch now'}
+            </button>
+          </div>
+        </form>
+      </ResponsiveModal>
 
-        <div className="rt-row">
-          <span className="rt-row-who">
-            <b>Automatic PII redaction (Fintech &amp; PCI protection)</b>
-            <small>Masks payment card numbers, PIN/CVV/OTP codes, SSNs, and BVN/NIN before saving transcripts or firing webhooks</small>
-          </span>
+      {/* Cost, Compliance & Safety Modal */}
+      <ResponsiveModal
+        open={showComplianceModal}
+        onClose={() => setShowComplianceModal(false)}
+        size="md"
+        title="Cost, compliance & safety"
+        subtitle="Protect sensitive fintech data, control daily spend caps, and enforce caller disclosure."
+        footer={
           <button
             type="button"
-            onClick={() =>
-              onSaveSafety({
-                ...safety,
-                piiRedactionEnabled: safety.piiRedactionEnabled === false ? true : false,
-              })
-            }
-            className={`rt-btn rt-btn-sm ${safety.piiRedactionEnabled !== false ? 'rt-btn-lime' : ''}`}
+            onClick={() => setShowComplianceModal(false)}
+            className="rt-btn rt-btn-primary rt-btn-sm"
           >
-            {safety.piiRedactionEnabled !== false ? 'On' : 'Off'}
+            Done
           </button>
-        </div>
+        }
+      >
+        <div className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="rt-field-label">Daily spending cap (USD)</label>
+              <input
+                type="number"
+                min={1}
+                max={1000}
+                value={safety.dailySpendCapUsd}
+                onChange={(e) =>
+                  onSaveSafety({
+                    ...safety,
+                    dailySpendCapUsd: Math.max(1, Number(e.target.value) || 1),
+                  })
+                }
+                className="rt-input"
+              />
+            </div>
+            <div>
+              <label className="rt-field-label">Caller opt-out phrase</label>
+              <input type="text" defaultValue="Stop calling me" className="rt-input" />
+            </div>
+          </div>
 
-        <div className="rt-row">
-          <span className="rt-row-who">
-            <b>Record AI Agent calls</b>
-            <small>Stores audio playback links alongside transcripts for QA &amp; dispute resolution</small>
-          </span>
-          <button
-            type="button"
-            onClick={() =>
-              onSaveSafety({ ...safety, recordAgentCalls: !Boolean(safety.recordAgentCalls) })
-            }
-            className={`rt-btn rt-btn-sm ${safety.recordAgentCalls ? 'rt-btn-lime' : ''}`}
-          >
-            {safety.recordAgentCalls ? 'On' : 'Off'}
-          </button>
-        </div>
+          <div className="pt-1">
+            <div className="rt-row rt-row-first">
+              <span className="rt-row-who">
+                <b>Automatic PII redaction (Fintech &amp; PCI protection)</b>
+                <small>
+                  Masks payment card numbers, PIN/CVV/OTP codes, SSNs, and BVN/NIN before saving transcripts or firing webhooks
+                </small>
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  onSaveSafety({
+                    ...safety,
+                    piiRedactionEnabled: safety.piiRedactionEnabled === false ? true : false,
+                  })
+                }
+                className={`rt-btn rt-btn-sm ${safety.piiRedactionEnabled !== false ? 'rt-btn-lime' : ''}`}
+              >
+                {safety.piiRedactionEnabled !== false ? 'On' : 'Off'}
+              </button>
+            </div>
 
-        <div className="rt-row">
-          <span className="rt-row-who">
-            <b>Disclose AI assistant at start of call</b>
-            <small>Transparently informs callers they are speaking with an automated assistant</small>
-          </span>
-          <button
-            type="button"
-            onClick={() => onSaveSafety({ ...safety, announceAi: !safety.announceAi })}
-            className={`rt-btn rt-btn-sm ${safety.announceAi ? 'rt-btn-lime' : ''}`}
-          >
-            {safety.announceAi ? 'On' : 'Off'}
-          </button>
-        </div>
+            <div className="rt-row">
+              <span className="rt-row-who">
+                <b>Record AI Agent calls</b>
+                <small>Stores audio playback links alongside transcripts for QA &amp; dispute resolution</small>
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  onSaveSafety({ ...safety, recordAgentCalls: !Boolean(safety.recordAgentCalls) })
+                }
+                className={`rt-btn rt-btn-sm ${safety.recordAgentCalls ? 'rt-btn-lime' : ''}`}
+              >
+                {safety.recordAgentCalls ? 'On' : 'Off'}
+              </button>
+            </div>
 
-        <div className="rt-row">
-          <span className="rt-row-who">
-            <b>Ask for recording consent</b>
-            <small>Plays a short recording notice before saving transcripts</small>
-          </span>
-          <button
-            type="button"
-            onClick={() => onSaveSafety({ ...safety, recordingConsent: !safety.recordingConsent })}
-            className={`rt-btn rt-btn-sm ${safety.recordingConsent ? 'rt-btn-lime' : ''}`}
-          >
-            {safety.recordingConsent ? 'On' : 'Off'}
-          </button>
-        </div>
+            <div className="rt-row">
+              <span className="rt-row-who">
+                <b>Disclose AI assistant at start of call</b>
+                <small>Transparently informs callers they are speaking with an automated assistant</small>
+              </span>
+              <button
+                type="button"
+                onClick={() => onSaveSafety({ ...safety, announceAi: !safety.announceAi })}
+                className={`rt-btn rt-btn-sm ${safety.announceAi ? 'rt-btn-lime' : ''}`}
+              >
+                {safety.announceAi ? 'On' : 'Off'}
+              </button>
+            </div>
 
-        <div className="rt-row">
-          <span className="rt-row-who">
-            <b>Honor opt-outs automatically</b>
-            <small>Immediately blocks future outbound calls when a caller opts out</small>
-          </span>
-          <button
-            type="button"
-            onClick={() => onSaveSafety({ ...safety, honorOptOut: !safety.honorOptOut })}
-            className={`rt-btn rt-btn-sm ${safety.honorOptOut ? 'rt-btn-lime' : ''}`}
-          >
-            {safety.honorOptOut ? 'On' : 'Off'}
-          </button>
+            <div className="rt-row">
+              <span className="rt-row-who">
+                <b>Ask for recording consent</b>
+                <small>Plays a short recording notice before saving transcripts</small>
+              </span>
+              <button
+                type="button"
+                onClick={() => onSaveSafety({ ...safety, recordingConsent: !safety.recordingConsent })}
+                className={`rt-btn rt-btn-sm ${safety.recordingConsent ? 'rt-btn-lime' : ''}`}
+              >
+                {safety.recordingConsent ? 'On' : 'Off'}
+              </button>
+            </div>
+
+            <div className="rt-row">
+              <span className="rt-row-who">
+                <b>Honor opt-outs automatically</b>
+                <small>Immediately blocks future outbound calls when a caller opts out</small>
+              </span>
+              <button
+                type="button"
+                onClick={() => onSaveSafety({ ...safety, honorOptOut: !safety.honorOptOut })}
+                className={`rt-btn rt-btn-sm ${safety.honorOptOut ? 'rt-btn-lime' : ''}`}
+              >
+                {safety.honorOptOut ? 'On' : 'Off'}
+              </button>
+            </div>
+          </div>
         </div>
-      </div>
+      </ResponsiveModal>
     </div>
   );
 };

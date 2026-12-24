@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
+import { UserPlus } from 'lucide-react';
 import type { Contact } from '../types';
 import { getContactPortraitUrl, getPersonInitials } from './DashboardIcons';
+import { ResponsiveModal } from './ResponsiveModal';
 
 interface ContactsPanelProps {
   contacts: Contact[];
@@ -24,6 +26,7 @@ export function ContactsPanel({
   const [searchQuery, setSearchQuery] = useState('');
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [showAddModal, setShowAddModal] = useState(false);
 
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -60,6 +63,7 @@ export function ContactsPanel({
       setPhone('');
       setCompany('');
       setNotes('');
+      setShowAddModal(false);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not save contact.');
     } finally {
@@ -69,30 +73,64 @@ export function ContactsPanel({
 
   return (
     <div className="rt-grid">
-      {/* Left: Saved contacts — exact HTML .card.s8 */}
-      <section className="rt-card rt-s8">
-        <h3>Saved contacts</h3>
+      <section className="rt-card rt-s12">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+          <div>
+            <h3 className="!mb-0">Saved contacts ({contacts.length})</h3>
+            <p className="text-xs text-[#62678a] mt-0.5">
+              One-click calling, SMS, and outbound AI campaign targeting.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="rt-btn rt-btn-primary rt-btn-sm"
+            onClick={() => {
+              setErrorMsg('');
+              setShowAddModal(true);
+            }}
+          >
+            <UserPlus className="w-3.5 h-3.5" />
+            Add contact
+          </button>
+        </div>
 
-        <label className="block mb-3">
+        <label className="block mb-3 max-w-md">
           <span className="rt-field-label">Search</span>
           <input
             type="search"
             className="rt-input"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Name or number"
+            placeholder="Search by name, phone, or company..."
           />
         </label>
 
         {filtered.length === 0 ? (
-          <p className="rt-m">
-            No contacts yet. Add your first contact on the right for one-click calling and SMS.
-          </p>
+          <div className="rounded-2xl border border-dashed border-[#140f45]/14 bg-[#f8f8fd]/80 p-6 text-center space-y-2">
+            <p className="text-xs font-semibold text-[#140f45]">
+              {contacts.length === 0 ? 'No contacts saved yet' : 'No contacts match your search'}
+            </p>
+            <p className="rt-m !mb-0">
+              {contacts.length === 0
+                ? 'Add your first contact for one-click calling, SMS, and WhatsApp.'
+                : 'Try a different name, phone number, or company.'}
+            </p>
+            {contacts.length === 0 && (
+              <button
+                type="button"
+                className="rt-btn rt-btn-primary rt-btn-sm mt-1"
+                onClick={() => setShowAddModal(true)}
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                Add first contact
+              </button>
+            )}
+          </div>
         ) : (
           <div>
             {filtered.map((c, idx) => {
               const portrait = getContactPortraitUrl(c.name);
-              const detail = [c.phone, c.company, c.notes].filter(Boolean).join(', ');
+              const detail = [c.phone, c.company, c.notes].filter(Boolean).join(' · ');
               return (
                 <div key={c.id} className={idx === 0 ? 'rt-row rt-row-first' : 'rt-row'}>
                   <span className="rt-av">
@@ -132,10 +170,13 @@ export function ContactsPanel({
         )}
       </section>
 
-      {/* Right: Add contact — exact HTML .card.s4 */}
-      <section className="rt-card rt-s4">
-        <h3>Add contact</h3>
-
+      <ResponsiveModal
+        open={showAddModal}
+        onClose={() => setShowAddModal(false)}
+        size="sm"
+        title="Add contact"
+        subtitle="Save a customer or team contact for instant calling and messaging."
+      >
         <form onSubmit={handleAdd} className="space-y-3">
           <label className="block">
             <span className="rt-field-label">Name</span>
@@ -145,6 +186,7 @@ export function ContactsPanel({
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="Full name"
+              autoFocus
             />
           </label>
 
@@ -155,7 +197,7 @@ export function ContactsPanel({
               className="rt-input"
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
-              placeholder="+1"
+              placeholder="+14155550199"
             />
           </label>
 
@@ -183,11 +225,20 @@ export function ContactsPanel({
 
           {errorMsg && <p className="text-xs text-rose-700 font-medium">{errorMsg}</p>}
 
-          <button type="submit" className="rt-btn rt-btn-primary" disabled={saving}>
-            {saving ? 'Saving...' : 'Save'}
-          </button>
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#140f45]/8">
+            <button
+              type="button"
+              className="rt-btn rt-btn-sm"
+              onClick={() => setShowAddModal(false)}
+            >
+              Cancel
+            </button>
+            <button type="submit" className="rt-btn rt-btn-primary rt-btn-sm" disabled={saving}>
+              {saving ? 'Saving...' : 'Save contact'}
+            </button>
+          </div>
         </form>
-      </section>
+      </ResponsiveModal>
     </div>
   );
 }

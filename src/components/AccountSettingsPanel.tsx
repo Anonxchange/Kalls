@@ -8,6 +8,7 @@ import {
   DashKeyIcon,
   DashSignOutIcon,
 } from './DashboardIcons';
+import { ResponsiveModal } from './ResponsiveModal';
 
 interface AccountSettingsPanelProps {
   user: AuthUser;
@@ -35,6 +36,7 @@ export const AccountSettingsPanel: React.FC<AccountSettingsPanelProps> = ({
   const [profileStatus, setProfileStatus] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
 
+  const [showPasswordModal, setShowPasswordModal] = useState(false);
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [passwordStatus, setPasswordStatus] = useState('');
@@ -86,6 +88,7 @@ export const AccountSettingsPanel: React.FC<AccountSettingsPanelProps> = ({
       setNewPassword('');
       setConfirmPassword('');
       setPasswordStatus('Password updated successfully.');
+      setShowPasswordModal(false);
     } catch (err) {
       setPasswordError(err instanceof Error ? err.message : 'Could not update password.');
     } finally {
@@ -97,20 +100,46 @@ export const AccountSettingsPanel: React.FC<AccountSettingsPanelProps> = ({
 
   return (
     <div className="rt-grid">
-      {/* Profile */}
+      {passwordStatus && (
+        <div className="rt-card rt-s12 flex items-center justify-between gap-3 py-3!">
+          <span className="text-xs font-semibold text-emerald-700">{passwordStatus}</span>
+          <button
+            type="button"
+            onClick={() => setPasswordStatus('')}
+            className="rt-btn rt-btn-sm shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Profile & Security */}
       <div className="rt-card rt-s6">
-        <div className="flex items-center gap-3 mb-4">
-          <img
-            src={DASHBOARD_ASSETS.ownerAvatar}
-            alt={fullName || user.email}
-            className="w-11 h-11 rounded-full object-cover object-top border border-[#140f45]/10"
-          />
-          <div className="min-w-0">
-            <h2 className="mb-0!">Profile</h2>
-            <p className="text-xs text-[#62678a] truncate">
-              {user.email} · {isOwner ? 'Workspace Owner' : 'Team Member'}
-            </p>
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <img
+              src={DASHBOARD_ASSETS.ownerAvatar}
+              alt={fullName || user.email}
+              className="w-11 h-11 rounded-full object-cover object-top border border-[#140f45]/10"
+            />
+            <div className="min-w-0">
+              <h2 className="mb-0!">Profile</h2>
+              <p className="text-xs text-[#62678a] truncate">
+                {user.email} · {isOwner ? 'Workspace Owner' : 'Team Member'}
+              </p>
+            </div>
           </div>
+          <button
+            type="button"
+            onClick={() => {
+              setPasswordError('');
+              setShowPasswordModal(true);
+            }}
+            className="rt-btn rt-btn-sm"
+          >
+            <DashKeyIcon size={14} className="text-[#5b3df5]" />
+            Change password
+          </button>
         </div>
 
         <form onSubmit={handleSaveProfile} className="space-y-3">
@@ -148,48 +177,6 @@ export const AccountSettingsPanel: React.FC<AccountSettingsPanelProps> = ({
           )}
           <button type="submit" disabled={savingProfile} className="rt-btn rt-btn-primary">
             {savingProfile ? 'Saving...' : 'Save profile'}
-          </button>
-        </form>
-      </div>
-
-      {/* Password and security */}
-      <div className="rt-card rt-s6">
-        <div className="flex items-center gap-2 mb-4">
-          <DashKeyIcon size={19} className="text-[#5b3df5]" />
-          <h2 className="mb-0!">Password and security</h2>
-        </div>
-
-        <form onSubmit={handleUpdatePassword} className="space-y-3">
-          <div>
-            <label className="rt-field-label">New password</label>
-            <input
-              type="password"
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-              placeholder="At least 6 characters"
-              autoComplete="new-password"
-              className="rt-input"
-            />
-          </div>
-          <div>
-            <label className="rt-field-label">Confirm new password</label>
-            <input
-              type="password"
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              placeholder="Re-enter new password"
-              autoComplete="new-password"
-              className="rt-input"
-            />
-          </div>
-          {passwordError && (
-            <p className="text-xs font-semibold text-rose-700">{passwordError}</p>
-          )}
-          {passwordStatus && (
-            <p className="text-xs font-semibold text-emerald-700">{passwordStatus}</p>
-          )}
-          <button type="submit" disabled={savingPassword} className="rt-btn rt-btn-primary">
-            {savingPassword ? 'Updating...' : 'Update password'}
           </button>
         </form>
       </div>
@@ -265,7 +252,7 @@ export const AccountSettingsPanel: React.FC<AccountSettingsPanelProps> = ({
       </div>
 
       {/* Workspace shortcuts */}
-      <div className="rt-card rt-s6">
+      <div className="rt-card rt-s12">
         <h2>Workspace</h2>
         {(
           [
@@ -298,6 +285,56 @@ export const AccountSettingsPanel: React.FC<AccountSettingsPanelProps> = ({
           Sign out
         </button>
       </div>
+
+      {/* Change Password Modal */}
+      <ResponsiveModal
+        open={showPasswordModal}
+        onClose={() => setShowPasswordModal(false)}
+        size="sm"
+        title="Change password"
+        subtitle="Update the password for your workspace login."
+      >
+        <form onSubmit={handleUpdatePassword} className="space-y-3">
+          <div>
+            <label className="rt-field-label">New password</label>
+            <input
+              type="password"
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              placeholder="At least 6 characters"
+              autoComplete="new-password"
+              className="rt-input"
+              autoFocus
+            />
+          </div>
+          <div>
+            <label className="rt-field-label">Confirm new password</label>
+            <input
+              type="password"
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              placeholder="Re-enter new password"
+              autoComplete="new-password"
+              className="rt-input"
+            />
+          </div>
+          {passwordError && (
+            <p className="text-xs font-semibold text-rose-700">{passwordError}</p>
+          )}
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#140f45]/8">
+            <button
+              type="button"
+              onClick={() => setShowPasswordModal(false)}
+              className="rt-btn rt-btn-sm"
+            >
+              Cancel
+            </button>
+            <button type="submit" disabled={savingPassword} className="rt-btn rt-btn-primary rt-btn-sm">
+              {savingPassword ? 'Updating...' : 'Update password'}
+            </button>
+          </div>
+        </form>
+      </ResponsiveModal>
     </div>
   );
 };

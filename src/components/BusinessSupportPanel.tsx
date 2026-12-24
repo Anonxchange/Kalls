@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { FileCheck2, MessageSquarePlus } from 'lucide-react';
 import type { BusinessVerificationRecord, SupportTicket, WorkspaceConfig } from '../types';
 import {
   DashCheckIcon,
@@ -6,6 +7,7 @@ import {
   DashMailIcon,
   DashUploadIcon,
 } from './DashboardIcons';
+import { ResponsiveModal } from './ResponsiveModal';
 
 interface BusinessSupportPanelProps {
   workspace: WorkspaceConfig | null;
@@ -42,6 +44,9 @@ export const BusinessSupportPanel: React.FC<BusinessSupportPanelProps> = ({
   const [sendingTicket, setSendingTicket] = useState(false);
   const [copiedSupportEmail, setCopiedSupportEmail] = useState(false);
 
+  const [showRegModal, setShowRegModal] = useState(false);
+  const [showTicketModal, setShowTicketModal] = useState(false);
+
   const supportMailtoHref = `mailto:support@relaytones.com?subject=${encodeURIComponent(
     ticketSubject.trim() ||
       `${ticketTopic} - ${workspace?.brandName || workspace?.name || 'My Workspace'}`,
@@ -77,6 +82,7 @@ export const BusinessSupportPanel: React.FC<BusinessSupportPanelProps> = ({
     };
     onSaveVerification(next);
     setRegStatusMessage('Submitted for compliance review. Your Home checklist has been updated.');
+    setShowRegModal(false);
   };
 
   const handleCreateTicket = async (e: React.FormEvent) => {
@@ -111,6 +117,7 @@ export const BusinessSupportPanel: React.FC<BusinessSupportPanelProps> = ({
       setTicketSubject('');
       setTicketMessage('');
       setTicketFeedback('Support ticket logged. Our team will reply to your email.');
+      setShowTicketModal(false);
     } finally {
       setSendingTicket(false);
     }
@@ -125,9 +132,169 @@ export const BusinessSupportPanel: React.FC<BusinessSupportPanelProps> = ({
 
   return (
     <div className="rt-grid">
-      {/* Business registration */}
-      <div className="rt-card rt-s8">
-        <h2>Business registration</h2>
+      {(regStatusMessage || ticketFeedback) && (
+        <div className="rt-card rt-s12 flex items-center justify-between gap-3 py-3!">
+          <span className="text-xs font-semibold text-emerald-700">
+            {regStatusMessage || ticketFeedback}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setRegStatusMessage('');
+              setTicketFeedback('');
+            }}
+            className="rt-btn rt-btn-sm shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Left: Business verification overview */}
+      <div className="rt-card rt-s6">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div className="flex items-center gap-2">
+            <h2 className="mb-0!">Business verification</h2>
+            <span
+              className={`rt-tag ${
+                verification.status === 'verified'
+                  ? 'rt-tag-ok'
+                  : verification.status === 'in_review'
+                    ? 'rt-tag-warn'
+                    : ''
+              }`}
+            >
+              {verification.status === 'verified' ? (
+                <DashCheckIcon size={13} />
+              ) : (
+                <DashClockIcon size={13} />
+              )}
+              {badgeLabel}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowRegModal(true)}
+            className="rt-btn rt-btn-primary rt-btn-sm"
+          >
+            <FileCheck2 className="w-3.5 h-3.5" />
+            {verification.legalName ? 'Edit details' : 'Submit registration'}
+          </button>
+        </div>
+
+        {verification.legalName && (
+          <div className="rounded-xl border border-[#140f45]/8 bg-[#f8f8fd] p-3 mb-3 text-xs space-y-1">
+            <p className="font-semibold text-[#140f45]">{verification.legalName}</p>
+            <p className="text-[#62678a]">
+              {verification.country}
+              {verification.registrationNumber ? ` · ID: ${verification.registrationNumber}` : ''}
+              {verification.documentName ? ` · Doc: ${verification.documentName}` : ''}
+            </p>
+          </div>
+        )}
+
+        <div>
+          <div className="rt-row rt-row-first">
+            <span className="rt-av">1</span>
+            <span className="rt-row-who">
+              <b>Submit details</b>
+              <small>Business identity &amp; registration document</small>
+            </span>
+          </div>
+          <div className="rt-row">
+            <span className="rt-av">2</span>
+            <span className="rt-row-who">
+              <b>Compliance review</b>
+              <small>Carrier trust &amp; caller ID verification</small>
+            </span>
+          </div>
+          <div className="rt-row">
+            <span className="rt-av">3</span>
+            <span className="rt-row-who">
+              <b>Approved</b>
+              <small>Higher daily limits &amp; AI agents unlocked</small>
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Right: Support & tickets */}
+      <div className="rt-card rt-s6">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <h2 className="mb-0!">Support &amp; tickets ({tickets.length})</h2>
+          <button
+            type="button"
+            onClick={() => setShowTicketModal(true)}
+            className="rt-btn rt-btn-primary rt-btn-sm"
+          >
+            <MessageSquarePlus className="w-3.5 h-3.5" />
+            New ticket
+          </button>
+        </div>
+
+        {/* Direct Email Support Bar */}
+        <div className="rounded-2xl border border-[#5b3df5]/18 bg-[#f8f8fd] p-3.5 mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-0.5 min-w-0">
+            <p className="text-xs font-semibold text-[#140f45]">
+              Direct approval &amp; workspace support
+            </p>
+            <p className="text-xs text-[#62678a]">
+              Email{' '}
+              <a
+                href={supportMailtoHref}
+                className="font-semibold text-[#5b3df5] hover:underline"
+              >
+                support@relaytones.com
+              </a>
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <a
+              href={supportMailtoHref}
+              className="rt-btn rt-btn-primary rt-btn-sm no-underline"
+            >
+              <DashMailIcon size={14} />
+              Email
+            </a>
+            <button
+              type="button"
+              onClick={() => void handleCopySupportEmail()}
+              className="rt-btn rt-btn-sm"
+            >
+              {copiedSupportEmail ? 'Copied!' : 'Copy'}
+            </button>
+          </div>
+        </div>
+
+        {tickets.length === 0 ? (
+          <p className="text-xs text-[#62678a]">
+            No support tickets yet. Email support@relaytones.com or open a new ticket above.
+          </p>
+        ) : (
+          <div>
+            {tickets.map((t, idx) => (
+              <div key={t.id} className={`rt-row ${idx === 0 ? 'rt-row-first' : ''}`}>
+                <span className="rt-row-who">
+                  <b>{t.subject}</b>
+                  <small>
+                    {t.topic} · {new Date(t.createdAt).toLocaleDateString()}
+                  </small>
+                </span>
+                <span className="rt-tag">{t.status}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Business Registration Modal */}
+      <ResponsiveModal
+        open={showRegModal}
+        onClose={() => setShowRegModal(false)}
+        size="md"
+        title="Business registration"
+        subtitle="Submit your legal entity details for carrier trust and higher daily calling limits."
+      >
         <form onSubmit={handleSubmitVerification} className="space-y-3.5">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
@@ -210,99 +377,29 @@ export const BusinessSupportPanel: React.FC<BusinessSupportPanelProps> = ({
             </label>
           </div>
 
-          {regStatusMessage && (
-            <p className="text-xs font-semibold text-[#5b3df5]">{regStatusMessage}</p>
-          )}
-
-          <button type="submit" className="rt-btn rt-btn-primary">
-            Submit for review
-          </button>
-        </form>
-      </div>
-
-      {/* Verification status */}
-      <div className="rt-card rt-s4">
-        <h2>Verification status</h2>
-        <div className="mb-3">
-          <span
-            className={`rt-tag ${
-              verification.status === 'verified'
-                ? 'rt-tag-ok'
-                : verification.status === 'in_review'
-                  ? 'rt-tag-warn'
-                  : ''
-            }`}
-          >
-            {verification.status === 'verified' ? (
-              <DashCheckIcon size={14} />
-            ) : (
-              <DashClockIcon size={14} />
-            )}
-            {badgeLabel}
-          </span>
-        </div>
-
-        <div className="rt-row rt-row-first">
-          <span className="rt-av">1</span>
-          <span className="rt-row-who">
-            <b>Submit details</b>
-            <small>Business identity & registration document</small>
-          </span>
-        </div>
-        <div className="rt-row">
-          <span className="rt-av">2</span>
-          <span className="rt-row-who">
-            <b>Compliance review</b>
-            <small>Carrier trust & caller ID verification</small>
-          </span>
-        </div>
-        <div className="rt-row">
-          <span className="rt-av">3</span>
-          <span className="rt-row-who">
-            <b>Approved</b>
-            <small>Higher daily limits & AI agents unlocked</small>
-          </span>
-        </div>
-      </div>
-
-      {/* Contact support */}
-      <div className="rt-card rt-s8">
-        <h2>Contact support</h2>
-
-        {/* Direct Email Support Card */}
-        <div className="rounded-2xl border border-[#5b3df5]/18 bg-[#f8f8fd] p-3.5 mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="space-y-0.5">
-            <p className="text-xs font-semibold text-[#140f45]">
-              Email us directly for workspace approval or support
-            </p>
-            <p className="text-xs text-[#62678a]">
-              Reach our team anytime at{' '}
-              <a
-                href={supportMailtoHref}
-                className="font-semibold text-[#5b3df5] hover:underline"
-              >
-                support@relaytones.com
-              </a>
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <a
-              href={supportMailtoHref}
-              className="rt-btn rt-btn-primary rt-btn-sm no-underline"
-            >
-              <DashMailIcon size={14} />
-              Email support
-            </a>
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#140f45]/8">
             <button
               type="button"
-              onClick={() => void handleCopySupportEmail()}
+              onClick={() => setShowRegModal(false)}
               className="rt-btn rt-btn-sm"
             >
-              {copiedSupportEmail ? 'Copied!' : 'Copy email'}
+              Cancel
+            </button>
+            <button type="submit" className="rt-btn rt-btn-primary rt-btn-sm">
+              Submit for review
             </button>
           </div>
-        </div>
+        </form>
+      </ResponsiveModal>
 
+      {/* New Support Ticket Modal */}
+      <ResponsiveModal
+        open={showTicketModal}
+        onClose={() => setShowTicketModal(false)}
+        size="md"
+        title="Contact support"
+        subtitle="Open a ticket or reach us directly at support@relaytones.com."
+      >
         <form onSubmit={handleCreateTicket} className="space-y-3.5">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
@@ -353,46 +450,24 @@ export const BusinessSupportPanel: React.FC<BusinessSupportPanelProps> = ({
             />
           </div>
 
-          {ticketFeedback && (
-            <p className="text-xs font-semibold text-emerald-700">{ticketFeedback}</p>
-          )}
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button type="submit" disabled={sendingTicket} className="rt-btn rt-btn-primary">
-              <DashMailIcon size={16} />
-              {sendingTicket ? 'Sending...' : 'Send support request'}
-            </button>
-            <a
-              href={supportMailtoHref}
-              className="rt-btn no-underline"
-            >
-              Open in email app
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#140f45]/8">
+            <a href={supportMailtoHref} className="rt-btn rt-btn-sm no-underline mr-auto">
+              Open email app
             </a>
+            <button
+              type="button"
+              onClick={() => setShowTicketModal(false)}
+              className="rt-btn rt-btn-sm"
+            >
+              Cancel
+            </button>
+            <button type="submit" disabled={sendingTicket} className="rt-btn rt-btn-primary rt-btn-sm">
+              <DashMailIcon size={14} />
+              {sendingTicket ? 'Sending...' : 'Send request'}
+            </button>
           </div>
         </form>
-      </div>
-
-      {/* Tickets list */}
-      <div className="rt-card rt-s4">
-        <h2>Your tickets</h2>
-        {tickets.length === 0 ? (
-          <p className="text-xs text-[#62678a]">No support tickets yet.</p>
-        ) : (
-          <div>
-            {tickets.map((t, idx) => (
-              <div key={t.id} className={`rt-row ${idx === 0 ? 'rt-row-first' : ''}`}>
-                <span className="rt-row-who">
-                  <b>{t.subject}</b>
-                  <small>
-                    {t.topic} · {new Date(t.createdAt).toLocaleDateString()}
-                  </small>
-                </span>
-                <span className="rt-tag">{t.status}</span>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+      </ResponsiveModal>
     </div>
   );
 };

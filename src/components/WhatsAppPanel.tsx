@@ -7,6 +7,8 @@ import type {
   WorkspaceConfig,
 } from '../types';
 import { readJsonResponse } from '../utils/http';
+import { MessageSquarePlus } from 'lucide-react';
+import { ResponsiveModal } from './ResponsiveModal';
 import {
   DashDialerIcon,
   DashSendIcon,
@@ -77,6 +79,7 @@ export const WhatsAppPanel: React.FC<WhatsAppPanelProps> = ({
   const [waStatus, setWaStatus] = useState<WhatsAppStatusPayload | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(true);
   const [showSetup, setShowSetup] = useState(false);
+  const [showNewChatModal, setShowNewChatModal] = useState(false);
   const [copiedWebhook, setCopiedWebhook] = useState(false);
 
   const [selectedPhone, setSelectedPhone] = useState('');
@@ -196,6 +199,7 @@ export const WhatsAppPanel: React.FC<WhatsAppPanelProps> = ({
     const cleaned = newChatPhone.trim();
     if (!cleaned) return;
     setSelectedPhone(cleaned);
+    setShowNewChatModal(false);
     setFeedback(`Opened WhatsApp chat with ${newChatName.trim() || cleaned}.`);
   };
 
@@ -365,72 +369,30 @@ export const WhatsAppPanel: React.FC<WhatsAppPanelProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setShowSetup((v) => !v)}
+              onClick={() => setShowSetup(true)}
               className="rt-btn rt-btn-sm"
             >
-              {showSetup ? 'Hide setup' : 'Cloud API setup'}
+              Cloud API setup
             </button>
           </div>
         </div>
-
-        {showSetup && (
-          <div className="mt-4 pt-4 border-t border-[#e8e9f1] grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-            <div className="rounded-xl border border-[#140f45]/10 bg-[#f8f8fd] p-3 space-y-1.5">
-              <p className="font-semibold text-[#140f45]">1. Meta Webhook Callback URL</p>
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  readOnly
-                  value={waStatus?.webhookUrl || `${window.location.origin}/api/webhooks/whatsapp`}
-                  className="rt-input font-mono text-[11px]!"
-                />
-                <button type="button" onClick={() => void handleCopyWebhook()} className="rt-btn rt-btn-sm shrink-0">
-                  {copiedWebhook ? 'Copied' : 'Copy'}
-                </button>
-              </div>
-              <p className="text-[11px] text-[#62678a]">
-                Subscribe to the <code className="font-mono">messages</code> webhook field in Meta Developer Portal.
-              </p>
-            </div>
-            <div className="rounded-xl border border-[#140f45]/10 bg-[#f8f8fd] p-3 space-y-1.5">
-              <p className="font-semibold text-[#140f45]">2. Required Server Environment Variables</p>
-              <p className="text-[11px] font-mono text-[#4e5478] leading-relaxed">
-                WHATSAPP_ACCESS_TOKEN · WHATSAPP_PHONE_NUMBER_ID · WHATSAPP_VERIFY_TOKEN · WHATSAPP_APP_SECRET
-              </p>
-              <p className="text-[11px] text-[#62678a]">
-                Webhook signatures (<code className="font-mono">X-Hub-Signature-256</code>) are verified automatically when <code className="font-mono">WHATSAPP_APP_SECRET</code> is set.
-              </p>
-            </div>
-          </div>
-        )}
       </div>
 
-      {/* Left Pane: WhatsApp Conversations + New Chat */}
+      {/* Left Pane: WhatsApp Conversations */}
       <div className="rt-card rt-s4 flex flex-col">
-        <h2>WhatsApp chats ({threads.length})</h2>
-        <form onSubmit={handleStartNewChat} className="space-y-2 mb-3 pb-3 border-b border-[#e8e9f1]">
-          <input
-            type="tel"
-            value={newChatPhone}
-            onChange={(e) => setNewChatPhone(e.target.value)}
-            placeholder="Start new chat (+234... or +1...)"
-            className="rt-input"
-          />
-          <div className="flex items-center gap-2">
-            <input
-              type="text"
-              value={newChatName}
-              onChange={(e) => setNewChatName(e.target.value)}
-              placeholder="Customer name (optional)"
-              className="rt-input flex-1"
-            />
-            <button type="submit" disabled={!newChatPhone.trim()} className="rt-btn rt-btn-primary rt-btn-sm shrink-0 disabled:opacity-50">
-              Open
-            </button>
-          </div>
-        </form>
+        <div className="flex items-center justify-between gap-2 mb-3">
+          <h2 className="mb-0!">WhatsApp chats ({threads.length})</h2>
+          <button
+            type="button"
+            onClick={() => setShowNewChatModal(true)}
+            className="rt-btn rt-btn-primary rt-btn-sm"
+          >
+            <MessageSquarePlus className="w-3.5 h-3.5" />
+            New chat
+          </button>
+        </div>
 
-        <div className="flex-1 overflow-y-auto max-h-[420px]">
+        <div className="flex-1 overflow-y-auto max-h-[440px]">
           {threads.length === 0 ? (
             <div className="space-y-2 py-2">
               <p className="text-xs text-[#62678a]">
@@ -597,6 +559,130 @@ export const WhatsAppPanel: React.FC<WhatsAppPanelProps> = ({
           </div>
         </form>
       </div>
+
+      {/* Meta Cloud API Setup Modal */}
+      <ResponsiveModal
+        open={showSetup}
+        onClose={() => setShowSetup(false)}
+        size="md"
+        title="WhatsApp Cloud API setup"
+        subtitle="Connect your official Meta WhatsApp Business webhook and credentials."
+        footer={
+          <button
+            type="button"
+            onClick={() => setShowSetup(false)}
+            className="rt-btn rt-btn-primary rt-btn-sm"
+          >
+            Done
+          </button>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          <div className="rounded-xl border border-[#140f45]/10 bg-[#f8f8fd] p-3.5 space-y-2">
+            <p className="font-semibold text-[#140f45]">1. Meta Webhook Callback URL</p>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                readOnly
+                value={waStatus?.webhookUrl || `${window.location.origin}/api/webhooks/whatsapp`}
+                className="rt-input font-mono text-[11px]!"
+              />
+              <button
+                type="button"
+                onClick={() => void handleCopyWebhook()}
+                className="rt-btn rt-btn-sm shrink-0"
+              >
+                {copiedWebhook ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+            <p className="text-[11px] text-[#62678a]">
+              Subscribe to the <code className="font-mono">messages</code> webhook field in Meta Developer Portal.
+            </p>
+          </div>
+          <div className="rounded-xl border border-[#140f45]/10 bg-[#f8f8fd] p-3.5 space-y-2">
+            <p className="font-semibold text-[#140f45]">2. Required Server Environment Variables</p>
+            <p className="text-[11px] font-mono text-[#4e5478] leading-relaxed">
+              WHATSAPP_ACCESS_TOKEN · WHATSAPP_PHONE_NUMBER_ID · WHATSAPP_VERIFY_TOKEN · WHATSAPP_APP_SECRET
+            </p>
+            <p className="text-[11px] text-[#62678a]">
+              Webhook signatures (<code className="font-mono">X-Hub-Signature-256</code>) are verified automatically when{' '}
+              <code className="font-mono">WHATSAPP_APP_SECRET</code> is set.
+            </p>
+          </div>
+        </div>
+      </ResponsiveModal>
+
+      {/* Start New WhatsApp Chat Modal */}
+      <ResponsiveModal
+        open={showNewChatModal}
+        onClose={() => setShowNewChatModal(false)}
+        size="sm"
+        title="Start new WhatsApp chat"
+        subtitle="Enter a customer number in international E.164 format or pick a saved contact."
+      >
+        <form onSubmit={handleStartNewChat} className="space-y-3">
+          {contacts.length > 0 && (
+            <label className="block">
+              <span className="rt-field-label">Quick-pick saved contact</span>
+              <select
+                className="rt-input"
+                defaultValue=""
+                onChange={(e) => {
+                  const found = contacts.find((c) => c.id === e.target.value);
+                  if (found) {
+                    setNewChatPhone(found.phone);
+                    setNewChatName(found.name);
+                  }
+                }}
+              >
+                <option value="">Select a saved contact...</option>
+                {contacts.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} ({c.phone})
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <label className="block">
+            <span className="rt-field-label">Customer phone (E.164)</span>
+            <input
+              type="tel"
+              value={newChatPhone}
+              onChange={(e) => setNewChatPhone(e.target.value)}
+              placeholder="+2348012345678 or +14155550199"
+              className="rt-input"
+              autoFocus
+            />
+          </label>
+          <label className="block">
+            <span className="rt-field-label">Customer name (optional)</span>
+            <input
+              type="text"
+              value={newChatName}
+              onChange={(e) => setNewChatName(e.target.value)}
+              placeholder="e.g. Chinedu Okafor"
+              className="rt-input"
+            />
+          </label>
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#140f45]/8">
+            <button
+              type="button"
+              onClick={() => setShowNewChatModal(false)}
+              className="rt-btn rt-btn-sm"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={!newChatPhone.trim()}
+              className="rt-btn rt-btn-primary rt-btn-sm disabled:opacity-50"
+            >
+              Open chat
+            </button>
+          </div>
+        </form>
+      </ResponsiveModal>
     </div>
   );
 };

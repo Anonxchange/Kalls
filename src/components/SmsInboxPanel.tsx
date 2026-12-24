@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { MessageSquarePlus } from 'lucide-react';
 import type {
   BillingRateCard,
   Contact,
@@ -11,6 +12,7 @@ import type {
 } from '../types';
 import { readJsonResponse } from '../utils/http';
 import { getContactPortraitUrl, getPersonInitials } from './DashboardIcons';
+import { ResponsiveModal } from './ResponsiveModal';
 
 type SmsFolder = 'inbox' | 'sent' | 'outbox' | 'drafts';
 
@@ -137,8 +139,8 @@ export function SmsInboxPanel({
   );
 
   const [drafts, setDrafts] = useState<SmsDraft[]>([]);
+  const [showComposeModal, setShowComposeModal] = useState(false);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
-  const composeCardRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     try {
@@ -228,10 +230,8 @@ export function SmsInboxPanel({
       setComposeBody('');
       setSelectedThreadPhone(norm);
       setErrorBanner('');
+      setShowComposeModal(true);
       onClearPrefill?.();
-      setTimeout(() => {
-        composeCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      }, 60);
     }
   }, [prefillPhone, prefillName, onClearPrefill, resolveDisplayName]);
 
@@ -352,7 +352,7 @@ export function SmsInboxPanel({
     setComposeBody(draft.body);
     setErrorBanner('');
     setStatusBanner('');
-    composeCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    setShowComposeModal(true);
   };
 
   const handleSaveDraft = (custom?: {
@@ -529,6 +529,7 @@ export function SmsInboxPanel({
       setActiveDraftId(null);
       setComposeBody('');
       setSelectedThreadPhone(targetPhone);
+      setShowComposeModal(false);
     }
   };
 
@@ -651,7 +652,7 @@ export function SmsInboxPanel({
     if (item.serverId) {
       void handleDeleteServerSms(item.serverId);
     }
-    composeCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    setShowComposeModal(true);
   };
 
   const combinedOutboxCount = localOutbox.length + serverOutboxMessages.length;
@@ -685,14 +686,27 @@ export function SmsInboxPanel({
           ))}
         </div>
 
-        {(statusBanner || errorBanner) && (
-          <span
-            className={`text-xs font-medium ${errorBanner ? 'text-rose-700' : 'text-emerald-700'}`}
-            role="status"
+        <div className="flex flex-wrap items-center gap-2">
+          {(statusBanner || errorBanner) && (
+            <span
+              className={`text-xs font-medium ${errorBanner ? 'text-rose-700' : 'text-emerald-700'}`}
+              role="status"
+            >
+              {errorBanner || statusBanner}
+            </span>
+          )}
+          <button
+            type="button"
+            className="rt-btn rt-btn-primary rt-btn-sm"
+            onClick={() => {
+              setErrorBanner('');
+              setShowComposeModal(true);
+            }}
           >
-            {errorBanner || statusBanner}
-          </span>
-        )}
+            <MessageSquarePlus className="w-3.5 h-3.5" />
+            New SMS
+          </button>
+        </div>
       </div>
 
       {/* Left card: Messages folder list — exact HTML .card.s4 */}
@@ -1008,11 +1022,15 @@ export function SmsInboxPanel({
         </form>
       </section>
 
-      {/* Bottom full-width card: New message — exact HTML .card.s12 */}
-      <section ref={composeCardRef} className="rt-card rt-s12">
-        <h3>New message</h3>
-
-        <form onSubmit={handleComposeSubmit}>
+      {/* New Message Compose Modal (Bottom Sheet on mobile / Dialog on tablet & desktop) */}
+      <ResponsiveModal
+        open={showComposeModal}
+        onClose={() => setShowComposeModal(false)}
+        size="md"
+        title={activeDraftId ? 'Edit SMS draft' : 'New SMS message'}
+        subtitle="Send a text from your dedicated line or generate a quick AI draft."
+      >
+        <form onSubmit={handleComposeSubmit} className="space-y-3.5">
           <div className="rt-g">
             <label className="block">
               <span className="rt-field-label">From line</span>
@@ -1086,32 +1104,28 @@ export function SmsInboxPanel({
             </label>
           </div>
 
-          <label className="block mb-3">
+          <label className="block">
             <span className="rt-field-label">
               Message
               {composeMetrics.chars > 0
                 ? ` · ${composeMetrics.chars} chars · ${composeMetrics.segments} seg (${formatCents(composeMetrics.segments * composeDestinationRate.rateCents)} ${composeDestinationRate.regionLabel})`
                 : ''}
             </span>
-            <input
-              type="text"
-              className="rt-input"
+            <textarea
+              rows={3}
+              className="rt-input min-h-[84px]"
               value={composeBody}
               onChange={(e) => setComposeBody(e.target.value)}
-              placeholder="Your message"
+              placeholder="Write your SMS message..."
             />
           </label>
 
-          <div className="rt-bar">
-            <button type="submit" className="rt-btn rt-btn-primary" disabled={sending}>
-              {sending ? 'Sending...' : 'Send message'}
-            </button>
-            <button type="button" className="rt-btn" onClick={() => handleSaveDraft()}>
-              Save draft
-            </button>
+          {errorBanner && <p className="text-xs font-medium text-rose-700">{errorBanner}</p>}
+
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#140f45]/8">
             <button
               type="button"
-              className="rt-btn"
+              className="rt-btn rt-btn-sm mr-auto"
               disabled={draftingAi}
               onClick={() => void handleAiDraftReply('compose', composeBody, composeContactName)}
             >
@@ -1119,20 +1133,34 @@ export function SmsInboxPanel({
             </button>
             <button
               type="button"
-              className="rt-btn"
+              className="rt-btn rt-btn-sm"
+              onClick={() => {
+                handleSaveDraft();
+                setShowComposeModal(false);
+              }}
+            >
+              Save draft
+            </button>
+            <button
+              type="button"
+              className="rt-btn rt-btn-sm"
               onClick={() => {
                 setActiveDraftId(null);
                 setComposeToPhone('');
                 setComposeContactName('');
                 setComposeBody('');
                 setErrorBanner('');
+                setShowComposeModal(false);
               }}
             >
               Cancel
             </button>
+            <button type="submit" className="rt-btn rt-btn-primary rt-btn-sm" disabled={sending}>
+              {sending ? 'Sending...' : 'Send message'}
+            </button>
           </div>
         </form>
-      </section>
+      </ResponsiveModal>
     </div>
   );
 }
