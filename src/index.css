@@ -3757,8 +3757,17 @@ html {
 }
 
 /* ==========================================================================
-   Relaytone White-Glass Dashboard Shell (Strictly scoped under .rt-dash-shell)
+   Relaytone White-Glass Dashboard Shell & Shared Design Tokens
    ========================================================================== */
+:root {
+  --rt-ink: #140f45;
+  --rt-mute: #62678a;
+  --rt-line: #e8e9f1;
+  --rt-vio: #5b3df5;
+  --rt-soft: #f1eefe;
+  --rt-wash: #fafafd;
+}
+
 .rt-dash-shell {
   --rt-ink: #140f45;
   --rt-mute: #62678a;
@@ -3768,6 +3777,7 @@ html {
   --rt-wash: #fafafd;
   position: relative;
   min-height: 100vh;
+  overflow-x: clip;
   background-color: #ffffff;
   color: var(--rt-ink);
   font: 14px/1.5 'DM Sans', system-ui, sans-serif;
@@ -4057,6 +4067,7 @@ html {
 .rt-s6 { grid-column: span 6; }
 .rt-s5 { grid-column: span 5; }
 .rt-s4 { grid-column: span 4; }
+.rt-s3 { grid-column: span 3; }
 
 /* Horizontal KPI strip */
 .rt-strip {
@@ -4121,8 +4132,8 @@ html {
 }
 
 .rt-btn-primary {
-  background: var(--rt-ink);
-  border-color: var(--rt-ink);
+  background: var(--rt-ink, #140f45);
+  border-color: var(--rt-ink, #140f45);
   color: #ffffff;
 }
 
@@ -4404,6 +4415,16 @@ html {
   .rt-s6,
   .rt-s5,
   .rt-s4 {
+    grid-column: span 12;
+  }
+
+  .rt-s3 {
+    grid-column: span 6;
+  }
+}
+
+@media (max-width: 640px) {
+  .rt-s3 {
     grid-column: span 12;
   }
 }
@@ -5169,8 +5190,11 @@ html {
 /* Clean clickable configuration rows/tiles for opening sheets/dialogs */
 .rt-launcher-grid {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 
 @media (min-width: 640px) {
@@ -5185,6 +5209,10 @@ html {
   justify-content: space-between;
   gap: 12px;
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow: hidden;
   padding: 13px 14px;
   text-align: left;
   border-radius: 14px;
@@ -5214,6 +5242,15 @@ html {
   background: rgba(91, 61, 245, 0.08);
   color: #5b3df5;
   flex-shrink: 0;
+}
+
+/* Seamless framing when AgentVoiceOrb sits inside the Figma Live Call Stage */
+.rt-stage-orb-wrap .rt-voice-orb-wrap {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  padding: 4px 0 2px;
+  gap: 6px;
 }
 
 /* ==========================================================================

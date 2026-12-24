@@ -5193,8 +5193,48 @@ export function DialerPanel({
             </div>
           </div>
 
-          {/* Centerpiece Visual: Keep exact PTT pad for Cloned PTT mode, Figma symmetrical purple waveform for all other modes */}
-          {callVoiceMode === "cloned" && micControlMode === "ptt" ? (
+          {/* Centerpiece Visual: Animated 2-eye rough-gradient orb for AI Agent (no color selector), PTT pad for Cloned PTT, purple waveform for Normal/Cloned Auto */}
+          {callVoiceMode === "voice-agent" ? (
+            <div className="rt-stage-orb-wrap flex justify-center py-1">
+              <AgentVoiceOrb
+                state={
+                  activeCall
+                    ? callOnHold
+                      ? "idle"
+                      : speaking
+                        ? "speaking"
+                        : agentThinking
+                          ? "thinking"
+                          : "listening"
+                    : "idle"
+                }
+                color={agentOrbColor}
+                showColorPicker={false}
+                audioLevelRef={agentOrbAudioLevelRef}
+                size={172}
+                agentName={selectedCallAgent?.name || "AI Agent"}
+                subtitle={
+                  callOnHold
+                    ? "Call on hold"
+                    : activeCall
+                      ? speaking
+                        ? "Agent speaking…"
+                        : agentThinking
+                          ? "Thinking…"
+                          : liveCaption
+                            ? "Hearing speech…"
+                            : activeCall.mode === "local-preview"
+                              ? "Listening to your mic"
+                              : "Listening to caller"
+                      : selectedCallAgent
+                        ? selectedCallAgent.voiceEngine === "cloned-voice"
+                          ? workspace?.voiceName || "Cloned voice ready"
+                          : `${getDeepgramAuraVoiceLabel(selectedCallAgent.auraVoiceModel)} · Ready`
+                        : "Select an AI Agent"
+                }
+              />
+            </div>
+          ) : callVoiceMode === "cloned" && micControlMode === "ptt" ? (
             <button
               type="button"
               aria-pressed={pttHeld}

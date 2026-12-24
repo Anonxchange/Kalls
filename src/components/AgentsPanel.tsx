@@ -1610,12 +1610,12 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
               onClick={() => setActiveSheet('setup')}
               className="rt-launcher-tile"
             >
-              <div className="flex items-center gap-3 min-w-0">
+              <div className="flex items-center gap-3 flex-1 min-w-0">
                 <span className="rt-launcher-icon">
                   <Sliders className="w-4 h-4" />
                 </span>
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold text-[#140f45]">Setup &amp; Voice</p>
+                <div className="flex-1 min-w-0">
+                  <p className="text-xs font-semibold text-[#140f45] truncate">Setup &amp; Voice</p>
                   <p className="text-[11px] text-[#62678a] truncate">
                     Identity, voice engine, greeting, schedule &amp; transfer
                   </p>
@@ -1629,12 +1629,12 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
               onClick={() => setActiveSheet('knowledge')}
               className="rt-launcher-tile"
             >
-              <div className="flex items-center gap-3 min-w-0">
+              <div className="flex items-center gap-3 flex-1 min-w-0">
                 <span className="rt-launcher-icon">
                   <BookOpen className="w-4 h-4" />
                 </span>
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold text-[#140f45]">
+                <div className="flex-1 min-w-0">
+                  <p className="text-xs font-semibold text-[#140f45] truncate">
                     Knowledge ({selectedAgent.knowledge.length})
                   </p>
                   <p className="text-[11px] text-[#62678a] truncate">
@@ -1650,12 +1650,12 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
               onClick={() => setActiveSheet('tools')}
               className="rt-launcher-tile"
             >
-              <div className="flex items-center gap-3 min-w-0">
+              <div className="flex items-center gap-3 flex-1 min-w-0">
                 <span className="rt-launcher-icon">
                   <Webhook className="w-4 h-4" />
                 </span>
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold text-[#140f45]">
+                <div className="flex-1 min-w-0">
+                  <p className="text-xs font-semibold text-[#140f45] truncate">
                     Tools &amp; API
                     {(selectedAgent.apiTools?.length || 0) > 0
                       ? ` (${selectedAgent.apiTools!.length})`
@@ -1674,12 +1674,12 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
               onClick={() => setActiveSheet('actions')}
               className="rt-launcher-tile"
             >
-              <div className="flex items-center gap-3 min-w-0">
+              <div className="flex items-center gap-3 flex-1 min-w-0">
                 <span className="rt-launcher-icon">
                   <Zap className="w-4 h-4" />
                 </span>
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold text-[#140f45]">Actions &amp; SMS</p>
+                <div className="flex-1 min-w-0">
+                  <p className="text-xs font-semibold text-[#140f45] truncate">Actions &amp; SMS</p>
                   <p className="text-[11px] text-[#62678a] truncate">
                     Fallback handoff, follow-up SMS &amp; rules
                   </p>
@@ -1693,12 +1693,12 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
               onClick={() => setActiveSheet('logs')}
               className="rt-launcher-tile sm:col-span-2"
             >
-              <div className="flex items-center gap-3 min-w-0">
+              <div className="flex items-center gap-3 flex-1 min-w-0">
                 <span className="rt-launcher-icon">
                   <FileText className="w-4 h-4" />
                 </span>
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold text-[#140f45]">
+                <div className="flex-1 min-w-0">
+                  <p className="text-xs font-semibold text-[#140f45] truncate">
                     Logs &amp; leads
                     {(selectedAgent.recentSummaries?.length || 0) > 0
                       ? ` (${selectedAgent.recentSummaries!.length})`
