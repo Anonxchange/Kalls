@@ -6,6 +6,7 @@ import {
   BellRinging,
   BellSlash,
   Buildings,
+  ChartBar,
   ChatTeardropText,
   CheckCircle,
   Clock,
@@ -112,6 +113,7 @@ export const DashWalletIcon = makeDuotone(CreditCard);
 export const DashBrandIcon = makeDuotone(Palette);
 export const DashTeamIcon = makeDuotone(UsersThree);
 export const DashRatesIcon = makeDuotone(SlidersHorizontal);
+export const DashAnalyticsIcon = makeDuotone(ChartBar);
 
 export const DashBellIcon = makeDuotone(Bell, 18);
 export const DashBellRingIcon = makeDuotone(BellRinging, 18);

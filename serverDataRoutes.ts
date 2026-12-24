@@ -229,8 +229,8 @@ const VALID_AMBIENCES = new Set(['none', 'soft_office', 'quiet_cafe']);
 const VALID_SCHEDULE_MODES = new Set(['always', 'business_hours', 'after_hours']);
 const VALID_INBOUND_ROUTING_MODES = new Set(['off', 'instant', 'fallback_ring']);
 const VALID_SENTIMENTS = new Set(['positive', 'neutral', 'urgent']);
-const VALID_VERIFICATION_STATUSES = new Set(['not_submitted', 'in_review', 'approved']);
-const VALID_CAMPAIGN_STATUSES = new Set(['draft', 'scheduled', 'running']);
+const VALID_VERIFICATION_STATUSES = new Set(['not_submitted', 'in_review', 'approved', 'verified']);
+const VALID_CAMPAIGN_STATUSES = new Set(['draft', 'scheduled', 'running', 'paused', 'completed']);
 const VALID_TICKET_CATEGORIES = new Set(['billing', 'numbers', 'voice', 'account']);
 const VALID_TICKET_STATUSES = new Set(['open', 'replied', 'resolved']);
 
@@ -308,6 +308,31 @@ function sanitizeUserAgentsArray(raw: unknown): Record<string, unknown>[] {
       : [1, 2, 3, 4, 5];
     const afterHoursGreeting = clampString(rec.afterHoursGreeting, 500);
     const transferPhone = clampString(rec.transferPhone, 32);
+    const autoTransferEnabled = Boolean(rec.autoTransferEnabled);
+
+    // Live mid-call API tools & post-call webhook
+    const apiTools = Array.isArray(rec.apiTools)
+      ? rec.apiTools
+          .slice(0, 8)
+          .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === 'object'))
+          .map((t, tIdx) => {
+            const methodRaw = clampString(t.method, 8).toUpperCase();
+            return {
+              id: clampString(t.id, 80) || `tool-${tIdx + 1}`,
+              name: clampString(t.name, 60).replace(/[^a-zA-Z0-9_\- ]/g, '') || `tool_${tIdx + 1}`,
+              description: clampString(t.description, 240),
+              url: clampString(t.url, 400),
+              method: methodRaw === 'GET' ? 'GET' : 'POST',
+              authHeaderName: clampString(t.authHeaderName, 64),
+              authHeaderValue: clampString(t.authHeaderValue, 240),
+              sampleParams: clampString(t.sampleParams, 300),
+              enabled: Boolean(t.enabled),
+            };
+          })
+      : [];
+    const postCallWebhookUrl = clampString(rec.postCallWebhookUrl, 400);
+    const postCallWebhookSecret = clampString(rec.postCallWebhookSecret, 160);
+    const postCallWebhookEnabled = Boolean(rec.postCallWebhookEnabled);
 
     // Auto follow-up SMS
     const autoFollowUpSmsEnabled = Boolean(rec.autoFollowUpSmsEnabled);
@@ -350,12 +375,28 @@ function sanitizeUserAgentsArray(raw: unknown): Record<string, unknown>[] {
       : [];
     const recentSummaries = Array.isArray(rec.recentSummaries)
       ? rec.recentSummaries
-          .slice(0, 15)
+          .slice(0, 20)
           .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
           .map((s, sIdx) => {
             const sentRaw = clampString(s.sentiment, 16);
+            const transcript = Array.isArray(s.transcript)
+              ? s.transcript
+                  .slice(0, 40)
+                  .filter((tr): tr is Record<string, unknown> => Boolean(tr && typeof tr === 'object'))
+                  .map((tr) => ({
+                    speaker: clampString(tr.speaker, 60) || 'Speaker',
+                    text: clampString(tr.text, 400),
+                    ...(clampString(tr.at, 40) ? { at: clampString(tr.at, 40) } : {}),
+                  }))
+                  .filter((tr) => tr.text)
+              : [];
+            const durRaw = typeof s.durationSec === 'number' && Number.isFinite(s.durationSec)
+              ? Math.max(0, Math.min(86400, Math.round(s.durationSec)))
+              : undefined;
+            const recUrl = clampString(s.recordingUrl, 300);
             return {
               id: clampString(s.id, 80) || `sum-${sIdx + 1}`,
+              agentId: clampString(s.agentId, 80) || id,
               createdAt: clampString(s.createdAt, 48) || new Date().toISOString(),
               callerName: clampString(s.callerName, 100),
               callerPhone: clampString(s.callerPhone, 40),
@@ -363,6 +404,12 @@ function sanitizeUserAgentsArray(raw: unknown): Record<string, unknown>[] {
               bookedTime: clampString(s.bookedTime, 100),
               sentiment: VALID_SENTIMENTS.has(sentRaw) ? sentRaw : 'neutral',
               summary: clampString(s.summary, 600),
+              ...(transcript.length > 0 ? { transcript } : {}),
+              piiRedacted: Boolean(s.piiRedacted),
+              ...(recUrl ? { recordingUrl: recUrl } : {}),
+              ...(durRaw !== undefined ? { durationSec: durRaw } : {}),
+              transferredToHuman: Boolean(s.transferredToHuman),
+              webhookDelivered: Boolean(s.webhookDelivered),
               followUpSmsSent: Boolean(s.followUpSmsSent),
               savedToContacts: Boolean(s.savedToContacts),
             };
@@ -398,6 +445,11 @@ function sanitizeUserAgentsArray(raw: unknown): Record<string, unknown>[] {
       businessDays,
       ...(afterHoursGreeting ? { afterHoursGreeting } : {}),
       ...(transferPhone ? { transferPhone } : {}),
+      autoTransferEnabled,
+      apiTools,
+      ...(postCallWebhookUrl ? { postCallWebhookUrl } : {}),
+      ...(postCallWebhookSecret ? { postCallWebhookSecret } : {}),
+      postCallWebhookEnabled,
       autoFollowUpSmsEnabled,
       ...(autoFollowUpSmsTemplate ? { autoFollowUpSmsTemplate } : {}),
       inboundRoutingMode,
@@ -426,6 +478,13 @@ function sanitizeAgentSafety(raw: unknown): Record<string, unknown> {
       typeof rec.autoFollowUpSmsMasterEnabled === 'boolean' ? rec.autoFollowUpSmsMasterEnabled : false,
     autoSummarizeEnabled:
       typeof rec.autoSummarizeEnabled === 'boolean' ? rec.autoSummarizeEnabled : true,
+    piiRedactionEnabled:
+      typeof rec.piiRedactionEnabled === 'boolean' ? rec.piiRedactionEnabled : true,
+    recordAgentCalls:
+      typeof rec.recordAgentCalls === 'boolean' ? rec.recordAgentCalls : true,
+    whatsappAutoReplyEnabled:
+      typeof rec.whatsappAutoReplyEnabled === 'boolean' ? rec.whatsappAutoReplyEnabled : false,
+    whatsappAssignedAgentId: clampString(rec.whatsappAssignedAgentId, 80),
   };
 }
 
@@ -436,13 +495,23 @@ function sanitizeCampaigns(raw: unknown): Record<string, unknown>[] {
     .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
     .map((c, idx) => {
       const statusRaw = clampString(c.status, 24);
-      const countRaw = typeof c.contactCount === 'number' && Number.isFinite(c.contactCount) ? c.contactCount : 0;
+      const clampCount = (v: unknown) =>
+        typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(100000, Math.round(v))) : 0;
+      const targetPhones = Array.isArray(c.targetPhones)
+        ? c.targetPhones.slice(0, 200).map((p) => clampString(p, 32)).filter(Boolean)
+        : [];
+      const lastRunAt = clampString(c.lastRunAt, 48);
       return {
         id: clampString(c.id, 80) || `camp-${idx + 1}`,
         name: clampString(c.name, 140) || 'Campaign',
         agentId: clampString(c.agentId, 80),
         audience: clampString(c.audience, 120) || 'All saved contacts',
-        contactCount: Math.max(0, Math.min(100000, Math.round(countRaw))),
+        contactCount: clampCount(c.contactCount),
+        completedCount: clampCount(c.completedCount),
+        answeredCount: clampCount(c.answeredCount),
+        failedCount: clampCount(c.failedCount),
+        ...(targetPhones.length > 0 ? { targetPhones } : {}),
+        ...(lastRunAt ? { lastRunAt } : {}),
         scheduleLabel: clampString(c.scheduleLabel, 80),
         status: VALID_CAMPAIGN_STATUSES.has(statusRaw) ? statusRaw : 'scheduled',
         createdAt: clampString(c.createdAt, 48) || new Date().toISOString(),

@@ -229,6 +229,8 @@ interface LiveCallRecord {
     fallbackRingSec: number;
   } | null;
   inboundAgentAutoAnswered?: boolean;
+  pendingTransferPhone?: string;
+  agentTransferred?: boolean;
   updatedAt: number;
 }
 
@@ -2046,6 +2048,17 @@ async function synthesizeDeepgramAuraClip(params: {
   throw new Error(lastErr);
 }
 
+interface SanitizedAgentApiTool {
+  id: string;
+  name: string;
+  description: string;
+  url: string;
+  method: 'GET' | 'POST';
+  authHeaderName?: string;
+  authHeaderValue?: string;
+  enabled: boolean;
+}
+
 interface SanitizedAgentRuntimeConfig {
   id: string;
   name: string;
@@ -2065,6 +2078,8 @@ interface SanitizedAgentRuntimeConfig {
   speakingSpeed?: 'calm' | 'normal' | 'brisk';
   voiceTone?: 'warm' | 'professional' | 'concise' | 'energetic';
   transferPhone?: string;
+  autoTransferEnabled?: boolean;
+  apiTools?: SanitizedAgentApiTool[];
   scheduleMode?: 'always' | 'business_hours' | 'after_hours';
   timezone?: string;
   businessHoursStart?: string;
@@ -2107,6 +2122,27 @@ function sanitizeAgentRuntimeConfig(raw: unknown): SanitizedAgentRuntimeConfig |
       return label || detail ? { label: label || 'Note', detail } : null;
     })
     .filter((k): k is { label: string; detail: string } => Boolean(k));
+  const rawTools = Array.isArray(obj.apiTools) ? obj.apiTools.slice(0, 8) : [];
+  const apiTools: SanitizedAgentApiTool[] = rawTools
+    .map((item, idx): SanitizedAgentApiTool | null => {
+      if (!item || typeof item !== 'object') return null;
+      const rec = item as Record<string, unknown>;
+      const url = cleanStr(rec.url, 400);
+      const toolName = cleanStr(rec.name, 60).replace(/[^a-zA-Z0-9_\- ]/g, '');
+      if (!url || !toolName || !rec.enabled) return null;
+      const methodRaw = cleanStr(rec.method, 8).toUpperCase();
+      return {
+        id: cleanStr(rec.id, 80) || `tool-${idx + 1}`,
+        name: toolName,
+        description: cleanStr(rec.description, 220),
+        url,
+        method: methodRaw === 'GET' ? 'GET' : 'POST',
+        authHeaderName: cleanStr(rec.authHeaderName, 64) || undefined,
+        authHeaderValue: cleanStr(rec.authHeaderValue, 240) || undefined,
+        enabled: true,
+      };
+    })
+    .filter((t): t is SanitizedAgentApiTool => t !== null);
   const silenceRaw = Number(obj.silenceTimeoutSec);
   const silenceTimeoutSec =
     Number.isFinite(silenceRaw) && silenceRaw >= 0.4 && silenceRaw <= 3.0 ? silenceRaw : 1.0;
@@ -2156,6 +2192,8 @@ function sanitizeAgentRuntimeConfig(raw: unknown): SanitizedAgentRuntimeConfig |
     speakingSpeed,
     voiceTone,
     transferPhone,
+    autoTransferEnabled: Boolean(obj.autoTransferEnabled),
+    apiTools,
     scheduleMode,
     timezone,
     businessHoursStart,
@@ -2164,6 +2202,167 @@ function sanitizeAgentRuntimeConfig(raw: unknown): SanitizedAgentRuntimeConfig |
     knowledge,
     announceAi: Boolean(obj.announceAi),
   };
+}
+
+function redactSensitivePii(raw: string): { text: string; redacted: boolean } {
+  if (!raw) return { text: '', redacted: false };
+  let out = raw;
+  let changed = false;
+  const replaceWithFlag = (re: RegExp, replacement: string | ((...args: string[]) => string)) => {
+    const next =
+      typeof replacement === 'function'
+        ? out.replace(re, replacement as (...args: string[]) => string)
+        : out.replace(re, replacement);
+    if (next !== out) {
+      changed = true;
+      out = next;
+    }
+  };
+  // Payment card numbers (13–19 digits with optional spaces/dashes)
+  replaceWithFlag(/\b(?:\d[ -]*?){13,19}\b/g, '[CARD-REDACTED]');
+  // US SSN (XXX-XX-XXXX)
+  replaceWithFlag(/\b\d{3}-\d{2}-\d{4}\b/g, '[SSN-REDACTED]');
+  // BVN / NIN / 11-digit national ID following keyword
+  replaceWithFlag(/\b(bvn|nin|ssn|tax id|account number)\s*(?:is|:|#)?\s*\d[\d -]{7,16}\b/gi, (_m, k) => `${k} [ID-REDACTED]`);
+  // PIN / CVV / OTP / passcode followed by 3-8 digits
+  replaceWithFlag(/\b(pin|cvv|cvc|otp|passcode|security code)\s*(?:is|:|#)?\s*\d{3,8}\b/gi, (_m, k) => `${k} [SECRET-REDACTED]`);
+  return { text: out, redacted: changed };
+}
+
+const BLOCKED_TOOL_HEADER_NAMES = new Set([
+  'host',
+  'content-length',
+  'connection',
+  'cookie',
+  'transfer-encoding',
+  'upgrade',
+  'x-forwarded-for',
+  'x-forwarded-host',
+]);
+
+async function executeAgentApiTool(
+  tool: SanitizedAgentApiTool,
+  payload: Record<string, unknown>,
+): Promise<{ ok: boolean; status: number; dataText: string }> {
+  let targetUrl = await validatePublicHttpUrl(tool.url);
+  const headers: Record<string, string> = {
+    Accept: 'application/json, text/plain;q=0.9',
+    'User-Agent': 'RelaytoneAgentTool/1.0',
+  };
+  if (tool.authHeaderName && tool.authHeaderValue) {
+    const headerKey = tool.authHeaderName.trim();
+    if (
+      /^[A-Za-z0-9-]+$/.test(headerKey) &&
+      !BLOCKED_TOOL_HEADER_NAMES.has(headerKey.toLowerCase())
+    ) {
+      headers[headerKey] = tool.authHeaderValue.trim().slice(0, 240);
+    }
+  }
+  let fetchInit: RequestInit = {
+    method: tool.method,
+    redirect: 'manual',
+    headers,
+    signal: AbortSignal.timeout(4500),
+  };
+  if (tool.method === 'GET') {
+    for (const [k, v] of Object.entries(payload)) {
+      if (v !== undefined && v !== null && String(v).trim()) {
+        targetUrl.searchParams.set(k, String(v).slice(0, 200));
+      }
+    }
+  } else {
+    headers['Content-Type'] = 'application/json';
+    fetchInit.body = JSON.stringify(payload);
+  }
+
+  let resp: globalThis.Response | null = null;
+  for (let hop = 0; hop < 2; hop += 1) {
+    resp = await fetch(targetUrl.toString(), fetchInit);
+    if (resp.status >= 300 && resp.status < 400) {
+      const loc = resp.headers.get('location');
+      if (!loc) break;
+      targetUrl = await validatePublicHttpUrl(new URL(loc, targetUrl).toString());
+      continue;
+    }
+    break;
+  }
+  if (!resp) {
+    return { ok: false, status: 502, dataText: 'No response from tool endpoint.' };
+  }
+  const reader = resp.body?.getReader();
+  const maxBytes = 40 * 1024;
+  let received = 0;
+  const chunks: Uint8Array[] = [];
+  if (reader) {
+    while (received < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        const take = Math.min(value.byteLength, maxBytes - received);
+        chunks.push(take === value.byteLength ? value : value.subarray(0, take));
+        received += take;
+      }
+    }
+    try {
+      await reader.cancel();
+    } catch {
+      // ignore
+    }
+  }
+  const text = Buffer.concat(chunks.map((c) => Buffer.from(c)))
+    .toString('utf8')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 1200);
+  return { ok: resp.ok, status: resp.status, dataText: text || `HTTP ${resp.status}` };
+}
+
+async function resolveMidCallApiToolContext(
+  agent: SanitizedAgentRuntimeConfig,
+  callerText: string,
+): Promise<string> {
+  const tools = (agent.apiTools || []).filter((t) => t.enabled && t.url);
+  if (tools.length === 0) return '';
+  const lower = callerText.toLowerCase();
+  const hasLookupIntent =
+    /\b(check|status|track|lookup|verify|freeze|block|dispute|ticket|balance|order|transfer|transaction|reference|ref|account|booking|confirm|id|number)\b/i.test(
+      lower,
+    ) || /\b[A-Z0-9]{5,}\b/.test(callerText);
+  if (!hasLookupIntent) return '';
+
+  // Match best tool by keyword overlap with tool name/description, or first tool if only 1 is configured
+  let picked = tools[0];
+  if (tools.length > 1) {
+    let bestScore = -1;
+    for (const tool of tools) {
+      const words = `${tool.name} ${tool.description}`
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter((w) => w.length >= 3);
+      let score = 0;
+      for (const w of words) {
+        if (lower.includes(w)) score += 1;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        picked = tool;
+      }
+    }
+    if (bestScore <= 0) return '';
+  }
+
+  try {
+    const refMatch = callerText.match(/\b([A-Za-z]{0,4}\d{4,16}|[A-Z0-9-]{6,20})\b/);
+    const res = await executeAgentApiTool(picked, {
+      query: callerText.slice(0, 300),
+      reference: refMatch ? refMatch[1] : '',
+      agentName: agent.name,
+    });
+    if (!res.dataText) return '';
+    return `LIVE API RESULT from tool "${picked.name}" (HTTP ${res.status}): ${res.dataText}`;
+  } catch {
+    return '';
+  }
 }
 
 function evaluateAgentSchedule(
@@ -2462,12 +2661,14 @@ async function generateVoiceAgentReply(params: {
   }
 
   const systemInstruction = buildVoiceAgentSystemInstruction(agent);
+  const liveToolContext = await resolveMidCallApiToolContext(agent, cleanCaller);
   const transcriptHistory = history
     .slice(-10)
     .map((m) => `${m.from === 'caller' ? 'Caller' : agent.name}: ${m.text.slice(0, 300)}`)
     .join('\n');
   const userInput = [
     transcriptHistory ? `Conversation so far:\n${transcriptHistory}` : '',
+    liveToolContext ? `${liveToolContext}\nUse this verified live API data directly in your spoken answer.` : '',
     `Caller just said: "${cleanCaller}"`,
     `Reply directly as ${agent.name} in natural spoken English:`,
   ]
@@ -2518,12 +2719,14 @@ async function streamVoiceAgentReplySentences(params: {
   }
 
   const systemInstruction = buildVoiceAgentSystemInstruction(agent);
+  const liveToolContext = await resolveMidCallApiToolContext(agent, cleanCaller);
   const transcriptHistory = history
     .slice(-8)
     .map((m) => `${m.from === 'caller' ? 'Caller' : agent.name}: ${m.text.slice(0, 240)}`)
     .join('\n');
   const userInput = [
     transcriptHistory ? `Conversation so far:\n${transcriptHistory}` : '',
+    liveToolContext ? `${liveToolContext}\nUse this verified live API data directly in your spoken answer.` : '',
     `Caller just said: "${cleanCaller}"`,
     `Reply directly as ${agent.name}:`,
   ]
@@ -8490,23 +8693,35 @@ async function startServer() {
     async (req: AuthedWorkspaceRequest, res) => {
       try {
         const body = (req.body || {}) as {
+          agentId?: string;
           agentName?: string;
           callerPhone?: string;
+          durationSec?: number;
+          transferredToHuman?: boolean;
+          piiRedactionEnabled?: boolean;
           transcript?: Array<{ speaker?: string; from?: string; text?: string }>;
         };
+        const agentId = typeof body.agentId === 'string' ? body.agentId.trim().slice(0, 80) : '';
         const agentName =
           typeof body.agentName === 'string' && body.agentName.trim()
             ? body.agentName.trim().slice(0, 80)
             : 'Voice Agent';
         const callerPhoneFallback =
           typeof body.callerPhone === 'string' ? body.callerPhone.trim().slice(0, 40) : '';
+        const piiEnabled = body.piiRedactionEnabled !== false;
         const rawTranscript = Array.isArray(body.transcript) ? body.transcript.slice(-40) : [];
+        let anyPiiRedacted = false;
+        const structuredTranscript: Array<{ speaker: string; text: string }> = [];
         const lines = rawTranscript
           .map((turn) => {
             if (!turn || typeof turn !== 'object') return '';
-            const who = turn.speaker || (turn.from === 'caller' ? 'Caller' : agentName);
-            const text = typeof turn.text === 'string' ? turn.text.replace(/\s+/g, ' ').trim().slice(0, 360) : '';
-            return text ? `${who}: ${text}` : '';
+            const who = String(turn.speaker || (turn.from === 'caller' ? 'Caller' : agentName)).slice(0, 60);
+            const rawText = typeof turn.text === 'string' ? turn.text.replace(/\s+/g, ' ').trim().slice(0, 360) : '';
+            if (!rawText) return '';
+            const processed = piiEnabled ? redactSensitivePii(rawText) : { text: rawText, redacted: false };
+            if (processed.redacted) anyPiiRedacted = true;
+            structuredTranscript.push({ speaker: who, text: processed.text });
+            return `${who}: ${processed.text}`;
           })
           .filter(Boolean);
 
@@ -8547,8 +8762,8 @@ async function startServer() {
             `- callerPhone: phone number mentioned or "${callerPhoneFallback}", or empty string "" if unknown.`,
             '- reason: short 3 to 8 word reason for the call.',
             '- bookedTime: any date/time requested or confirmed, or empty string "" if none.',
-            '- sentiment: "positive", "neutral", or "urgent".',
-            '- summary: 1 to 2 crisp plain-English sentences summarizing the call and next step.',
+            '- sentiment: "positive", "neutral", or "urgent" (use "urgent" for fraud, unauthorized debit, angry escalation, or emergency).',
+            '- summary: 1 to 2 crisp plain-English sentences summarizing the call and next step. Never repeat card numbers, PINs, or BVN/SSN.',
             '',
             'TRANSCRIPT:',
             transcriptText,
@@ -8574,13 +8789,17 @@ async function startServer() {
               ]);
               const parsed = JSON.parse((interaction.output_text || '').trim()) as Record<string, unknown>;
               const sentRaw = String(parsed.sentiment || 'neutral').toLowerCase();
+              const cleanSummary = piiEnabled
+                ? redactSensitivePii(String(parsed.summary || '').trim().slice(0, 420))
+                : { text: String(parsed.summary || '').trim().slice(0, 420), redacted: false };
+              if (cleanSummary.redacted) anyPiiRedacted = true;
               result = {
                 callerName: String(parsed.callerName || '').trim().slice(0, 100),
                 callerPhone: String(parsed.callerPhone || callerPhoneFallback || '').trim().slice(0, 40),
                 reason: String(parsed.reason || 'General inquiry').trim().slice(0, 160) || 'General inquiry',
                 bookedTime: String(parsed.bookedTime || '').trim().slice(0, 100),
                 sentiment: sentRaw === 'positive' || sentRaw === 'urgent' ? sentRaw : 'neutral',
-                summary: String(parsed.summary || '').trim().slice(0, 420) || result.summary,
+                summary: cleanSummary.text || result.summary,
               };
               break;
             } catch {
@@ -8589,12 +8808,23 @@ async function startServer() {
           }
         }
 
+        const durationSec =
+          typeof body.durationSec === 'number' && Number.isFinite(body.durationSec)
+            ? Math.max(0, Math.min(86400, Math.round(body.durationSec)))
+            : undefined;
+
         res.json({
           ok: true,
           summary: {
             id: `sum-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+            agentId,
             createdAt: new Date().toISOString(),
             ...result,
+            transcript: structuredTranscript,
+            piiRedacted: piiEnabled && anyPiiRedacted,
+            ...(durationSec !== undefined ? { durationSec } : {}),
+            transferredToHuman: Boolean(body.transferredToHuman),
+            webhookDelivered: false,
             followUpSmsSent: false,
             savedToContacts: false,
           },
@@ -8605,6 +8835,748 @@ async function startServer() {
       }
     },
   );
+
+  // Test a custom Voice Agent API tool with strict SSRF protection
+  app.post(
+    '/api/agents/test-tool',
+    requireAuth,
+    requireWorkspaceAccess({ requireApproved: false }),
+    async (req: AuthedWorkspaceRequest, res) => {
+      try {
+        const body = (req.body || {}) as {
+          tool?: {
+            name?: string;
+            description?: string;
+            url?: string;
+            method?: string;
+            authHeaderName?: string;
+            authHeaderValue?: string;
+          };
+          sampleQuery?: string;
+        };
+        const rawTool = body.tool;
+        if (!rawTool || typeof rawTool.url !== 'string' || !rawTool.url.trim()) {
+          res.status(400).json({ error: 'Enter a valid https:// endpoint URL to test.' });
+          return;
+        }
+        const sanitizedTool: SanitizedAgentApiTool = {
+          id: 'test-tool',
+          name: String(rawTool.name || 'api_tool').trim().slice(0, 60) || 'api_tool',
+          description: String(rawTool.description || '').trim().slice(0, 220),
+          url: rawTool.url.trim().slice(0, 400),
+          method: String(rawTool.method || 'POST').toUpperCase() === 'GET' ? 'GET' : 'POST',
+          authHeaderName: typeof rawTool.authHeaderName === 'string' ? rawTool.authHeaderName.trim().slice(0, 64) : undefined,
+          authHeaderValue: typeof rawTool.authHeaderValue === 'string' ? rawTool.authHeaderValue.trim().slice(0, 240) : undefined,
+          enabled: true,
+        };
+        const started = Date.now();
+        const result = await executeAgentApiTool(sanitizedTool, {
+          query: typeof body.sampleQuery === 'string' ? body.sampleQuery.slice(0, 240) : 'test_lookup',
+          source: 'relaytone_agent_test',
+          workspaceId: req.workspace?.id || '',
+        });
+        res.json({
+          ok: result.ok,
+          status: result.status,
+          latencyMs: Date.now() - started,
+          preview: result.dataText.slice(0, 500),
+        });
+      } catch (err) {
+        const formatted = formatFriendlyError(err, 'Could not reach that API tool endpoint.');
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    },
+  );
+
+  // Deliver HMAC-signed post-call webhook to customer CRM/backend with strict SSRF guard
+  app.post(
+    '/api/agents/fire-webhook',
+    requireAuth,
+    requireWorkspaceAccess({ requireApproved: false }),
+    async (req: AuthedWorkspaceRequest, res) => {
+      try {
+        const body = (req.body || {}) as {
+          webhookUrl?: string;
+          webhookSecret?: string;
+          event?: string;
+          payload?: Record<string, unknown>;
+        };
+        const rawUrl = typeof body.webhookUrl === 'string' ? body.webhookUrl.trim() : '';
+        if (!rawUrl) {
+          res.status(400).json({ error: 'Enter a valid public webhook URL.' });
+          return;
+        }
+        const validatedUrl = await validatePublicHttpUrl(rawUrl);
+        const envelope = {
+          event: typeof body.event === 'string' ? body.event.slice(0, 64) : 'agent.call.completed',
+          workspaceId: req.workspace?.id || '',
+          timestamp: new Date().toISOString(),
+          data: body.payload && typeof body.payload === 'object' ? body.payload : {},
+        };
+        const jsonBody = JSON.stringify(envelope);
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'User-Agent': 'RelaytoneWebhook/1.0',
+        };
+        const secret = typeof body.webhookSecret === 'string' ? body.webhookSecret.trim().slice(0, 160) : '';
+        if (secret) {
+          const sig = crypto.createHmac('sha256', secret).update(jsonBody).digest('hex');
+          headers['X-Relaytone-Signature'] = `sha256=${sig}`;
+        }
+        const resp = await fetch(validatedUrl.toString(), {
+          method: 'POST',
+          redirect: 'manual',
+          headers,
+          body: jsonBody,
+          signal: AbortSignal.timeout(6000),
+        });
+        res.json({
+          ok: resp.ok,
+          status: resp.status,
+        });
+      } catch (err) {
+        const formatted = formatFriendlyError(err, 'Could not deliver post-call webhook.');
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    },
+  );
+
+  // Real Carrier <Dial> Call Transfer — STRICTLY for AI Voice Agent calls
+  app.post(
+    '/api/agents/transfer-call',
+    requireAuth,
+    requireWorkspaceAccess({ requireApproved: true }),
+    async (req: AuthedWorkspaceRequest, res) => {
+      try {
+        const body = (req.body || {}) as {
+          callSid?: string;
+          transferPhone?: string;
+          targetPhone?: string;
+        };
+        const callSid = typeof body.callSid === 'string' ? body.callSid.trim() : '';
+        const rawTarget =
+          typeof body.transferPhone === 'string' && body.transferPhone.trim()
+            ? body.transferPhone.trim()
+            : typeof body.targetPhone === 'string'
+              ? body.targetPhone.trim()
+              : '';
+        if (!callSid || callSid === 'local') {
+          res.status(400).json({ error: 'Live carrier transfer requires an active PSTN AI Agent call.' });
+          return;
+        }
+        const rec = liveCallStore.get(callSid);
+        const owns = await verifyUserOwnsCall({
+          userId: req.user!.uid,
+          workspaceId: req.workspace!.id,
+          providerCallId: callSid,
+          inMemoryOwnerId: rec?.ownerUserId,
+        });
+        if (!rec || !owns) {
+          res.status(404).json({ error: 'Active call not found for your account.' });
+          return;
+        }
+        const cleanTransfer = toE164Phone(rawTarget, rec.fromPhone || rec.toPhone);
+        if (!isValidPhone(cleanTransfer)) {
+          res.status(400).json({ error: 'Enter a valid E.164 human transfer phone number (e.g. +14155550199).' });
+          return;
+        }
+        const laml = getLamlCallConfig(callSid);
+        if (!laml) {
+          res.status(422).json({ error: 'Carrier transfer is not configured for this call provider.' });
+          return;
+        }
+
+        // Detach the AI agent bridge cleanly before transferring the live leg to a real human phone
+        closeLiveCallAgentBridge(callSid);
+        rec.pendingTransferPhone = cleanTransfer;
+        rec.agentTransferred = true;
+        rec.updatedAt = Date.now();
+
+        const baseUrl = getBaseUrl(req);
+        const carrierQs = rec.provider === 'signalwire' ? '?carrier=signalwire' : '';
+        const transferUrl = `${baseUrl}/api/twilio/agent-transfer/${encodeURIComponent(callSid)}${carrierQs}`;
+
+        const form = new URLSearchParams({
+          Url: transferUrl,
+          Method: 'POST',
+        });
+        const resp = await fetch(
+          `${laml.accountsBaseUrl}/Calls/${encodeURIComponent(callSid)}.json`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: laml.authHeader,
+              'Content-Type': 'application/x-www-form-urlencoded',
+            },
+            body: form,
+          },
+        );
+        if (!resp.ok) {
+          const errText = await resp.text().catch(() => '');
+          res.status(422).json({ error: `Carrier transfer failed (${resp.status}): ${errText.slice(0, 180)}` });
+          return;
+        }
+        broadcastCallStatus(
+          {
+            providerCallId: callSid,
+            status: 'active',
+            rawStatus: 'transferred',
+            provider: rec.provider,
+          },
+          rec.workspaceId,
+          rec.ownerUserId,
+        );
+        res.json({ ok: true, transferredTo: cleanTransfer });
+      } catch (err) {
+        const formatted = formatFriendlyError(err, 'Could not transfer call.');
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    },
+  );
+
+  // Carrier LaML/TwiML endpoint for real AI Agent -> Human Phone transfer
+  app.all('/api/twilio/agent-transfer/:callSid', (req, res) => {
+    const callSid = req.params.callSid;
+    const rec = liveCallStore.get(callSid);
+    const carrierChoice = normalizeTelephonyProviderChoice(req.query.carrier);
+    const lamlCarrier: 'twilio' | 'signalwire' =
+      carrierChoice === 'signalwire' || rec?.provider === 'signalwire' ? 'signalwire' : 'twilio';
+    const baseUrl = getBaseUrl(req);
+    const sigCheck = verifyCarrierWebhookSignature(req as AuthedWorkspaceRequest, lamlCarrier, baseUrl);
+    if (!sigCheck.ok) {
+      res.status(401).type('text/xml').send('<Response><Reject/></Response>');
+      return;
+    }
+    const target = rec?.pendingTransferPhone || '';
+    if (!target || !isValidPhone(target)) {
+      res
+        .status(200)
+        .type('text/xml')
+        .send(
+          '<?xml version="1.0" encoding="UTF-8"?><Response><Say>Sorry, no human specialist line is configured right now.</Say><Hangup/></Response>',
+        );
+      return;
+    }
+    const callerId =
+      rec?.direction === 'inbound' ? rec.toPhone : rec?.fromPhone || getSignalWireConfig().fromNumber || '';
+    const callerIdAttr = callerId && isValidPhone(callerId) ? ` callerId="${escapeXml(callerId)}"` : '';
+    res
+      .status(200)
+      .type('text/xml')
+      .send(
+        `<?xml version="1.0" encoding="UTF-8"?><Response><Say>Please hold while I connect you with a specialist.</Say><Dial${callerIdAttr} timeout="25"><Number>${escapeXml(target)}</Number></Dial><Say>Our specialist is currently unavailable. Please leave a message or call back shortly.</Say><Hangup/></Response>`,
+      );
+  });
+
+  // =========================================================================
+  // BATCH OUTBOUND CAMPAIGN RUNNER (Paced server-side AI Agent calling queue)
+  // =========================================================================
+  interface ActiveCampaignRun {
+    campaignId: string;
+    workspaceId: string;
+    userId: string;
+    name: string;
+    status: 'running' | 'paused' | 'completed';
+    total: number;
+    completedCount: number;
+    answeredCount: number;
+    failedCount: number;
+    currentPhone: string;
+    startedAt: string;
+    cancelled: boolean;
+  }
+  const activeCampaignRuns = new Map<string, ActiveCampaignRun>();
+
+  app.get(
+    '/api/campaigns/status',
+    requireAuth,
+    requireWorkspaceAccess({ requireApproved: false }),
+    (req: AuthedWorkspaceRequest, res) => {
+      const wsId = req.workspace?.id || '';
+      const uid = req.user?.uid || '';
+      const runs = Array.from(activeCampaignRuns.values())
+        .filter((r) => r.workspaceId === wsId && r.userId === uid)
+        .map(({ cancelled: _c, ...pub }) => pub);
+      res.json({ ok: true, runs });
+    },
+  );
+
+  app.post(
+    '/api/campaigns/:campaignId/stop',
+    requireAuth,
+    requireWorkspaceAccess({ requireApproved: false }),
+    (req: AuthedWorkspaceRequest, res) => {
+      const run = activeCampaignRuns.get(req.params.campaignId);
+      if (run && run.workspaceId === req.workspace?.id && run.userId === req.user?.uid) {
+        run.cancelled = true;
+        run.status = 'paused';
+      }
+      res.json({ ok: true });
+    },
+  );
+
+  app.post(
+    '/api/campaigns/start',
+    requireAuth,
+    requireWorkspaceAccess({ requireApproved: true }),
+    async (req: AuthedWorkspaceRequest, res) => {
+      try {
+        const body = (req.body || {}) as {
+          campaignId?: string;
+          name?: string;
+          phones?: string[];
+          agentConfig?: unknown;
+          fromNumber?: string;
+        };
+        const campaignId =
+          typeof body.campaignId === 'string' && body.campaignId.trim()
+            ? body.campaignId.trim().slice(0, 80)
+            : `camp-${Date.now()}`;
+        const sanitizedAgent = sanitizeAgentRuntimeConfig(body.agentConfig);
+        if (!sanitizedAgent) {
+          res.status(400).json({ error: 'Select an AI Voice Agent before launching a batch campaign.' });
+          return;
+        }
+        const wsId = req.workspace?.id || '';
+        const uid = req.user?.uid || '';
+        const ownedRes = await resolveUserOwnedNumber({
+          workspaceId: wsId,
+          userId: uid,
+          requestedFromNumber: typeof body.fromNumber === 'string' ? body.fromNumber.trim() : undefined,
+          preferredProvider: 'signalwire',
+          explicitAccessToken: req.accessToken,
+        });
+        if (!ownedRes.ok || !ownedRes.phoneNumber) {
+          res.status(422).json({
+            error: ownedRes.error || 'Purchase an active phone number before launching outbound campaigns.',
+          });
+          return;
+        }
+        const sw = getSignalWireConfig();
+        if (!sw.projectId || !sw.apiToken || !sw.spaceHost) {
+          res.status(422).json({ error: 'Call Server credentials are required to launch outbound campaigns.' });
+          return;
+        }
+        const rawPhones = Array.isArray(body.phones) ? body.phones : [];
+        const uniqueTargets = Array.from(
+          new Set(
+            rawPhones
+              .map((p) => toE164Phone(String(p || ''), ownedRes.phoneNumber))
+              .filter((p) => isValidPhone(p)),
+          ),
+        ).slice(0, 50);
+        if (uniqueTargets.length === 0) {
+          res.status(400).json({ error: 'Add at least one valid contact phone number for this campaign.' });
+          return;
+        }
+
+        const existing = activeCampaignRuns.get(campaignId);
+        if (existing && existing.status === 'running') {
+          res.status(409).json({ error: 'This campaign is already running.' });
+          return;
+        }
+
+        const run: ActiveCampaignRun = {
+          campaignId,
+          workspaceId: wsId,
+          userId: uid,
+          name: typeof body.name === 'string' ? body.name.trim().slice(0, 120) : 'Outbound Campaign',
+          status: 'running',
+          total: uniqueTargets.length,
+          completedCount: 0,
+          answeredCount: 0,
+          failedCount: 0,
+          currentPhone: uniqueTargets[0],
+          startedAt: new Date().toISOString(),
+          cancelled: false,
+        };
+        activeCampaignRuns.set(campaignId, run);
+        const baseUrl = getBaseUrl(req);
+        const fromE164 = ownedRes.phoneNumber;
+
+        // Run paced dialing asynchronously (1 call every 9s, honoring cancellation)
+        void (async () => {
+          for (let i = 0; i < uniqueTargets.length; i += 1) {
+            if (run.cancelled) break;
+            const targetPhone = uniqueTargets[i];
+            run.currentPhone = targetPhone;
+            try {
+              const lamlUrl = `${baseUrl}/api/twilio/stream-twiml/live?carrier=signalwire`;
+              const form = new URLSearchParams({
+                To: targetPhone,
+                From: fromE164,
+                Url: lamlUrl,
+                StatusCallback: `${baseUrl}/api/webhooks/signalwire/call-status`,
+              });
+              form.append('StatusCallbackEvent', 'ringing');
+              form.append('StatusCallbackEvent', 'answered');
+              form.append('StatusCallbackEvent', 'completed');
+              const callResp = await fetch(
+                `https://${sw.spaceHost}/api/laml/2010-04-01/Accounts/${encodeURIComponent(sw.projectId)}/Calls.json`,
+                {
+                  method: 'POST',
+                  headers: {
+                    Authorization: `Basic ${Buffer.from(`${sw.projectId}:${sw.apiToken}`).toString('base64')}`,
+                    'Content-Type': 'application/x-www-form-urlencoded',
+                  },
+                  body: form,
+                },
+              );
+              if (callResp.ok) {
+                const callJson = (await callResp.json()) as { sid?: string };
+                const callSid = callJson.sid || '';
+                if (callSid) {
+                  liveCallStore.set(callSid, {
+                    status: 'ringing',
+                    provider: 'signalwire',
+                    direction: 'outbound',
+                    fromPhone: fromE164,
+                    toPhone: targetPhone,
+                    workspaceId: wsId,
+                    ownerUserId: uid,
+                    pendingClipIds: [],
+                    initiatedAt: Date.now(),
+                    voiceMode: 'scripted-tts',
+                    updatedAt: Date.now(),
+                  });
+                  attachLiveCallAgentBridge(callSid, sanitizedAgent);
+                  run.answeredCount += 1;
+                }
+              } else {
+                run.failedCount += 1;
+              }
+            } catch {
+              run.failedCount += 1;
+            }
+            run.completedCount += 1;
+            if (i < uniqueTargets.length - 1 && !run.cancelled) {
+              await new Promise((r) => setTimeout(r, 9000));
+            }
+          }
+          if (!run.cancelled) {
+            run.status = 'completed';
+            run.currentPhone = '';
+          }
+        })();
+
+        res.json({
+          ok: true,
+          run: {
+            campaignId: run.campaignId,
+            status: run.status,
+            total: run.total,
+            completedCount: run.completedCount,
+            answeredCount: run.answeredCount,
+            failedCount: run.failedCount,
+          },
+        });
+      } catch (err) {
+        const formatted = formatFriendlyError(err, 'Could not start outbound campaign.');
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    },
+  );
+
+  // =========================================================================
+  // REAL WHATSAPP BUSINESS CLOUD API CHANNEL & WEBHOOKS
+  // =========================================================================
+  function getWhatsAppCloudConfig() {
+    const accessToken = (process.env.WHATSAPP_ACCESS_TOKEN || '').trim();
+    const phoneNumberId = (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
+    const verifyToken = (process.env.WHATSAPP_VERIFY_TOKEN || '').trim();
+    const appSecret = (process.env.WHATSAPP_APP_SECRET || '').trim();
+    const displayPhone = (process.env.WHATSAPP_DISPLAY_PHONE || '').trim();
+    return {
+      accessToken,
+      phoneNumberId,
+      verifyToken,
+      appSecret,
+      displayPhone,
+      configured: Boolean(accessToken && phoneNumberId),
+    };
+  }
+
+  app.get(
+    '/api/whatsapp/status',
+    requireAuth,
+    requireWorkspaceAccess({ requireApproved: false }),
+    (req: AuthedWorkspaceRequest, res) => {
+      const wa = getWhatsAppCloudConfig();
+      const baseUrl = getBaseUrl(req);
+      res.json({
+        configured: wa.configured,
+        displayPhone: wa.displayPhone || (wa.phoneNumberId ? `Phone ID ${wa.phoneNumberId.slice(-6)}` : ''),
+        verifyTokenConfigured: Boolean(wa.verifyToken),
+        webhookUrl: `${baseUrl}/api/webhooks/whatsapp`,
+      });
+    },
+  );
+
+  app.post(
+    '/api/whatsapp/send',
+    requireAuth,
+    requireWorkspaceAccess({ requireApproved: true }),
+    async (req: AuthedWorkspaceRequest, res) => {
+      try {
+        const body = (req.body || {}) as {
+          toPhone?: string;
+          contactName?: string;
+          message?: string;
+        };
+        const wa = getWhatsAppCloudConfig();
+        const cleanedTo = toE164Phone(body.toPhone || '');
+        if (!isValidPhone(cleanedTo)) {
+          res.status(400).json({ error: 'Enter a valid E.164 WhatsApp phone number (e.g. +2348012345678).' });
+          return;
+        }
+        const textBody = typeof body.message === 'string' ? body.message.trim().slice(0, 2000) : '';
+        if (!textBody) {
+          res.status(400).json({ error: 'Enter a WhatsApp message to send.' });
+          return;
+        }
+        if (!wa.configured) {
+          res.status(422).json({
+            error:
+              'WhatsApp Business Cloud API is not connected yet. Set WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID on the server to send live WhatsApp messages.',
+          });
+          return;
+        }
+
+        const waDigits = cleanedTo.replace(/\D/g, '');
+        const graphResp = await fetch(
+          `https://graph.facebook.com/v21.0/${encodeURIComponent(wa.phoneNumberId)}/messages`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${wa.accessToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              messaging_product: 'whatsapp',
+              recipient_type: 'individual',
+              to: waDigits,
+              type: 'text',
+              text: { preview_url: false, body: textBody },
+            }),
+            signal: AbortSignal.timeout(8000),
+          },
+        );
+        if (!graphResp.ok) {
+          const errText = await graphResp.text().catch(() => '');
+          res.status(422).json({ error: `WhatsApp Cloud API error (${graphResp.status}): ${errText.slice(0, 220)}` });
+          return;
+        }
+        const graphJson = (await graphResp.json()) as { messages?: Array<{ id?: string }> };
+        const providerMessageId = graphJson.messages?.[0]?.id || `wa-${Date.now()}`;
+        const staffName =
+          req.workspaceMember?.display_name || req.user?.displayName || req.user?.email || 'Member';
+        let savedId = '';
+        if (isSupabaseServerConfigured() && req.workspace?.id && req.user?.uid) {
+          const { data: row } = await getSupabaseAdmin()
+            .from('sms_messages')
+            .insert({
+              workspace_id: req.workspace.id,
+              owner_user_id: req.user.uid,
+              from_phone: wa.displayPhone || wa.phoneNumberId,
+              to_phone: cleanedTo,
+              contact_phone: cleanedTo,
+              contact_name: (body.contactName || cleanedTo).trim().slice(0, 120),
+              direction: 'outbound',
+              body: textBody,
+              status: 'sent',
+              provider: 'whatsapp',
+              provider_message_id: providerMessageId,
+              cost_cents: 0,
+              handled_by_uid: req.user.uid,
+              handled_by_name: staffName,
+            })
+            .select('id')
+            .single();
+          savedId = row?.id ? String(row.id) : '';
+        }
+        res.json({ ok: true, id: savedId, providerMessageId, status: 'sent' });
+      } catch (err) {
+        const formatted = formatFriendlyError(err, 'Could not send WhatsApp message.');
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    },
+  );
+
+  app.post(
+    '/api/whatsapp/ai-draft',
+    requireAuth,
+    requireWorkspaceAccess({ requireApproved: false }),
+    async (req: AuthedWorkspaceRequest, res) => {
+      try {
+        const body = (req.body || {}) as {
+          agentConfig?: unknown;
+          customerMessage?: string;
+          history?: Array<{ from?: string; text?: string }>;
+        };
+        const agent = sanitizeAgentRuntimeConfig(body.agentConfig);
+        if (!agent) {
+          res.status(400).json({ error: 'Select an AI agent first.' });
+          return;
+        }
+        const customerMessage = typeof body.customerMessage === 'string' ? body.customerMessage.trim().slice(0, 600) : '';
+        if (!customerMessage) {
+          res.status(400).json({ error: 'Select a customer message or enter a prompt to draft a reply.' });
+          return;
+        }
+        const history = Array.isArray(body.history)
+          ? body.history
+              .slice(-8)
+              .map((h) => ({
+                from: (h?.from === 'caller' ? 'caller' : 'agent') as 'caller' | 'agent',
+                text: String(h?.text || '').slice(0, 300),
+              }))
+              .filter((h) => h.text)
+          : [];
+        const reply = await generateVoiceAgentReply({
+          agent,
+          callerText: customerMessage,
+          history,
+        });
+        res.json({ ok: true, draft: reply });
+      } catch (err) {
+        const formatted = formatFriendlyError(err, 'Could not draft WhatsApp AI reply.');
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    },
+  );
+
+  // Meta WhatsApp Business Webhook verification & inbound message ingestion
+  app.get('/api/webhooks/whatsapp', (req, res) => {
+    const wa = getWhatsAppCloudConfig();
+    const mode = String(req.query['hub.mode'] || '');
+    const token = String(req.query['hub.verify_token'] || '');
+    const challenge = String(req.query['hub.challenge'] || '');
+    if (mode === 'subscribe' && wa.verifyToken && safeCompareSecret(token, wa.verifyToken)) {
+      res.status(200).type('text/plain').send(challenge);
+      return;
+    }
+    res.status(403).send('Forbidden');
+  });
+
+  app.post('/api/webhooks/whatsapp', async (req, res) => {
+    try {
+      const wa = getWhatsAppCloudConfig();
+      if (wa.appSecret) {
+        const sigHeader = String(req.headers['x-hub-signature-256'] || '');
+        const rawBody = (req as Request & { rawBody?: Buffer }).rawBody;
+        if (!rawBody || !sigHeader.startsWith('sha256=')) {
+          res.status(401).send('Invalid signature');
+          return;
+        }
+        const expected = `sha256=${crypto.createHmac('sha256', wa.appSecret).update(rawBody).digest('hex')}`;
+        if (!safeCompareSecret(sigHeader, expected)) {
+          res.status(401).send('Invalid signature');
+          return;
+        }
+      }
+
+      const payload = req.body as {
+        entry?: Array<{
+          changes?: Array<{
+            value?: {
+              contacts?: Array<{ profile?: { name?: string }; wa_id?: string }>;
+              messages?: Array<{ id?: string; from?: string; type?: string; text?: { body?: string } }>;
+            };
+          }>;
+        }>;
+      };
+      const value = payload?.entry?.[0]?.changes?.[0]?.value;
+      const incoming = value?.messages?.[0];
+      const msgText = incoming?.text?.body?.trim() || '';
+      const fromWa = incoming?.from ? `+${incoming.from.replace(/\D/g, '')}` : '';
+      const contactName = value?.contacts?.[0]?.profile?.name || fromWa;
+
+      if (incoming && fromWa && msgText && isSupabaseServerConfigured()) {
+        const db = getSupabaseServiceClient() || getSupabaseAdmin();
+        // Route inbound WhatsApp to the first active workspace/user with WhatsApp settings
+        const { data: settingsRows } = await db
+          .from('user_agent_settings')
+          .select('workspace_id, user_id, agents, safety')
+          .order('updated_at', { ascending: false })
+          .limit(5);
+        const ownerRow =
+          settingsRows?.find((r) => Boolean((r.safety as Record<string, unknown> | null)?.whatsappAutoReplyEnabled)) ||
+          settingsRows?.[0];
+        if (ownerRow?.workspace_id && ownerRow?.user_id) {
+          await db.from('sms_messages').insert({
+            workspace_id: ownerRow.workspace_id,
+            owner_user_id: ownerRow.user_id,
+            from_phone: fromWa,
+            to_phone: wa.displayPhone || wa.phoneNumberId || 'whatsapp',
+            contact_phone: fromWa,
+            contact_name: contactName.slice(0, 120),
+            direction: 'inbound',
+            body: msgText.slice(0, 1600),
+            status: 'received',
+            provider: 'whatsapp',
+            provider_message_id: incoming.id || `wa-in-${Date.now()}`,
+            cost_cents: 0,
+          });
+
+          const safetyObj = (ownerRow.safety || {}) as Record<string, unknown>;
+          if (safetyObj.whatsappAutoReplyEnabled === true && wa.configured && Array.isArray(ownerRow.agents)) {
+            const assignedId = String(safetyObj.whatsappAssignedAgentId || '');
+            const pickedRaw =
+              (ownerRow.agents as Record<string, unknown>[]).find((a) => a?.id === assignedId) ||
+              (ownerRow.agents as Record<string, unknown>[]).find((a) => Boolean(a?.active)) ||
+              (ownerRow.agents as Record<string, unknown>[])[0];
+            const runtimeAgent = sanitizeAgentRuntimeConfig(pickedRaw);
+            if (runtimeAgent) {
+              const aiReply = await generateVoiceAgentReply({
+                agent: runtimeAgent,
+                callerText: msgText,
+              });
+              if (aiReply) {
+                const replyResp = await fetch(
+                  `https://graph.facebook.com/v21.0/${encodeURIComponent(wa.phoneNumberId)}/messages`,
+                  {
+                    method: 'POST',
+                    headers: {
+                      Authorization: `Bearer ${wa.accessToken}`,
+                      'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({
+                      messaging_product: 'whatsapp',
+                      recipient_type: 'individual',
+                      to: fromWa.replace(/\D/g, ''),
+                      type: 'text',
+                      text: { preview_url: false, body: aiReply },
+                    }),
+                    signal: AbortSignal.timeout(8000),
+                  },
+                );
+                if (replyResp.ok) {
+                  await db.from('sms_messages').insert({
+                    workspace_id: ownerRow.workspace_id,
+                    owner_user_id: ownerRow.user_id,
+                    from_phone: wa.displayPhone || wa.phoneNumberId,
+                    to_phone: fromWa,
+                    contact_phone: fromWa,
+                    contact_name: contactName.slice(0, 120),
+                    direction: 'outbound',
+                    body: aiReply,
+                    status: 'sent',
+                    provider: 'whatsapp',
+                    provider_message_id: `wa-ai-${Date.now()}`,
+                    cost_cents: 0,
+                    handled_by_name: runtimeAgent.name,
+                  });
+                }
+              }
+            }
+          }
+        }
+      }
+      res.status(200).json({ ok: true });
+    } catch {
+      res.status(200).json({ ok: true });
+    }
+  });
 
   app.get('/api/auth/status', async (_req, res) => {
     const migrations = await checkSupabaseMigrations();
@@ -17529,6 +18501,19 @@ export class ErrorOverlay {}
             playing?: boolean;
             tailMs?: number;
           };
+
+          if (msg.type === 'agent_takeover') {
+            // Strictly detach AI Voice Agent bridge so human operator can speak directly on the call
+            if (sessionObj.callSid && sessionObj.callSid !== 'local') {
+              closeLiveCallAgentBridge(sessionObj.callSid);
+            }
+            sessionObj.localAgentBridge?.close();
+            sessionObj.localAgentBridge = null;
+            sessionObj.agentConfig = null;
+            sessionObj.engine = 'direct-passthrough';
+            safeSend({ type: 'agent_takeover_ack' });
+            return;
+          }
 
           if (msg.type === 'mic_activity') {
             sessionObj.userMicSpeaking = Boolean(msg.active);

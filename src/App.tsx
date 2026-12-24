@@ -31,6 +31,7 @@ import {
   DashAccountIcon,
   DashAgentsIcon,
   DashAlertIcon,
+  DashAnalyticsIcon,
   DashBellIcon,
   DashBellOffIcon,
   DashBellRingIcon,
@@ -97,6 +98,8 @@ import { ContactsPanel } from './components/ContactsPanel';
 import { StaffPanel } from './components/StaffPanel';
 import { StackCostPanel } from './components/StackCostPanel';
 import { BrandingSettingsPanel } from './components/BrandingSettingsPanel';
+import { WhatsAppPanel } from './components/WhatsAppPanel';
+import { AnalyticsPanel } from './components/AnalyticsPanel';
 import { LandingHomePage } from './components/LandingHomePage';
 import { readJsonResponse } from './utils/http';
 import { playHangupTone, startInboundRingtone, unlockAudio } from './utils/ringtone';
@@ -2720,6 +2723,7 @@ export default function App() {
       group: 'Build',
       items: [
         { id: 'agents', label: 'Agents', icon: DashAgentsIcon },
+        { id: 'analytics', label: 'Analytics', icon: DashAnalyticsIcon },
         { id: 'voice', label: 'Voice', icon: DashVoiceIcon },
       ],
     },
@@ -2771,7 +2775,11 @@ export default function App() {
     },
     agents: {
       title: 'Agents',
-      subtitle: 'Set up voice agents that answer calls for your business.',
+      subtitle: 'Set up voice agents, API tools, campaigns, and call logs.',
+    },
+    analytics: {
+      title: 'Analytics & QA',
+      subtitle: 'Call performance, AI resolution, urgent flags, and compliance reporting.',
     },
     voice: {
       title: 'Voice studio',
@@ -3334,7 +3342,7 @@ export default function App() {
               ownedNumbers={ownedNumbers}
               rateCard={rateCard}
               contacts={contacts}
-              messages={smsMessages}
+              messages={smsMessages.filter((m) => m.provider !== 'whatsapp')}
               prefillPhone={prefillSms.phone}
               prefillName={prefillSms.name}
               onClearPrefill={() => setPrefillSms({ phone: '', name: '' })}
@@ -3350,77 +3358,34 @@ export default function App() {
           )}
 
           {activeTab === 'whatsapp' && (
-            <div className="rt-grid">
-              <section className="rt-card rt-s12">
-                <div className="flex flex-wrap items-start justify-between gap-4">
-                  <div className="flex items-center gap-3.5">
-                    <div
-                      className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[rgba(14,159,118,.22)] bg-[rgba(14,159,118,.08)] text-[#0e9f76]"
-                      aria-hidden="true"
-                    >
-                      <DashWhatsAppIcon size={24} />
-                    </div>
-                    <div>
-                      <h3 className="m-0">WhatsApp Business channel</h3>
-                      <p className="rt-m mt-1">
-                        Dedicated workspace section ready for WhatsApp Business templates, inbox threads, and AI agent replies.
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      className="rt-btn rt-btn-primary"
-                      onClick={() => navigateTo('sms')}
-                    >
-                      Open SMS inbox
-                    </button>
-                    <button
-                      type="button"
-                      className="rt-btn"
-                      onClick={() => navigateTo('contacts')}
-                    >
-                      View contacts
-                    </button>
-                  </div>
-                </div>
-              </section>
+            <WhatsAppPanel
+              workspace={workspace}
+              contacts={contacts}
+              messages={smsMessages}
+              agents={agents}
+              safety={agentSafety}
+              onSaveSafety={handleSaveSafetyConfig}
+              getToken={getToken}
+              onRefreshWorkspace={fetchWorkspaceData}
+              onJumpToCall={(phone, name) => {
+                setPrefillCall({ phone, name });
+                navigateTo('dialer');
+              }}
+            />
+          )}
 
-              <section className="rt-card rt-s6">
-                <h3>Business line</h3>
-                <p className="rt-m">
-                  Active workspace number:{' '}
-                  <strong className="text-[#0f172a]">{activeLineDisplay}</strong>
-                </p>
-                <div className="rt-bar mt-4">
-                  <button
-                    type="button"
-                    className="rt-btn"
-                    onClick={() => navigateTo('numbers')}
-                  >
-                    Manage numbers
-                  </button>
-                </div>
-              </section>
-
-              <section className="rt-card rt-s6">
-                <h3>Voice & messaging agents</h3>
-                <p className="rt-m">
-                  {agents.length > 0
-                    ? `${agents.length} configured ${agents.length === 1 ? 'agent' : 'agents'} ready to connect when WhatsApp messaging is enabled.`
-                    : 'Create an agent to handle automated customer conversations across channels.'}
-                </p>
-                <div className="rt-bar mt-4">
-                  <button
-                    type="button"
-                    className="rt-btn"
-                    onClick={() => navigateTo('agents')}
-                  >
-                    Configure agents
-                  </button>
-                </div>
-              </section>
-            </div>
+          {activeTab === 'analytics' && (
+            <AnalyticsPanel
+              callLogs={callLogs}
+              smsMessages={smsMessages}
+              agents={agents}
+              usageLedger={usageLedger}
+              onNavigate={navigateTo}
+              onQuickCall={(phone, name) => {
+                setPrefillCall({ phone, name });
+                navigateTo('dialer');
+              }}
+            />
           )}
 
           {activeTab === 'agents' && (

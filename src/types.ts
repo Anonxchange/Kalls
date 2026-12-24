@@ -394,15 +394,39 @@ export type AgentAmbience = 'none' | 'soft_office' | 'quiet_cafe';
 export type AgentScheduleMode = 'always' | 'business_hours' | 'after_hours';
 export type AgentInboundRoutingMode = 'off' | 'instant' | 'fallback_ring';
 
+export interface AgentApiTool {
+  id: string;
+  name: string;
+  description: string;
+  url: string;
+  method: 'GET' | 'POST';
+  authHeaderName?: string;
+  authHeaderValue?: string;
+  sampleParams?: string;
+  enabled: boolean;
+}
+
+export interface AgentTranscriptTurn {
+  speaker: string;
+  text: string;
+  at?: string;
+}
+
 export interface AgentCallSummary {
   id: string;
-  agentId: string;
+  agentId?: string;
   callerName: string;
   callerPhone: string;
   reason: string;
   bookedTime: string;
   sentiment: 'positive' | 'neutral' | 'urgent';
   summary: string;
+  transcript?: AgentTranscriptTurn[];
+  piiRedacted?: boolean;
+  recordingUrl?: string;
+  durationSec?: number;
+  transferredToHuman?: boolean;
+  webhookDelivered?: boolean;
   followUpSmsSent?: boolean;
   savedToContacts?: boolean;
   createdAt: string;
@@ -430,7 +454,7 @@ export interface VoiceAgentConfig {
   speakingSpeed?: AgentSpeakingSpeed;
   voiceTone?: AgentVoiceTone;
   ambience?: AgentAmbience;
-  // Business hours & after-hours schedule + transfer
+  // Business hours & after-hours schedule + real carrier transfer
   scheduleMode?: AgentScheduleMode;
   timezone?: string;
   businessHoursStart?: string;
@@ -438,6 +462,12 @@ export interface VoiceAgentConfig {
   businessDays?: number[];
   afterHoursGreeting?: string;
   transferPhone?: string;
+  autoTransferEnabled?: boolean;
+  // Live mid-call API tools & post-call webhook
+  apiTools?: AgentApiTool[];
+  postCallWebhookUrl?: string;
+  postCallWebhookSecret?: string;
+  postCallWebhookEnabled?: boolean;
   // Auto follow-up SMS template
   autoFollowUpSmsEnabled?: boolean;
   autoFollowUpSmsTemplate?: string;
@@ -460,6 +490,10 @@ export interface AgentSafetySettings {
   autoAnswerEnabled?: boolean;
   autoFollowUpSmsMasterEnabled?: boolean;
   autoSummarizeEnabled?: boolean;
+  piiRedactionEnabled?: boolean;
+  recordAgentCalls?: boolean;
+  whatsappAutoReplyEnabled?: boolean;
+  whatsappAssignedAgentId?: string;
 }
 
 export interface OutboundCampaignDraft {
@@ -468,7 +502,13 @@ export interface OutboundCampaignDraft {
   agentId: string;
   audience: string;
   scheduleLabel: string;
-  status: 'scheduled' | 'paused' | 'draft';
+  status: 'scheduled' | 'running' | 'paused' | 'completed' | 'draft';
+  contactCount?: number;
+  completedCount?: number;
+  answeredCount?: number;
+  failedCount?: number;
+  targetPhones?: string[];
+  lastRunAt?: string;
   createdAt: string;
 }
 
@@ -500,6 +540,7 @@ export type ActiveTab =
   | 'whatsapp'
   | 'contacts'
   | 'agents'
+  | 'analytics'
   | 'voice'
   | 'account'
   | 'business'

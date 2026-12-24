@@ -215,6 +215,54 @@ export const AGENT_INDUSTRY_TEMPLATES: AgentIndustryTemplate[] = [
       { label: 'Demo booking', kind: 'faq', detail: '15-minute tailored walkthroughs available Mon–Fri across US, UK, and Africa time zones.' },
     ],
   },
+  {
+    id: 'tpl-fintech-dispute',
+    category: 'Fintech / Banking',
+    name: 'Transfer & Dispute Desk',
+    role: 'Resolves pending transfers, POS issues, and logs dispute tickets 24/7',
+    badge: 'Fintech',
+    avatarId: 'cobalt-studio',
+    orbColor: 'cobalt',
+    auraVoiceModel: 'aura-2-athena-en',
+    speakingSpeed: 'normal',
+    voiceTone: 'professional',
+    ambience: 'soft_office',
+    scheduleMode: 'always',
+    greeting: 'Thank you for calling Customer Support. If you are calling about a pending transfer, card issue, or merchant terminal, share your reference number and I will check it right away.',
+    afterHoursGreeting: 'You have reached our 24/7 digital banking desk. Share your transaction reference and phone number so I can log or check your dispute immediately.',
+    instructions:
+      'Be calm, empathetic, and security-conscious. Never ask the caller to read their full card number, CVV, or PIN. Ask for the transaction reference ID, amount, and registered phone number. Use any connected API tools to check live status, and escalate urgent unauthorized-debit cases to a human specialist immediately.',
+    autoFollowUpSmsTemplate:
+      'Hi {{caller_name}}, your support ticket has been logged by {{agent_name}}: {{summary}}. Reply if you need urgent assistance.',
+    knowledge: [
+      { label: 'Failed transfer timeline', kind: 'faq', detail: 'Most pending interbank transfers auto-reverse within 24 hours; disputes with a valid reference ID are prioritized within 2 hours.' },
+      { label: 'Security policy', kind: 'faq', detail: 'Support will never ask for your full card PIN, CVV, or one-time login password.' },
+    ],
+  },
+  {
+    id: 'tpl-fraud-alert',
+    category: 'Fintech / Risk',
+    name: 'Fraud & Card Alert Verifier',
+    role: 'Confirms unusual transactions and escalates compromised accounts instantly',
+    badge: 'Risk Ops',
+    avatarId: 'sunset-ridge',
+    orbColor: 'coral',
+    auraVoiceModel: 'aura-2-apollo-en',
+    speakingSpeed: 'brisk',
+    voiceTone: 'concise',
+    ambience: 'none',
+    scheduleMode: 'always',
+    greeting: 'Hello, this is the Fraud Prevention Desk calling regarding recent account activity. Can you confirm whether you authorized the recent transfer on your account?',
+    afterHoursGreeting: 'This is our 24/7 Fraud Prevention Desk. Please confirm whether you recognize the recent transaction so we can protect your account right away.',
+    instructions:
+      'Be direct, reassuring, and crisp. Confirm yes or no on the flagged activity without requesting full card numbers or PINs. If the caller says they did NOT authorize the transaction, reassure them immediately, trigger any connected card-freeze webhook/tool, and transfer to a live fraud specialist.',
+    autoFollowUpSmsTemplate:
+      'Security Alert Recap for {{caller_name}}: {{summary}}. If you did not authorize activity, call our official hotline immediately.',
+    knowledge: [
+      { label: 'Card freeze', kind: 'faq', detail: 'Unrecognized transactions trigger an immediate temporary card freeze and fraud team escalation.' },
+      { label: 'Verification rule', kind: 'faq', detail: 'We only verify yes/no on flagged activity and never ask for PINs or passwords.' },
+    ],
+  },
 ];
 
 export function hydrateAgentDefaults(agent: VoiceAgentConfig, idx: number): VoiceAgentConfig {
@@ -242,6 +290,11 @@ export function hydrateAgentDefaults(agent: VoiceAgentConfig, idx: number): Voic
       agent.afterHoursGreeting ||
       'Thanks for calling! Our team is currently away, but I can answer your question or book a callback right away.',
     transferPhone: agent.transferPhone || '',
+    autoTransferEnabled: Boolean(agent.autoTransferEnabled),
+    apiTools: Array.isArray(agent.apiTools) ? agent.apiTools : [],
+    postCallWebhookUrl: agent.postCallWebhookUrl || '',
+    postCallWebhookSecret: agent.postCallWebhookSecret || '',
+    postCallWebhookEnabled: Boolean(agent.postCallWebhookEnabled),
     autoFollowUpSmsEnabled: Boolean(agent.autoFollowUpSmsEnabled),
     autoFollowUpSmsTemplate:
       agent.autoFollowUpSmsTemplate ||
@@ -459,6 +512,10 @@ export const DEFAULT_SAFETY_SETTINGS: AgentSafetySettings = {
   autoAnswerEnabled: false,
   autoFollowUpSmsMasterEnabled: false,
   autoSummarizeEnabled: true,
+  piiRedactionEnabled: true,
+  recordAgentCalls: true,
+  whatsappAutoReplyEnabled: false,
+  whatsappAssignedAgentId: '',
 };
 
 export function loadAgentSafety(workspaceId: string, userId: string): AgentSafetySettings {

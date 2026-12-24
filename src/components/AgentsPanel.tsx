@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AgentAmbience,
+  AgentApiTool,
   AgentCallSummary,
   AgentInboundRoutingMode,
   AgentOrbColor,
@@ -75,7 +76,7 @@ interface AgentsPanelProps {
   onSaveLeadToContacts?: (lead: { name: string; phone: string; notes?: string }) => Promise<boolean>;
 }
 
-type AgentEditorTab = 'setup' | 'knowledge' | 'actions' | 'logs';
+type AgentEditorTab = 'setup' | 'knowledge' | 'tools' | 'actions' | 'logs';
 
 function base64ToBlobUrl(base64: string, mimeType: string): string {
   const binary = window.atob(base64);
@@ -141,10 +142,34 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
   const previewAudioCtxRef = useRef<AudioContext | null>(null);
   const speechRecRef = useRef<{ stop: () => void; abort: () => void } | null>(null);
 
-  // Campaign scheduler
+  // Campaign scheduler & real batch dialer
   const [campaignName, setCampaignName] = useState('');
   const [campaignAudience, setCampaignAudience] = useState('All saved contacts');
+  const [campaignCustomPhones, setCampaignCustomPhones] = useState('');
   const [campaignTime, setCampaignTime] = useState('');
+  const [launchingCampaign, setLaunchingCampaign] = useState(false);
+  const [stoppingCampaignId, setStoppingCampaignId] = useState<string | null>(null);
+
+  // Mid-call Live API Tools & Post-call Webhook state
+  const [newToolName, setNewToolName] = useState('');
+  const [newToolDesc, setNewToolDesc] = useState('');
+  const [newToolMethod, setNewToolMethod] = useState<'GET' | 'POST'>('POST');
+  const [newToolUrl, setNewToolUrl] = useState('');
+  const [newToolAuthName, setNewToolAuthName] = useState('Authorization');
+  const [newToolAuthVal, setNewToolAuthVal] = useState('');
+  const [testingToolId, setTestingToolId] = useState<string | null>(null);
+  const [toolTestOutput, setToolTestOutput] = useState<{
+    toolId: string;
+    ok: boolean;
+    status?: number;
+    latencyMs?: number;
+    preview: string;
+  } | null>(null);
+  const [testingWebhook, setTestingWebhook] = useState(false);
+
+  // Transcript search & expansion in Logs tab
+  const [logSearchQuery, setLogSearchQuery] = useState('');
+  const [expandedSummaryId, setExpandedSummaryId] = useState<string | null>(null);
 
   const selectedAgent = useMemo(
     () => agents.find((a) => a.id === selectedId) || agents[0] || null,
@@ -219,6 +244,71 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
     };
   }, []);
 
+  // Poll live campaign batch progress while any campaign is running
+  const hasRunningCampaign = useMemo(
+    () => campaigns.some((c) => c.status === 'running'),
+    [campaigns],
+  );
+
+  useEffect(() => {
+    if (!hasRunningCampaign) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const token = await getToken();
+        const resp = await fetch('/api/campaigns/status', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!resp.ok || cancelled) return;
+        const data = await readJsonResponse<{
+          ok?: boolean;
+          campaigns?: Array<{
+            id: string;
+            status: 'running' | 'completed' | 'paused';
+            total: number;
+            completedCount: number;
+            answeredCount: number;
+            failedCount: number;
+          }>;
+        }>(resp);
+        if (!data.campaigns || cancelled) return;
+        const byId = new Map(data.campaigns.map((c) => [c.id, c]));
+        let changed = false;
+        const next = campaigns.map((camp) => {
+          const live = byId.get(camp.id);
+          if (!live) return camp;
+          if (
+            camp.status !== live.status ||
+            camp.completedCount !== live.completedCount ||
+            camp.answeredCount !== live.answeredCount ||
+            camp.failedCount !== live.failedCount
+          ) {
+            changed = true;
+            return {
+              ...camp,
+              status: live.status,
+              contactCount: live.total || camp.contactCount,
+              completedCount: live.completedCount,
+              answeredCount: live.answeredCount,
+              failedCount: live.failedCount,
+            };
+          }
+          return camp;
+        });
+        if (changed && !cancelled) {
+          onSaveCampaigns(next);
+        }
+      } catch {
+        // Ignore transient polling error
+      }
+    };
+    const timer = setInterval(() => void poll(), 4000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [hasRunningCampaign, campaigns, getToken, onSaveCampaigns]);
+
   const updateSelectedAgent = (patch: Partial<VoiceAgentConfig>) => {
     if (!selectedAgent) return;
     const next = agents.map((a) =>
@@ -264,12 +354,17 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
       businessDays: [1, 2, 3, 4, 5],
       afterHoursGreeting: `Thanks for calling ${workspace?.brandName || workspace?.name || 'us'}. Our team is currently away, but I can help or book a callback right now.`,
       transferPhone: '',
+      autoTransferEnabled: false,
       autoFollowUpSmsEnabled: false,
       autoFollowUpSmsTemplate: 'Hi {{caller_name}}, thanks for calling! Recap: {{summary}}.',
       inboundRoutingMode: 'off',
       inboundFallbackRingSec: 15,
       active: false,
       knowledge: [],
+      apiTools: [],
+      postCallWebhookUrl: '',
+      postCallWebhookSecret: '',
+      postCallWebhookEnabled: false,
       actions: [
         {
           id: `act-${Date.now()}`,
@@ -353,12 +448,17 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
       businessHoursEnd: '18:00',
       businessDays: [1, 2, 3, 4, 5],
       transferPhone: '',
-      autoFollowUpSmsEnabled: true,
+      autoTransferEnabled: false,
+      autoFollowUpSmsEnabled: false,
       autoFollowUpSmsTemplate: tpl.autoFollowUpSmsTemplate,
       inboundRoutingMode: 'off',
       inboundFallbackRingSec: 15,
       active: false,
       knowledge: kbItems,
+      apiTools: [],
+      postCallWebhookUrl: '',
+      postCallWebhookSecret: '',
+      postCallWebhookEnabled: false,
       actions: [
         {
           id: `act-${Date.now()}-1`,
@@ -558,8 +658,10 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
+          agentId: selectedAgent.id,
           agentName: selectedAgent.name,
           callerPhone: contacts[0]?.phone || '',
+          piiRedactionEnabled: safety.piiRedactionEnabled !== false,
           transcript,
         }),
       });
@@ -569,14 +671,155 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
       }
       const existing = Array.isArray(selectedAgent.recentSummaries) ? selectedAgent.recentSummaries : [];
       updateSelectedAgent({
-        recentSummaries: [data.summary, ...existing].slice(0, 15),
+        recentSummaries: [data.summary, ...existing].slice(0, 20),
       });
       setEditorTab('logs');
-      setStatusMessage('Extracted call summary & lead details — saved in Call logs.');
+      setStatusMessage(
+        data.summary.piiRedacted
+          ? 'Extracted PII-redacted call summary & transcript — saved in Logs & leads.'
+          : 'Extracted call summary & transcript — saved in Logs & leads.',
+      );
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : 'Summary extraction failed.');
     } finally {
       setSummarizingTest(false);
+    }
+  };
+
+  const handleAddApiTool = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedAgent || !newToolName.trim() || !newToolUrl.trim()) return;
+    const tool: AgentApiTool = {
+      id: `tool-${Date.now()}`,
+      name: newToolName.trim(),
+      description: newToolDesc.trim() || 'Live business API lookup',
+      method: newToolMethod,
+      url: newToolUrl.trim(),
+      authHeaderName: newToolAuthVal.trim() ? newToolAuthName.trim() || 'Authorization' : undefined,
+      authHeaderValue: newToolAuthVal.trim() || undefined,
+      enabled: true,
+    };
+    const existing = Array.isArray(selectedAgent.apiTools) ? selectedAgent.apiTools : [];
+    updateSelectedAgent({ apiTools: [...existing, tool].slice(0, 10) });
+    setNewToolName('');
+    setNewToolDesc('');
+    setNewToolUrl('');
+    setNewToolAuthVal('');
+    setStatusMessage(`Added live API tool "${tool.name}".`);
+  };
+
+  const handleAddPresetTool = (preset: 'transfer_status' | 'card_freeze') => {
+    if (!selectedAgent) return;
+    const existing = Array.isArray(selectedAgent.apiTools) ? selectedAgent.apiTools : [];
+    const tool: AgentApiTool =
+      preset === 'transfer_status'
+        ? {
+            id: `tool-${Date.now()}`,
+            name: 'check_transfer_status',
+            description: 'Look up a pending bank transfer, settlement reference, or reversal status by caller question or phone.',
+            method: 'POST',
+            url: 'https://api.yourfintech.com/v1/relaytone/transfer-status',
+            authHeaderName: 'Authorization',
+            authHeaderValue: '',
+            enabled: true,
+          }
+        : {
+            id: `tool-${Date.now()}`,
+            name: 'flag_card_fraud',
+            description: 'Check recent card declines or submit a temporary card freeze request when caller reports fraud.',
+            method: 'POST',
+            url: 'https://api.yourfintech.com/v1/relaytone/card-security',
+            authHeaderName: 'Authorization',
+            authHeaderValue: '',
+            enabled: true,
+          };
+    updateSelectedAgent({ apiTools: [...existing, tool].slice(0, 10) });
+    setStatusMessage(`Added "${tool.name}" template — update its URL and API header to connect live.`);
+  };
+
+  const handleTestApiTool = async (tool: AgentApiTool) => {
+    if (testingToolId) return;
+    setTestingToolId(tool.id);
+    setToolTestOutput(null);
+    try {
+      const token = await getToken();
+      const resp = await fetch('/api/agents/test-tool', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          tool,
+          sampleQuery: 'Check status for transfer reference TX-90214',
+        }),
+      });
+      const data = await readJsonResponse<{
+        ok?: boolean;
+        status?: number;
+        latencyMs?: number;
+        data?: string;
+        error?: string;
+      }>(resp);
+      setToolTestOutput({
+        toolId: tool.id,
+        ok: Boolean(resp.ok && data.ok),
+        status: data.status,
+        latencyMs: data.latencyMs,
+        preview: data.data || data.error || 'No response body returned.',
+      });
+    } catch (err) {
+      setToolTestOutput({
+        toolId: tool.id,
+        ok: false,
+        preview: err instanceof Error ? err.message : 'Test request failed.',
+      });
+    } finally {
+      setTestingToolId(null);
+    }
+  };
+
+  const handleTestPostCallWebhook = async () => {
+    if (!selectedAgent || !selectedAgent.postCallWebhookUrl?.trim() || testingWebhook) return;
+    setTestingWebhook(true);
+    try {
+      const token = await getToken();
+      const resp = await fetch('/api/agents/fire-webhook', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          webhookUrl: selectedAgent.postCallWebhookUrl.trim(),
+          webhookSecret: selectedAgent.postCallWebhookSecret || '',
+          agentId: selectedAgent.id,
+          agentName: selectedAgent.name,
+          summary: {
+            id: `test-${Date.now()}`,
+            callerName: 'Test Caller',
+            callerPhone: '+14155550199',
+            reason: 'Webhook connectivity check',
+            summary: 'Signed Relaytone post-call webhook test payload.',
+            sentiment: 'positive',
+            piiRedacted: true,
+            createdAt: new Date().toISOString(),
+          },
+          transcript: [
+            { speaker: selectedAgent.name, text: selectedAgent.greeting },
+            { speaker: 'Caller', text: 'Checking webhook integration.' },
+          ],
+        }),
+      });
+      const data = await readJsonResponse<{ ok?: boolean; status?: number; error?: string }>(resp);
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || `Webhook returned HTTP ${data.status || resp.status}.`);
+      }
+      setStatusMessage(`Webhook delivered successfully (HTTP ${data.status || 200}, HMAC-SHA256 signed).`);
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Webhook test failed.');
+    } finally {
+      setTestingWebhook(false);
     }
   };
 
@@ -661,12 +904,14 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
       speakingSpeed: agent.speakingSpeed || 'normal',
       voiceTone: agent.voiceTone || 'warm',
       transferPhone: agent.transferPhone || '',
+      autoTransferEnabled: Boolean(agent.autoTransferEnabled),
       scheduleMode: agent.scheduleMode || 'always',
       timezone: agent.timezone || 'America/New_York',
       businessHoursStart: agent.businessHoursStart || '09:00',
       businessHoursEnd: agent.businessHoursEnd || '18:00',
       businessDays: agent.businessDays || [1, 2, 3, 4, 5],
       knowledge: agent.knowledge.map((k) => ({ label: k.label, detail: k.detail })),
+      apiTools: (agent.apiTools || []).filter((t) => t.enabled !== false),
       announceAi: safety.announceAi,
     };
   };
@@ -910,24 +1155,155 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
     }
   };
 
+  const resolveCampaignTargetPhones = (): string[] => {
+    const rawList: string[] = [];
+    if (campaignAudience === 'Custom phone list') {
+      campaignCustomPhones
+        .split(/[\n,;]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .forEach((p) => rawList.push(p));
+    } else if (campaignAudience === 'Recent callers') {
+      callLogs.forEach((l) => {
+        if (l.contactPhone) rawList.push(l.contactPhone);
+      });
+    } else {
+      contacts.forEach((c) => {
+        if (c.phone) rawList.push(c.phone);
+      });
+    }
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const p of rawList) {
+      const cleaned = p.replace(/[^+\d]/g, '');
+      if (cleaned.length >= 7 && !seen.has(cleaned)) {
+        seen.add(cleaned);
+        out.push(cleaned.startsWith('+') ? cleaned : `+${cleaned}`);
+      }
+      if (out.length >= 25) break;
+    }
+    return out;
+  };
+
   const handleScheduleCampaign = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedAgent) return;
+    const phones = resolveCampaignTargetPhones();
     const draft: OutboundCampaignDraft = {
       id: `camp-${Date.now()}`,
       name: campaignName.trim() || `${selectedAgent.name} outreach`,
       agentId: selectedAgent.id,
-      audience: `${campaignAudience} (${contacts.length} contacts)`,
+      audience: `${campaignAudience} (${phones.length} targets)`,
       scheduleLabel: campaignTime
         ? new Date(campaignTime).toLocaleString()
         : 'Ready to launch manually',
       status: 'scheduled',
+      contactCount: phones.length,
+      completedCount: 0,
+      answeredCount: 0,
+      failedCount: 0,
+      targetPhones: phones,
       createdAt: new Date().toISOString(),
     };
     onSaveCampaigns([draft, ...campaigns]);
     setCampaignName('');
     setCampaignTime('');
-    setStatusMessage(`Scheduled campaign "${draft.name}".`);
+    setCampaignCustomPhones('');
+    setStatusMessage(`Scheduled campaign "${draft.name}" (${phones.length} numbers).`);
+  };
+
+  const handleLaunchCampaignNow = async (existingDraft?: OutboundCampaignDraft) => {
+    if (!selectedAgent || launchingCampaign) return;
+    const agentForRun = existingDraft
+      ? agents.find((a) => a.id === existingDraft.agentId) || selectedAgent
+      : selectedAgent;
+    const phones = existingDraft?.targetPhones?.length
+      ? existingDraft.targetPhones
+      : resolveCampaignTargetPhones();
+    if (phones.length === 0) {
+      setStatusMessage('Add at least one valid phone number (or save contacts first) to launch a batch campaign.');
+      return;
+    }
+    const campId = existingDraft?.id || `camp-${Date.now()}`;
+    const campName =
+      existingDraft?.name || campaignName.trim() || `${agentForRun.name} batch call`;
+    setLaunchingCampaign(true);
+    try {
+      const token = await getToken();
+      const fromLine =
+        agentForRun.phoneNumber &&
+        agentForRun.phoneNumber !== 'Unassigned line' &&
+        agentForRun.phoneNumber !== 'Workspace default line'
+          ? agentForRun.phoneNumber
+          : undefined;
+      const resp = await fetch('/api/campaigns/start', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          campaignId: campId,
+          campaignName: campName,
+          phones,
+          fromNumber: fromLine,
+          agentConfig: buildRuntimePayload(agentForRun),
+        }),
+      });
+      const data = await readJsonResponse<{
+        ok?: boolean;
+        total?: number;
+        error?: string;
+      }>(resp);
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || 'Could not launch outbound campaign.');
+      }
+      const nowIso = new Date().toISOString();
+      const nextCamp: OutboundCampaignDraft = {
+        id: campId,
+        name: campName,
+        agentId: agentForRun.id,
+        audience: existingDraft?.audience || `${campaignAudience} (${phones.length} targets)`,
+        scheduleLabel: `Running · started ${new Date().toLocaleTimeString()}`,
+        status: 'running',
+        contactCount: data.total || phones.length,
+        completedCount: 0,
+        answeredCount: 0,
+        failedCount: 0,
+        targetPhones: phones,
+        lastRunAt: nowIso,
+        createdAt: existingDraft?.createdAt || nowIso,
+      };
+      const nextList = existingDraft
+        ? campaigns.map((c) => (c.id === campId ? nextCamp : c))
+        : [nextCamp, ...campaigns];
+      onSaveCampaigns(nextList);
+      setCampaignName('');
+      setCampaignCustomPhones('');
+      setStatusMessage(`Launched AI Agent batch campaign "${campName}" dialing ${phones.length} numbers.`);
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Campaign launch failed.');
+    } finally {
+      setLaunchingCampaign(false);
+    }
+  };
+
+  const handleStopCampaign = async (campaignId: string) => {
+    if (stoppingCampaignId) return;
+    setStoppingCampaignId(campaignId);
+    try {
+      const token = await getToken();
+      await fetch(`/api/campaigns/${encodeURIComponent(campaignId)}/stop`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      onSaveCampaigns(
+        campaigns.map((c) => (c.id === campaignId ? { ...c, status: 'paused' } : c)),
+      );
+      setStatusMessage('Stopped campaign — remaining queued numbers will not be dialed.');
+    } finally {
+      setStoppingCampaignId(null);
+    }
   };
 
   const selectedVoiceEngine: AgentVoiceEngine = selectedAgent?.voiceEngine || 'deepgram-aura';
@@ -1227,6 +1603,10 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
               [
                 ['setup', 'Setup'],
                 ['knowledge', `Knowledge (${selectedAgent.knowledge.length})`],
+                [
+                  'tools',
+                  `Tools & API${(selectedAgent.apiTools?.length || 0) > 0 ? ` (${selectedAgent.apiTools!.length})` : ''}`,
+                ],
                 ['actions', 'Actions & SMS'],
                 [
                   'logs',
@@ -1638,7 +2018,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
                     </div>
                   )}
 
-                  {(selectedAgent.inboundRoutingMode || 'off') === 'fallback_ring' ? (
+                  {(selectedAgent.inboundRoutingMode || 'off') === 'fallback_ring' && (
                     <div>
                       <label className="rt-field-label">Ring before AI picks up</label>
                       <select
@@ -1656,18 +2036,42 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
                         <option value="30">30 seconds</option>
                       </select>
                     </div>
-                  ) : (
-                    <div className={(selectedAgent.inboundRoutingMode || 'off') === 'off' ? 'sm:col-span-2' : ''}>
-                      <label className="rt-field-label">Human transfer number (optional)</label>
-                      <input
-                        type="tel"
-                        value={selectedAgent.transferPhone || ''}
-                        onChange={(e) => updateSelectedAgent({ transferPhone: e.target.value })}
-                        placeholder="+1 415 555 0199"
-                        className="rt-input"
-                      />
-                    </div>
                   )}
+                </div>
+
+                {/* Live Human Transfer — STRICTLY AI Agent ONLY */}
+                <div className="rounded-xl border border-[#140f45]/10 bg-white p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-semibold text-[#140f45]">
+                        Live transfer to real specialist (AI Agent only)
+                      </p>
+                      <p className="text-[11px] text-[#62678a]">
+                        Handoff callers from this AI Agent straight to a human desk number — never affects Cloned Voice mode.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateSelectedAgent({
+                          autoTransferEnabled: !Boolean(selectedAgent.autoTransferEnabled),
+                        })
+                      }
+                      className={`rt-btn rt-btn-sm ${selectedAgent.autoTransferEnabled ? 'rt-btn-lime' : ''}`}
+                    >
+                      Live Transfer: {selectedAgent.autoTransferEnabled ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
+                  <div>
+                    <label className="rt-field-label">Human specialist phone (E.164)</label>
+                    <input
+                      type="tel"
+                      value={selectedAgent.transferPhone || ''}
+                      onChange={(e) => updateSelectedAgent({ transferPhone: e.target.value })}
+                      placeholder="+1 415 555 0199"
+                      className="rt-input"
+                    />
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -1881,6 +2285,246 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
             </div>
           )}
 
+          {editorTab === 'tools' && (
+            <div className="space-y-4">
+              {/* Mid-Call Live API Tools */}
+              <div className="rounded-2xl border border-[#140f45]/10 bg-[#f8f8fd] p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-[#140f45]">
+                      Mid-call live API tools
+                    </p>
+                    <p className="text-[11px] text-[#62678a]">
+                      Connect HTTPS endpoints so your AI Agent can look up transfers, orders, or fraud tickets live during a call.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleAddPresetTool('transfer_status')}
+                      className="rt-btn rt-btn-sm"
+                    >
+                      + Transfer Status preset
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleAddPresetTool('card_freeze')}
+                      className="rt-btn rt-btn-sm"
+                    >
+                      + Card Security preset
+                    </button>
+                  </div>
+                </div>
+
+                {(selectedAgent.apiTools || []).length === 0 ? (
+                  <p className="text-xs text-[#62678a] rounded-xl border border-dashed border-[#140f45]/15 bg-white px-3 py-2.5">
+                    No live API tools attached yet. Pick a fintech preset above or add a custom HTTPS endpoint below.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {(selectedAgent.apiTools || []).map((tool) => (
+                      <div
+                        key={tool.id}
+                        className="rounded-xl border border-[#140f45]/10 bg-white p-3 space-y-2"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-[#f1eefe] text-[#5b3df5]">
+                                {tool.method}
+                              </span>
+                              <span className="text-xs font-semibold text-[#140f45] truncate">
+                                {tool.name}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-[#62678a] truncate mt-0.5">{tool.url}</p>
+                            <p className="text-[11px] text-[#140f45]/80 mt-0.5">{tool.description}</p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              disabled={testingToolId === tool.id}
+                              onClick={() => void handleTestApiTool(tool)}
+                              className="rt-btn rt-btn-sm disabled:opacity-55"
+                            >
+                              {testingToolId === tool.id ? 'Testing...' : 'Test tool'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateSelectedAgent({
+                                  apiTools: (selectedAgent.apiTools || []).map((t) =>
+                                    t.id === tool.id ? { ...t, enabled: !t.enabled } : t,
+                                  ),
+                                })
+                              }
+                              className={`rt-btn rt-btn-sm ${tool.enabled ? 'rt-btn-lime' : ''}`}
+                            >
+                              {tool.enabled ? 'On' : 'Off'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateSelectedAgent({
+                                  apiTools: (selectedAgent.apiTools || []).filter((t) => t.id !== tool.id),
+                                })
+                              }
+                              className="rt-btn rt-btn-sm"
+                              aria-label={`Remove ${tool.name}`}
+                            >
+                              <DashTrashIcon size={14} />
+                            </button>
+                          </div>
+                        </div>
+
+                        {toolTestOutput?.toolId === tool.id && (
+                          <div
+                            className={`rounded-lg px-2.5 py-2 text-[11px] font-mono break-all ${
+                              toolTestOutput.ok
+                                ? 'bg-emerald-50 text-emerald-900 border border-emerald-200'
+                                : 'bg-rose-50 text-rose-900 border border-rose-200'
+                            }`}
+                          >
+                            <div className="font-semibold mb-0.5">
+                              {toolTestOutput.ok ? 'Success' : 'Failed'}
+                              {toolTestOutput.status ? ` · HTTP ${toolTestOutput.status}` : ''}
+                              {toolTestOutput.latencyMs ? ` · ${toolTestOutput.latencyMs}ms` : ''}
+                            </div>
+                            <div className="whitespace-pre-wrap max-h-24 overflow-y-auto">
+                              {toolTestOutput.preview}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <form
+                  onSubmit={handleAddApiTool}
+                  className="grid grid-cols-1 sm:grid-cols-6 gap-2.5 pt-2 border-t border-[#140f45]/8"
+                >
+                  <input
+                    type="text"
+                    value={newToolName}
+                    onChange={(e) => setNewToolName(e.target.value)}
+                    placeholder="Tool name (e.g. check_transfer)"
+                    className="rt-input sm:col-span-2"
+                  />
+                  <select
+                    value={newToolMethod}
+                    onChange={(e) => setNewToolMethod(e.target.value as 'GET' | 'POST')}
+                    className="rt-input sm:col-span-1"
+                  >
+                    <option value="POST">POST</option>
+                    <option value="GET">GET</option>
+                  </select>
+                  <input
+                    type="url"
+                    value={newToolUrl}
+                    onChange={(e) => setNewToolUrl(e.target.value)}
+                    placeholder="https://api.yourapp.com/lookup"
+                    className="rt-input sm:col-span-3"
+                  />
+                  <input
+                    type="text"
+                    value={newToolDesc}
+                    onChange={(e) => setNewToolDesc(e.target.value)}
+                    placeholder="When should the AI call this endpoint?"
+                    className="rt-input sm:col-span-3"
+                  />
+                  <input
+                    type="text"
+                    value={newToolAuthName}
+                    onChange={(e) => setNewToolAuthName(e.target.value)}
+                    placeholder="Auth header (e.g. Authorization)"
+                    className="rt-input sm:col-span-1"
+                  />
+                  <input
+                    type="password"
+                    value={newToolAuthVal}
+                    onChange={(e) => setNewToolAuthVal(e.target.value)}
+                    placeholder="Bearer token / key (optional)"
+                    className="rt-input sm:col-span-2"
+                  />
+                  <div className="sm:col-span-6">
+                    <button
+                      type="submit"
+                      disabled={!newToolName.trim() || !newToolUrl.trim()}
+                      className="rt-btn rt-btn-primary rt-btn-sm disabled:opacity-55"
+                    >
+                      <DashPlusIcon size={14} />
+                      Add live API tool
+                    </button>
+                  </div>
+                </form>
+              </div>
+
+              {/* Post-Call CRM Webhook */}
+              <div className="rounded-2xl border border-[#140f45]/10 bg-[#f8f8fd] p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-[#140f45]">
+                      Post-call CRM / ERP webhook
+                    </p>
+                    <p className="text-[11px] text-[#62678a]">
+                      Automatically pushes PII-redacted summaries, lead fields, and transcripts to your server with an HMAC-SHA256 signature.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateSelectedAgent({
+                        postCallWebhookEnabled: !Boolean(selectedAgent.postCallWebhookEnabled),
+                      })
+                    }
+                    className={`rt-btn rt-btn-sm ${selectedAgent.postCallWebhookEnabled ? 'rt-btn-lime' : ''}`}
+                  >
+                    Webhook: {selectedAgent.postCallWebhookEnabled ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="rt-field-label">Destination HTTPS URL</label>
+                    <input
+                      type="url"
+                      value={selectedAgent.postCallWebhookUrl || ''}
+                      onChange={(e) => updateSelectedAgent({ postCallWebhookUrl: e.target.value })}
+                      placeholder="https://crm.yourcompany.com/webhooks/relaytone"
+                      className="rt-input"
+                    />
+                  </div>
+                  <div>
+                    <label className="rt-field-label">Signing secret (X-Relaytone-Signature)</label>
+                    <input
+                      type="password"
+                      value={selectedAgent.postCallWebhookSecret || ''}
+                      onChange={(e) => updateSelectedAgent({ postCallWebhookSecret: e.target.value })}
+                      placeholder="Optional HMAC-SHA256 secret"
+                      className="rt-input"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={testingWebhook || !selectedAgent.postCallWebhookUrl?.trim()}
+                    onClick={() => void handleTestPostCallWebhook()}
+                    className="rt-btn rt-btn-sm disabled:opacity-55"
+                  >
+                    <DashSendIcon size={13} />
+                    {testingWebhook ? 'Delivering...' : 'Send test webhook'}
+                  </button>
+                  <span className="text-[11px] text-[#62678a]">
+                    Includes <code className="font-mono">X-Relaytone-Signature</code> header when a secret is set.
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+
           {editorTab === 'actions' && (
             <div className="space-y-4">
               <div>
@@ -2018,76 +2662,168 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
 
           {editorTab === 'logs' && (
             <div className="space-y-4">
-              {/* Post-Call Summaries & Lead Capture */}
+              {/* Post-Call Summaries, Transcripts & Lead Capture */}
               <div>
-                <div className="flex items-center justify-between gap-2 mb-2">
-                  <p className="text-xs font-semibold text-[#140f45]">
-                    Captured leads &amp; call summaries
-                  </p>
-                  <span className="text-[11px] text-[#62678a]">
-                    Auto-extracted after live AI calls &amp; test chats
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                  <div>
+                    <p className="text-xs font-semibold text-[#140f45]">
+                      Captured leads, summaries &amp; transcripts
+                    </p>
+                    <span className="text-[11px] text-[#62678a]">
+                      Sensitive card numbers, PINs, OTPs &amp; BVN/SSN are automatically redacted when compliance protection is ON.
+                    </span>
+                  </div>
+                  <input
+                    type="search"
+                    value={logSearchQuery}
+                    onChange={(e) => setLogSearchQuery(e.target.value)}
+                    placeholder="Search caller, summary, transcript..."
+                    className="rt-input w-full sm:w-64"
+                  />
                 </div>
-                {!selectedAgent.recentSummaries || selectedAgent.recentSummaries.length === 0 ? (
-                  <p className="text-xs text-[#62678a] rounded-xl border border-dashed border-[#140f45]/15 bg-[#f8f8fd] px-3 py-3">
-                    No AI call summaries yet. Run a live call or click &ldquo;Summarize test&rdquo; in the test card to extract caller name, reason, booked time, and sentiment.
-                  </p>
-                ) : (
-                  <div className="space-y-2.5">
-                    {selectedAgent.recentSummaries.map((item) => (
-                      <div
-                        key={item.id}
-                        className="rounded-2xl border border-[#140f45]/10 bg-[#f8f8fd] p-3 space-y-1.5"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-2 min-w-0">
-                            <span className="text-xs font-semibold text-[#140f45]">
-                              {item.callerName || item.callerPhone || 'Caller'}
-                            </span>
-                            {item.callerPhone && (
-                              <span className="text-[11px] text-[#62678a]">{item.callerPhone}</span>
+                {(() => {
+                  const allSummaries = selectedAgent.recentSummaries || [];
+                  const q = logSearchQuery.trim().toLowerCase();
+                  const filteredSummaries = q
+                    ? allSummaries.filter((item) => {
+                        const transcriptText = (item.transcript || [])
+                          .map((t) => `${t.speaker} ${t.text}`)
+                          .join(' ')
+                          .toLowerCase();
+                        return (
+                          (item.callerName || '').toLowerCase().includes(q) ||
+                          (item.callerPhone || '').toLowerCase().includes(q) ||
+                          (item.reason || '').toLowerCase().includes(q) ||
+                          (item.summary || '').toLowerCase().includes(q) ||
+                          transcriptText.includes(q)
+                        );
+                      })
+                    : allSummaries;
+
+                  if (filteredSummaries.length === 0) {
+                    return (
+                      <p className="text-xs text-[#62678a] rounded-xl border border-dashed border-[#140f45]/15 bg-[#f8f8fd] px-3 py-3">
+                        {allSummaries.length === 0
+                          ? 'No AI call summaries yet. Run a live call or click "Summarize test" in the test card to extract caller name, reason, booked time, and redacted transcript.'
+                          : `No call summaries matched "${logSearchQuery}".`}
+                      </p>
+                    );
+                  }
+
+                  return (
+                    <div className="space-y-2.5">
+                      {filteredSummaries.map((item) => {
+                        const turnCount = item.transcript?.length || 0;
+                        const isExpanded = expandedSummaryId === item.id;
+                        return (
+                          <div
+                            key={item.id}
+                            className="rounded-2xl border border-[#140f45]/10 bg-[#f8f8fd] p-3 space-y-2"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                <span className="text-xs font-semibold text-[#140f45]">
+                                  {item.callerName || item.callerPhone || 'Caller'}
+                                </span>
+                                {item.callerPhone && (
+                                  <span className="text-[11px] text-[#62678a]">{item.callerPhone}</span>
+                                )}
+                                <span
+                                  className={`text-[10px] font-semibold px-2 py-0.5 rounded-md ${
+                                    item.sentiment === 'positive'
+                                      ? 'bg-emerald-50 text-emerald-700'
+                                      : item.sentiment === 'urgent'
+                                        ? 'bg-rose-50 text-rose-700'
+                                        : 'bg-slate-100 text-slate-600'
+                                  }`}
+                                >
+                                  {item.sentiment}
+                                </span>
+                                {item.piiRedacted && (
+                                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200/80">
+                                    PII Redacted
+                                  </span>
+                                )}
+                                {item.transferredToHuman && (
+                                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-amber-50 text-amber-800">
+                                    Transferred
+                                  </span>
+                                )}
+                                {item.followUpSmsSent && (
+                                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-[#f1eefe] text-[#5b3df5]">
+                                    SMS sent
+                                  </span>
+                                )}
+                                {item.webhookDelivered && (
+                                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-sky-50 text-sky-700">
+                                    Webhook sent
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {turnCount > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedSummaryId(isExpanded ? null : item.id)
+                                    }
+                                    className="rt-btn rt-btn-sm"
+                                  >
+                                    {isExpanded ? 'Hide transcript' : `Transcript (${turnCount})`}
+                                  </button>
+                                )}
+                                {onSaveLeadToContacts && item.callerPhone && (
+                                  <button
+                                    type="button"
+                                    disabled={item.savedToContacts || savingLeadId === item.id}
+                                    onClick={() => void handleSaveSummaryAsContact(item)}
+                                    className={`rt-btn rt-btn-sm ${item.savedToContacts ? 'rt-btn-lime' : ''}`}
+                                  >
+                                    {item.savedToContacts
+                                      ? 'Saved to Contacts'
+                                      : savingLeadId === item.id
+                                        ? 'Saving...'
+                                        : 'Save to Contacts'}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            <p className="text-[11px] font-semibold text-[#5b3df5]">
+                              {item.reason}
+                              {item.bookedTime ? ` · ${item.bookedTime}` : ''}
+                              {typeof item.durationSec === 'number' && item.durationSec > 0
+                                ? ` · ${item.durationSec}s`
+                                : ''}
+                            </p>
+                            <p className="text-xs text-[#140f45]/85">{item.summary}</p>
+
+                            {item.recordingUrl && (
+                              <audio
+                                controls
+                                preload="none"
+                                src={item.recordingUrl}
+                                className="w-full h-8 mt-1"
+                              />
                             )}
-                            <span
-                              className={`text-[10px] font-semibold px-2 py-0.5 rounded-md ${
-                                item.sentiment === 'positive'
-                                  ? 'bg-emerald-50 text-emerald-700'
-                                  : item.sentiment === 'urgent'
-                                    ? 'bg-rose-50 text-rose-700'
-                                    : 'bg-slate-100 text-slate-600'
-                              }`}
-                            >
-                              {item.sentiment}
-                            </span>
-                            {item.followUpSmsSent && (
-                              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-[#f1eefe] text-[#5b3df5]">
-                                SMS sent
-                              </span>
+
+                            {isExpanded && item.transcript && item.transcript.length > 0 && (
+                              <div className="mt-2 rounded-xl border border-[#140f45]/10 bg-white p-2.5 space-y-1.5 max-h-56 overflow-y-auto">
+                                {item.transcript.map((turn, tIdx) => (
+                                  <div key={tIdx} className="text-[11px] leading-relaxed">
+                                    <span className="font-semibold text-[#140f45]">
+                                      {turn.speaker}:{' '}
+                                    </span>
+                                    <span className="text-[#4e5478]">{turn.text}</span>
+                                  </div>
+                                ))}
+                              </div>
                             )}
                           </div>
-                          {onSaveLeadToContacts && item.callerPhone && (
-                            <button
-                              type="button"
-                              disabled={item.savedToContacts || savingLeadId === item.id}
-                              onClick={() => void handleSaveSummaryAsContact(item)}
-                              className={`rt-btn rt-btn-sm ${item.savedToContacts ? 'rt-btn-lime' : ''}`}
-                            >
-                              {item.savedToContacts
-                                ? 'Saved to Contacts'
-                                : savingLeadId === item.id
-                                  ? 'Saving...'
-                                  : 'Save to Contacts'}
-                            </button>
-                          )}
-                        </div>
-                        <p className="text-[11px] font-semibold text-[#5b3df5]">
-                          {item.reason}
-                          {item.bookedTime ? ` · ${item.bookedTime}` : ''}
-                        </p>
-                        <p className="text-xs text-[#140f45]/85">{item.summary}</p>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Recent Workspace Call History */}
@@ -2259,9 +2995,16 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
         </form>
       </div>
 
-      {/* Outbound campaign */}
+      {/* Outbound batch campaign dialer */}
       <div className="rt-card rt-s8">
-        <h2>Outbound campaign</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div>
+            <h2 className="mb-0!">Outbound batch campaign dialer</h2>
+            <p className="text-xs text-[#62678a]">
+              Place paced AI Agent calls across contacts or a custom phone list (up to 25 numbers per batch).
+            </p>
+          </div>
+        </div>
         <form onSubmit={handleScheduleCampaign} className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
           <div>
             <label className="rt-field-label">Campaign name</label>
@@ -2269,7 +3012,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
               type="text"
               value={campaignName}
               onChange={(e) => setCampaignName(e.target.value)}
-              placeholder="Appointment reminders"
+              placeholder="Payment reminders / Follow-ups"
               className="rt-input"
             />
           </div>
@@ -2282,11 +3025,11 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
             >
               <option value="All saved contacts">All saved contacts ({contacts.length})</option>
               <option value="Recent callers">Recent callers ({callLogs.length})</option>
-              <option value="VIP customers">VIP customers</option>
+              <option value="Custom phone list">Custom phone list</option>
             </select>
           </div>
           <div>
-            <label className="rt-field-label">Start at</label>
+            <label className="rt-field-label">Schedule time (optional)</label>
             <input
               type="datetime-local"
               value={campaignTime}
@@ -2294,36 +3037,118 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
               className="rt-input"
             />
           </div>
-          <div className="sm:col-span-3">
-            <button type="submit" className="rt-btn rt-btn-primary">
+          {campaignAudience === 'Custom phone list' && (
+            <div className="sm:col-span-3">
+              <label className="rt-field-label">Phone numbers (one per line or comma-separated, E.164)</label>
+              <textarea
+                rows={2}
+                value={campaignCustomPhones}
+                onChange={(e) => setCampaignCustomPhones(e.target.value)}
+                placeholder="+14155550199, +447700900123"
+                className="rt-input min-h-[64px]"
+              />
+            </div>
+          )}
+          <div className="sm:col-span-3 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={launchingCampaign || !selectedAgent}
+              onClick={() => void handleLaunchCampaignNow()}
+              className="rt-btn rt-btn-primary disabled:opacity-55"
+            >
               <DashPlayIcon size={15} />
-              Schedule batch calls
+              {launchingCampaign ? 'Launching batch...' : 'Launch AI batch now'}
+            </button>
+            <button type="submit" className="rt-btn">
+              Save scheduled draft
             </button>
           </div>
         </form>
 
         {campaigns.length > 0 && (
-          <div>
-            {campaigns.slice(0, 3).map((camp, idx) => (
-              <div key={camp.id} className={`rt-row ${idx === 0 ? 'rt-row-first' : ''}`}>
-                <span className="rt-row-who">
-                  <b>{camp.name}</b>
-                  <small>
-                    {camp.audience} · {camp.scheduleLabel}
-                  </small>
-                </span>
-                <span className="rt-tag">{camp.status}</span>
-              </div>
-            ))}
+          <div className="space-y-2.5">
+            {campaigns.slice(0, 5).map((camp) => {
+              const total = camp.contactCount || camp.targetPhones?.length || 0;
+              const done = camp.completedCount || 0;
+              const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+              return (
+                <div
+                  key={camp.id}
+                  className="rounded-2xl border border-[#140f45]/10 bg-[#f8f8fd] p-3 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-[#140f45] truncate">{camp.name}</p>
+                      <p className="text-[11px] text-[#62678a]">
+                        {camp.audience} · {camp.scheduleLabel}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`rt-tag ${
+                          camp.status === 'running'
+                            ? 'bg-[#f1eefe]! text-[#5b3df5]!'
+                            : camp.status === 'completed'
+                              ? 'rt-tag-ok'
+                              : ''
+                        }`}
+                      >
+                        {camp.status}
+                      </span>
+                      {camp.status === 'running' ? (
+                        <button
+                          type="button"
+                          disabled={stoppingCampaignId === camp.id}
+                          onClick={() => void handleStopCampaign(camp.id)}
+                          className="rt-btn rt-btn-sm"
+                        >
+                          <DashStopIcon size={13} />
+                          Stop
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={launchingCampaign}
+                          onClick={() => void handleLaunchCampaignNow(camp)}
+                          className="rt-btn rt-btn-sm"
+                        >
+                          <DashPlayIcon size={13} />
+                          Launch
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {total > 0 && (
+                    <div className="space-y-1">
+                      <div className="h-1.5 w-full rounded-full bg-[#e6e7f2] overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-[#5b3df5] transition-all"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#62678a]">
+                        <span>
+                          Dialed: <b className="text-[#140f45]">{done}/{total}</b>
+                        </span>
+                        <span>
+                          Connected: <b className="text-emerald-700">{camp.answeredCount || 0}</b> · Failed:{' '}
+                          <b className="text-rose-700">{camp.failedCount || 0}</b>
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
 
-      {/* Cost and safety */}
+      {/* Cost, compliance & safety */}
       <div className="rt-card rt-s12">
         <div className="flex items-center gap-2 mb-3">
           <DashShieldIcon size={19} className="text-[#5b3df5]" />
-          <h2 className="mb-0!">Cost and safety</h2>
+          <h2 className="mb-0!">Cost, compliance &amp; safety</h2>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
@@ -2351,6 +3176,41 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
               className="rt-input"
             />
           </div>
+        </div>
+
+        <div className="rt-row">
+          <span className="rt-row-who">
+            <b>Automatic PII redaction (Fintech &amp; PCI protection)</b>
+            <small>Masks payment card numbers, PIN/CVV/OTP codes, SSNs, and BVN/NIN before saving transcripts or firing webhooks</small>
+          </span>
+          <button
+            type="button"
+            onClick={() =>
+              onSaveSafety({
+                ...safety,
+                piiRedactionEnabled: safety.piiRedactionEnabled === false ? true : false,
+              })
+            }
+            className={`rt-btn rt-btn-sm ${safety.piiRedactionEnabled !== false ? 'rt-btn-lime' : ''}`}
+          >
+            {safety.piiRedactionEnabled !== false ? 'On' : 'Off'}
+          </button>
+        </div>
+
+        <div className="rt-row">
+          <span className="rt-row-who">
+            <b>Record AI Agent calls</b>
+            <small>Stores audio playback links alongside transcripts for QA &amp; dispute resolution</small>
+          </span>
+          <button
+            type="button"
+            onClick={() =>
+              onSaveSafety({ ...safety, recordAgentCalls: !Boolean(safety.recordAgentCalls) })
+            }
+            className={`rt-btn rt-btn-sm ${safety.recordAgentCalls ? 'rt-btn-lime' : ''}`}
+          >
+            {safety.recordAgentCalls ? 'On' : 'Off'}
+          </button>
         </div>
 
         <div className="rt-row">

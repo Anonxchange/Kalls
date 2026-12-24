@@ -247,6 +247,13 @@ export function DialerPanel({
   const [agentCallGoal, setAgentCallGoal] = useState<string>('');
   const [agentLiveTurns, setAgentLiveTurns] = useState<Array<{ speaker: 'caller' | 'agent'; text: string }>>([]);
   const [agentThinking, setAgentThinking] = useState(false);
+  const [agentTakenOver, setAgentTakenOver] = useState(false);
+  const [agentTransferred, setAgentTransferred] = useState(false);
+  const [showAgentTransferBox, setShowAgentTransferBox] = useState(false);
+  const [agentTransferPhoneInput, setAgentTransferPhoneInput] = useState('');
+  const [transferringAgentCall, setTransferringAgentCall] = useState(false);
+  const [agentEscalationNotice, setAgentEscalationNotice] = useState('');
+  const agentTransferredRef = useRef(false);
   const agentOrbAudioLevelRef = useRef<number>(0);
 
   const selectedCallAgent = useMemo(
@@ -2217,6 +2224,7 @@ export function DialerPanel({
                 speakingSpeed: agentChoice.speakingSpeed || 'normal',
                 voiceTone: agentChoice.voiceTone || 'warm',
                 transferPhone: agentChoice.transferPhone || '',
+                autoTransferEnabled: Boolean(agentChoice.autoTransferEnabled),
                 scheduleMode: agentChoice.scheduleMode || 'always',
                 timezone: agentChoice.timezone || 'America/New_York',
                 businessHoursStart: agentChoice.businessHoursStart || '09:00',
@@ -2224,6 +2232,7 @@ export function DialerPanel({
                 businessDays: agentChoice.businessDays || [1, 2, 3, 4, 5],
                 afterHoursGreeting: agentChoice.afterHoursGreeting || '',
                 knowledge: agentChoice.knowledge.map((k) => ({ label: k.label, detail: k.detail })),
+                apiTools: (agentChoice.apiTools || []).filter((t) => t.enabled !== false),
                 announceAi: agentSafety?.announceAi ?? true,
               }
             : null;
@@ -2500,6 +2509,12 @@ export function DialerPanel({
               setSpeaking(false);
               setLiveCaption('');
               clearEchoGuardWindow();
+            } else if (msg.type === 'agent_takeover_ack') {
+              setAgentThinking(false);
+              setAgentTakenOver(true);
+              setAgentEscalationNotice(
+                'Human takeover active — AI Agent is paused and your microphone is live on this call.',
+              );
             } else if (msg.type === 'spoken') {
               if (speakingSafetyTimerRef.current) {
                 clearTimeout(speakingSafetyTimerRef.current);
@@ -2783,6 +2798,7 @@ export function DialerPanel({
             speakingSpeed: selectedCallAgent.speakingSpeed || 'normal',
             voiceTone: selectedCallAgent.voiceTone || 'warm',
             transferPhone: selectedCallAgent.transferPhone || '',
+            autoTransferEnabled: Boolean(selectedCallAgent.autoTransferEnabled),
             scheduleMode: selectedCallAgent.scheduleMode || 'always',
             timezone: selectedCallAgent.timezone || 'America/New_York',
             businessHoursStart: selectedCallAgent.businessHoursStart || '09:00',
@@ -2790,6 +2806,7 @@ export function DialerPanel({
             businessDays: selectedCallAgent.businessDays || [1, 2, 3, 4, 5],
             afterHoursGreeting: selectedCallAgent.afterHoursGreeting || '',
             knowledge: selectedCallAgent.knowledge.map((k) => ({ label: k.label, detail: k.detail })),
+            apiTools: (selectedCallAgent.apiTools || []).filter((t) => t.enabled !== false),
             announceAi: agentSafety?.announceAi ?? true,
           }
         : undefined;
@@ -4120,14 +4137,87 @@ export function DialerPanel({
     };
   }, [activeCall?.providerCallId, callVoiceMode, selectedCallAgent?.ambience]);
 
+  const handleAgentTakeOverLive = () => {
+    // STRICTLY AI Agent mode only
+    if (callVoiceMode !== 'voice-agent' || !activeCall || agentTakenOver) return;
+    if (liveWsRef.current && liveWsRef.current.readyState === WebSocket.OPEN) {
+      liveWsRef.current.send(JSON.stringify({ type: 'agent_takeover' }));
+    }
+    setAgentTakenOver(true);
+    setAgentThinking(false);
+    setAgentEscalationNotice(
+      'You took over live — AI Agent is paused and your microphone is connected to the caller.',
+    );
+    if (!micRecording) {
+      void startLiveMicSession();
+    }
+  };
+
+  const handleAgentTransferToHuman = async (e: React.FormEvent) => {
+    e.preventDefault();
+    // STRICTLY AI Agent mode only
+    if (
+      callVoiceMode !== 'voice-agent' ||
+      !activeCall ||
+      activeCall.mode !== 'pstn' ||
+      transferringAgentCall
+    ) {
+      return;
+    }
+    const target = agentTransferPhoneInput.trim();
+    if (!target) {
+      setAgentEscalationNotice('Enter a valid E.164 specialist phone number to transfer.');
+      return;
+    }
+    setTransferringAgentCall(true);
+    setAgentEscalationNotice('');
+    try {
+      const token = await getToken();
+      const resp = await fetch('/api/agents/transfer-call', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          callSid: activeCall.providerCallId,
+          targetPhone: target,
+          agentName: selectedCallAgent?.name || 'AI Agent',
+        }),
+      });
+      const data = await readJsonResponse<{ ok?: boolean; targetPhone?: string; error?: string }>(resp);
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || 'Could not transfer call.');
+      }
+      agentTransferredRef.current = true;
+      setAgentTransferred(true);
+      setShowAgentTransferBox(false);
+      setAgentEscalationNotice(`Transferred live call to specialist ${data.targetPhone || target}.`);
+    } catch (err) {
+      setAgentEscalationNotice(err instanceof Error ? err.message : 'Call transfer failed.');
+    } finally {
+      setTransferringAgentCall(false);
+    }
+  };
+
   const runPostCallAgentWrapUp = async (params: {
     agent: VoiceAgentConfig;
     turns: Array<{ speaker: 'caller' | 'agent'; text: string }>;
     recipientPhone: string;
     recipientName: string;
     isPstnCall: boolean;
+    durationSec: number;
+    transferredToHuman: boolean;
   }) => {
-    const { agent, turns, recipientPhone, recipientName, isPstnCall } = params;
+    const {
+      agent,
+      turns,
+      recipientPhone,
+      recipientName,
+      isPstnCall,
+      durationSec,
+      transferredToHuman,
+    } = params;
     const safetyCfg = agentSafetyRef.current;
     const shouldSummarize = safetyCfg?.autoSummarizeEnabled !== false;
     const shouldAutoSms =
@@ -4150,8 +4240,12 @@ export function DialerPanel({
             Authorization: `Bearer ${token}`,
           },
           body: JSON.stringify({
+            agentId: agent.id,
             agentName: agent.name,
             callerPhone: recipientPhone,
+            durationSec,
+            transferredToHuman,
+            piiRedactionEnabled: safetyCfg?.piiRedactionEnabled !== false,
             transcript: turns.map((t) => ({
               speaker: t.speaker === 'caller' ? recipientName || 'Caller' : agent.name,
               text: t.text,
@@ -4196,17 +4290,50 @@ export function DialerPanel({
         }
       }
 
+      let webhookDelivered = false;
+      if (
+        extractedSummary &&
+        agent.postCallWebhookEnabled &&
+        agent.postCallWebhookUrl?.trim()
+      ) {
+        try {
+          const whResp = await fetch('/api/agents/fire-webhook', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              webhookUrl: agent.postCallWebhookUrl.trim(),
+              webhookSecret: agent.postCallWebhookSecret || '',
+              agentId: agent.id,
+              agentName: agent.name,
+              summary: extractedSummary,
+              transcript: extractedSummary.transcript || [],
+            }),
+          });
+          if (whResp.ok) {
+            webhookDelivered = true;
+          }
+        } catch {
+          // Non-fatal webhook failure
+        }
+      }
+
       if (extractedSummary && onSaveAgents) {
         const finalSummary: AgentCallSummary = {
           ...extractedSummary,
           followUpSmsSent: smsSent,
+          webhookDelivered,
+          durationSec,
+          transferredToHuman,
         };
         const currentAgents = agentsRef.current;
         const updated = currentAgents.map((a) =>
           a.id === agent.id
             ? {
                 ...a,
-                recentSummaries: [finalSummary, ...(a.recentSummaries || [])].slice(0, 15),
+                recentSummaries: [finalSummary, ...(a.recentSummaries || [])].slice(0, 20),
                 updatedAt: new Date().toISOString(),
               }
             : a,
@@ -4224,6 +4351,7 @@ export function DialerPanel({
     const wasAgentCall = callVoiceModeRef.current === 'voice-agent';
     const agentSnapshot = selectedCallAgentRef.current;
     const turnsSnapshot = [...agentLiveTurnsRef.current];
+    const wasTransferred = agentTransferredRef.current;
     if (agentCallAmbienceRef.current) {
       agentCallAmbienceRef.current.stop();
       agentCallAmbienceRef.current = null;
@@ -4257,6 +4385,11 @@ export function DialerPanel({
       setLastSpokenText('');
       setDtmfSentHistory('');
       setEngineNotice('');
+      setAgentTakenOver(false);
+      setAgentTransferred(false);
+      agentTransferredRef.current = false;
+      setShowAgentTransferBox(false);
+      setAgentEscalationNotice('');
     }
     if (wasAgentCall && agentSnapshot && turnsSnapshot.length >= 2) {
       void runPostCallAgentWrapUp({
@@ -4265,6 +4398,8 @@ export function DialerPanel({
         recipientPhone: callToEnd.phone || '',
         recipientName: callToEnd.name || '',
         isPstnCall: callToEnd.mode === 'pstn',
+        durationSec,
+        transferredToHuman: wasTransferred,
       });
     }
   };
@@ -4659,16 +4794,84 @@ export function DialerPanel({
               </div>
               <span className="text-[11px] font-semibold uppercase tracking-wide text-[#0e9f76]">
                 {activeCall
-                  ? speaking
-                    ? "Agent speaking"
-                    : agentThinking
-                      ? "Thinking"
-                      : "Agent listening"
+                  ? agentTransferred
+                    ? "Transferred"
+                    : agentTakenOver
+                      ? "Human Live"
+                      : speaking
+                        ? "Agent speaking"
+                        : agentThinking
+                          ? "Thinking"
+                          : "Agent listening"
                   : previewOnly
                     ? "Test ready"
                     : "Autonomous"}
               </span>
             </div>
+
+            {/* AI Agent Live Escalation Bar — STRICTLY AI Agent mode ONLY */}
+            {activeCall && (
+              <div className="rounded-[14px] border border-[#140f45]/12 bg-white px-3.5 py-2.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-[#140f45]">
+                    AI Agent Escalation Controls
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={agentTakenOver || agentTransferred}
+                      onClick={handleAgentTakeOverLive}
+                      className={`rt-btn rt-btn-sm ${agentTakenOver ? "rt-btn-lime" : ""} disabled:opacity-60`}
+                    >
+                      {agentTakenOver ? "Human Live (Active)" : "Take Over Live"}
+                    </button>
+                    {activeCall.mode === "pstn" && (
+                      <button
+                        type="button"
+                        disabled={agentTransferred || transferringAgentCall}
+                        onClick={() => {
+                          setAgentTransferPhoneInput(
+                            (prev) => prev || selectedCallAgent?.transferPhone || "",
+                          );
+                          setShowAgentTransferBox((v) => !v);
+                        }}
+                        className="rt-btn rt-btn-primary rt-btn-sm disabled:opacity-60"
+                      >
+                        {agentTransferred ? "Transferred to Human" : "Transfer to Real Caller"}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {showAgentTransferBox && activeCall.mode === "pstn" && !agentTransferred && (
+                  <form
+                    onSubmit={handleAgentTransferToHuman}
+                    className="flex flex-wrap items-center gap-2 pt-1 border-t border-[#e8e9f1]"
+                  >
+                    <input
+                      type="tel"
+                      value={agentTransferPhoneInput}
+                      onChange={(e) => setAgentTransferPhoneInput(e.target.value)}
+                      placeholder="Specialist phone (+14155550199)"
+                      className="rt-input flex-1 min-w-[180px]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={transferringAgentCall || !agentTransferPhoneInput.trim()}
+                      className="rt-btn rt-btn-primary rt-btn-sm disabled:opacity-55"
+                    >
+                      {transferringAgentCall ? "Transferring..." : "Confirm Transfer"}
+                    </button>
+                  </form>
+                )}
+
+                {agentEscalationNotice && (
+                  <p className="m-0 text-[11px] font-medium text-[#5b3df5]">
+                    {agentEscalationNotice}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         ) : micControlMode === "ptt" ? (
           <button
