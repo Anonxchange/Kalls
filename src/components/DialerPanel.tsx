@@ -63,7 +63,14 @@ import {
 } from '../utils/audioCodec';
 import { createMicWorkletBlobUrl, MIC_WORKLET_PROCESSOR_NAME } from '../utils/micWorklet';
 import { createSileroVadDetector, type SileroVadInstance } from '../utils/sileroVad';
-import { playDtmfTone, playHangupTone, startOutboundRingback, unlockAudio } from '../utils/ringtone';
+import {
+  playBusyTone,
+  playDtmfTone,
+  playHangupTone,
+  playUnreachableTone,
+  startOutboundRingback,
+  unlockAudio,
+} from '../utils/ringtone';
 import { formatCallServerLabel, formatVoiceEngineLabel } from '../utils/serverLabels';
 import { StudioMicGlyph, StudioMicHardware } from './RealisticMic';
 import { AGENT_ORB_PALETTES, AgentVoiceOrb } from './AgentVoiceOrb';
@@ -523,11 +530,18 @@ export function DialerPanel({
   const [telnyxProfileIdInput, setTelnyxProfileIdInput] = useState('');
   const [drafting, setDrafting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [connectingSlowWarn, setConnectingSlowWarn] = useState(false);
+  const [callOutcomeAlert, setCallOutcomeAlert] = useState<{
+    kind: 'busy' | 'unreachable' | 'no-answer' | 'canceled' | 'failed';
+    title: string;
+    detail: string;
+    phone?: string;
+  } | null>(null);
   const [activeCall, setActiveCall] = useState<{
     logId: string;
     providerCallId: string;
     mode: 'pstn' | 'local-preview';
-    phase: 'ringing' | 'connected';
+    phase: 'connecting' | 'ringing' | 'connected';
     startedAt: number;
     phone: string;
     name: string;
@@ -1528,6 +1542,78 @@ export function DialerPanel({
     }
   };
 
+  const startOutboundRingIfNeeded = () => {
+    if (!outboundRingStopRef.current) {
+      outboundRingStopRef.current = startOutboundRingback();
+    }
+  };
+
+  const buildCallOutcomeInfo = (opts: {
+    failureKind?: 'busy' | 'unreachable' | 'no-answer' | 'canceled' | 'failed';
+    failureReason?: string;
+    rawStatus?: string;
+    sipCode?: string;
+    notificationSummary?: string;
+    wasPreConnect: boolean;
+    phone?: string;
+  }) => {
+    const raw = (opts.rawStatus || '').toLowerCase();
+    let kind: 'busy' | 'unreachable' | 'no-answer' | 'canceled' | 'failed' =
+      opts.failureKind ||
+      (raw === 'busy'
+        ? 'busy'
+        : raw === 'no-answer'
+          ? 'no-answer'
+          : raw === 'canceled'
+            ? 'canceled'
+            : raw === 'failed'
+              ? 'unreachable'
+              : opts.wasPreConnect
+                ? 'failed'
+                : 'failed');
+
+    const reasonText = (opts.failureReason || '').trim();
+    const detailSuffix =
+      opts.notificationSummary && !reasonText.includes(opts.notificationSummary)
+        ? ` (${opts.notificationSummary})`
+        : '';
+
+    const titleMap: Record<typeof kind, string> = {
+      busy: 'Line is busy',
+      unreachable: 'Number not reachable',
+      'no-answer': 'No answer',
+      canceled: 'Call canceled',
+      failed: 'Call could not connect',
+    };
+
+    const defaultDetailMap: Record<typeof kind, string> = {
+      busy: 'The recipient is currently on another call or declined the call.',
+      unreachable: 'The carrier could not reach this number. Check the number and country code, or the phone may be switched off.',
+      'no-answer': 'The phone rang but nobody answered.',
+      canceled: 'The call was canceled before it was answered.',
+      failed: raw
+        ? `Call ended before answer (${raw}).`
+        : 'Call could not connect to the recipient.',
+    };
+
+    return {
+      kind,
+      title: titleMap[kind],
+      detail: `${reasonText || defaultDetailMap[kind]}${detailSuffix}`,
+      phone: opts.phone,
+    };
+  };
+
+  const playOutcomeAudio = (kind?: 'busy' | 'unreachable' | 'no-answer' | 'canceled' | 'failed') => {
+    if (kind === 'busy') {
+      playBusyTone();
+    } else if (kind === 'unreachable' || kind === 'failed') {
+      playUnreachableTone();
+    } else {
+      playHangupTone();
+    }
+  };
+
   const safeUpdateCallLog = async (
     logId: string,
     patch: Partial<Pick<CallLog, 'status' | 'durationSec' | 'scriptText' | 'estimatedCostCents'>>,
@@ -2021,8 +2107,21 @@ export function DialerPanel({
     if (handledStatusSeqRef.current === lastCallStatus.seq) return;
     if (!activeCall.providerCallId || activeCall.providerCallId !== lastCallStatus.providerCallId) return;
 
-    if (lastCallStatus.status === 'active' && activeCall.phase === 'ringing') {
+    if (
+      lastCallStatus.status === 'ringing' &&
+      lastCallStatus.carrierRinging &&
+      activeCall.phase === 'connecting'
+    ) {
       handledStatusSeqRef.current = lastCallStatus.seq;
+      setConnectingSlowWarn(false);
+      startOutboundRingIfNeeded();
+      setActiveCall((prev) => (prev ? { ...prev, phase: 'ringing' } : null));
+    } else if (
+      lastCallStatus.status === 'active' &&
+      (activeCall.phase === 'connecting' || activeCall.phase === 'ringing')
+    ) {
+      handledStatusSeqRef.current = lastCallStatus.seq;
+      setConnectingSlowWarn(false);
       stopOutboundRing();
       setActiveCall((prev) =>
         prev ? { ...prev, phase: 'connected', startedAt: Date.now() } : null,
@@ -2037,23 +2136,32 @@ export function DialerPanel({
       }
     } else if (lastCallStatus.status === 'completed' || lastCallStatus.status === 'failed') {
       handledStatusSeqRef.current = lastCallStatus.seq;
+      setConnectingSlowWarn(false);
       clearEchoGuardWindow();
       setTwilioStreamConnected(false);
       stopOutboundRing();
       stopLiveMicSession();
       closeLiveWs();
-      playHangupTone();
+      const wasPreConnect = activeCall.phase !== 'connected';
       const dur = activeCall.phase === 'connected' ? Math.max(1, Math.floor((Date.now() - activeCall.startedAt) / 1000)) : 0;
       void safeUpdateCallLog(activeCall.logId, {
         status: lastCallStatus.status === 'failed' ? 'failed' : 'completed',
         durationSec: dur,
       });
-      if (activeCall.phase === 'ringing') {
-        setErrorMsg(
-          lastCallStatus.rawStatus
-            ? `Call ended before answer (${lastCallStatus.rawStatus}).`
-            : 'Call was not answered.',
-        );
+      if (lastCallStatus.status === 'failed' || wasPreConnect) {
+        const outcome = buildCallOutcomeInfo({
+          failureKind: lastCallStatus.failureKind,
+          failureReason: lastCallStatus.failureReason,
+          rawStatus: lastCallStatus.rawStatus,
+          sipCode: lastCallStatus.sipCode,
+          wasPreConnect,
+          phone: activeCall.phone,
+        });
+        playOutcomeAudio(outcome.kind);
+        setCallOutcomeAlert(outcome);
+        setErrorMsg(outcome.detail);
+      } else {
+        playHangupTone();
       }
       pendingOpeningClipRef.current = null;
       activeCallRef.current = null;
@@ -2064,7 +2172,7 @@ export function DialerPanel({
     }
   }, [lastCallStatus, activeCall]);
 
-  // Poll carrier call status during ringing (1.5s) and connected PSTN calls (2.5s) so hangups never go stale
+  // Poll carrier call status during connecting/ringing (1.2s) and connected PSTN calls (4s) so carrier status & hangups never go stale
   useEffect(() => {
     if (!activeCall) return;
 
@@ -2100,6 +2208,10 @@ export function DialerPanel({
         const data = await readJsonResponse<{
           status?: string;
           rawStatus?: string;
+          carrierRinging?: boolean;
+          sipCode?: string;
+          failureKind?: 'busy' | 'unreachable' | 'no-answer' | 'canceled' | 'failed';
+          failureReason?: string;
           duration?: number;
           streamConnected?: boolean;
           notificationSummary?: string;
@@ -2123,8 +2235,21 @@ export function DialerPanel({
           setEngineNotice(data.notificationSummary);
         }
 
-        if (data.status === 'active' && call.phase === 'ringing') {
+        if (
+          data.status === 'ringing' &&
+          (data.carrierRinging || data.rawStatus === 'ringing') &&
+          call.phase === 'connecting'
+        ) {
           consecutiveTerminalPollsRef.current = 0;
+          setConnectingSlowWarn(false);
+          startOutboundRingIfNeeded();
+          setActiveCall((prev) => (prev ? { ...prev, phase: 'ringing' } : null));
+        } else if (
+          data.status === 'active' &&
+          (call.phase === 'connecting' || call.phase === 'ringing')
+        ) {
+          consecutiveTerminalPollsRef.current = 0;
+          setConnectingSlowWarn(false);
           stopOutboundRing();
           setActiveCall((prev) =>
             prev ? { ...prev, phase: 'connected', startedAt: Date.now() } : null,
@@ -2142,10 +2267,11 @@ export function DialerPanel({
           if (isAmbiguousStatus && consecutiveTerminalPollsRef.current < 3) {
             return;
           }
+          setConnectingSlowWarn(false);
           stopOutboundRing();
           stopLiveMicSession();
           closeLiveWs();
-          playHangupTone();
+          const wasPreConnect = call.phase !== 'connected';
           const computedDur =
             typeof data.duration === 'number' && data.duration > 0
               ? data.duration
@@ -2156,16 +2282,28 @@ export function DialerPanel({
             status: data.status === 'failed' ? 'failed' : 'completed',
             durationSec: computedDur,
           });
-          const detailSuffix = data.notificationSummary ? ` — ${data.notificationSummary}` : '';
-          setErrorMsg(
-            call.phase === 'ringing'
-              ? data.rawStatus
-                ? `Call ${data.rawStatus}.${detailSuffix}`
-                : `Recipient did not answer.${detailSuffix}`
-              : data.rawStatus && data.rawStatus !== 'completed'
+          if (data.status === 'failed' || wasPreConnect) {
+            const outcome = buildCallOutcomeInfo({
+              failureKind: data.failureKind,
+              failureReason: data.failureReason,
+              rawStatus: data.rawStatus,
+              sipCode: data.sipCode,
+              notificationSummary: data.notificationSummary,
+              wasPreConnect,
+              phone: call.phone,
+            });
+            playOutcomeAudio(outcome.kind);
+            setCallOutcomeAlert(outcome);
+            setErrorMsg(outcome.detail);
+          } else {
+            playHangupTone();
+            const detailSuffix = data.notificationSummary ? ` — ${data.notificationSummary}` : '';
+            setErrorMsg(
+              data.rawStatus && data.rawStatus !== 'completed'
                 ? `Call ended (${data.rawStatus}).${detailSuffix}`
                 : `Call ended on server.${detailSuffix}`,
-          );
+            );
+          }
           pendingOpeningClipRef.current = null;
           activeCallRef.current = null;
           setActiveCall(null);
@@ -2178,15 +2316,83 @@ export function DialerPanel({
       }
     };
 
-    const intervalMs = activeCall.phase === 'ringing' ? 1500 : 4000;
+    const isPreConnect = activeCall.phase === 'connecting' || activeCall.phase === 'ringing';
+    const intervalMs = isPreConnect ? 1200 : 4000;
+    const quickInitialTimer =
+      activeCall.phase === 'connecting'
+        ? setTimeout(() => {
+            void pollStatus();
+          }, 550)
+        : null;
     const interval = setInterval(() => {
       void pollStatus();
     }, intervalMs);
     return () => {
       cancelled = true;
+      if (quickInitialTimer) clearTimeout(quickInitialTimer);
       clearInterval(interval);
     };
   }, [activeCall?.logId, activeCall?.phase, activeCall?.mode, activeCall?.providerCallId, getToken]);
+
+  // Unreachable route watchdog: if a real PSTN call stays stuck in "connecting" without carrier ever confirming "ringing"
+  useEffect(() => {
+    if (!activeCall || activeCall.mode !== 'pstn' || activeCall.phase !== 'connecting') {
+      setConnectingSlowWarn(false);
+      return;
+    }
+
+    const callId = activeCall.providerCallId;
+    const logId = activeCall.logId;
+    const phone = activeCall.phone;
+
+    const warnTimer = setTimeout(() => {
+      const cur = activeCallRef.current;
+      if (cur && cur.providerCallId === callId && cur.phase === 'connecting') {
+        setConnectingSlowWarn(true);
+      }
+    }, 12000);
+
+    const timeoutTimer = setTimeout(() => {
+      const cur = activeCallRef.current;
+      if (!cur || cur.providerCallId !== callId || cur.phase !== 'connecting') return;
+      setConnectingSlowWarn(false);
+      stopOutboundRing();
+      stopLiveMicSession();
+      closeLiveWs();
+      playUnreachableTone();
+      pendingOpeningClipRef.current = null;
+      activeCallRef.current = null;
+      setActiveCall(null);
+      setConversionDelayMs(null);
+      setLastSpokenText('');
+      setEngineNotice('');
+      const detail =
+        'The carrier could not ring this number. Check the digits and country code, or the phone may be switched off / out of coverage.';
+      setCallOutcomeAlert({
+        kind: 'unreachable',
+        title: 'Number not reachable',
+        detail,
+        phone,
+      });
+      setErrorMsg(detail);
+      void safeUpdateCallLog(logId, { status: 'failed', durationSec: 0 });
+      if (callId && callId !== 'local') {
+        void getToken()
+          .then((token) =>
+            fetch(`/api/calls/${encodeURIComponent(callId)}/hangup`, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${token}` },
+            }),
+          )
+          .catch(() => {});
+      }
+    }, 25000);
+
+    return () => {
+      clearTimeout(warnTimer);
+      clearTimeout(timeoutTimer);
+    };
+  }, [activeCall?.providerCallId, activeCall?.phase, activeCall?.mode, activeCall?.logId, activeCall?.phone, getToken]);
 
   // Open two-way live WebSocket as soon as call connects (with automatic reconnect if dropped)
   useEffect(() => {
@@ -2764,7 +2970,8 @@ export function DialerPanel({
       // ignore
     }
     stopOutboundRing();
-    outboundRingStopRef.current = startOutboundRingback();
+    setCallOutcomeAlert(null);
+    setConnectingSlowWarn(false);
     setCalling(true);
 
     const isAutonomousRealAgentCall =
@@ -2924,11 +3131,15 @@ export function DialerPanel({
           estimatedCostCents: data.estimatedCostCents ?? 0,
         }));
 
+      const initialPhase: 'connecting' | 'ringing' = mode === 'pstn' ? 'connecting' : 'ringing';
+      if (mode === 'local-preview') {
+        startOutboundRingIfNeeded();
+      }
       setActiveCall({
         logId,
         providerCallId: data.providerCallId || 'local',
         mode,
-        phase: 'ringing',
+        phase: initialPhase,
         startedAt: Date.now(),
         phone: dialPhone,
         name: contactName.trim(),
@@ -2936,6 +3147,7 @@ export function DialerPanel({
       });
     } catch (err) {
       stopOutboundRing();
+      setConnectingSlowWarn(false);
       if (preWarmedStreamRef.current) {
         preWarmedStreamRef.current.getTracks().forEach((t) => t.stop());
         preWarmedStreamRef.current = null;
@@ -2945,7 +3157,15 @@ export function DialerPanel({
       }
       preWarmedCaptureCtxRef.current = null;
       pendingOpeningClipRef.current = null;
-      setErrorMsg(err instanceof Error ? err.message : 'Outbound call failed.');
+      const errText = err instanceof Error ? err.message : 'Outbound call failed.';
+      playUnreachableTone();
+      setCallOutcomeAlert({
+        kind: 'failed',
+        title: 'Call could not connect',
+        detail: errText,
+        phone: dialPhone,
+      });
+      setErrorMsg(errText);
     } finally {
       setCalling(false);
     }
@@ -4436,6 +4656,7 @@ export function DialerPanel({
       setShowAgentTransferBox(false);
       setAgentEscalationNotice('');
       setCallOnHold(false);
+      setConnectingSlowWarn(false);
     }
     if (wasAgentCall && agentSnapshot && turnsSnapshot.length >= 2) {
       void runPostCallAgentWrapUp({
@@ -4945,6 +5166,11 @@ export function DialerPanel({
           : callVoiceMode === "voice-agent"
             ? `Agent · ${selectedCallAgent?.name || "AI Agent"}`
             : workspace?.voiceName || "Cloned voice";
+      if (activeCall.phase === "connecting") {
+        return connectingSlowWarn
+          ? `Taking longer than usual — number may be unreachable or off-network…`
+          : `Connecting to carrier · Checking ${activeCall.name || activeCall.phone}…`;
+      }
       if (activeCall.phase === "ringing") {
         return `Ringing ${activeCall.name || activeCall.phone} · ${modeTag}`;
       }
@@ -5120,7 +5346,11 @@ export function DialerPanel({
                 callOnHold
                   ? "is-hold"
                   : activeCall
-                    ? "is-live"
+                    ? activeCall.phase === "connecting"
+                      ? connectingSlowWarn
+                        ? "is-hold"
+                        : "is-idle"
+                      : "is-live"
                     : "is-idle"
               }`}
             >
@@ -5128,9 +5358,13 @@ export function DialerPanel({
               {callOnHold
                 ? "ON HOLD"
                 : activeCall
-                  ? activeCall.phase === "ringing"
-                    ? "RINGING"
-                    : "LIVE CALL"
+                  ? activeCall.phase === "connecting"
+                    ? connectingSlowWarn
+                      ? "NOT RESPONDING"
+                      : "CONNECTING"
+                    : activeCall.phase === "ringing"
+                      ? "RINGING"
+                      : "LIVE CALL"
                   : callVoiceMode === "voice-agent"
                     ? selectedCallAgent?.name || "AI AGENT READY"
                     : callVoiceMode === "normal"
@@ -5192,6 +5426,73 @@ export function DialerPanel({
               </span>
             </div>
           </div>
+
+          {/* Clear Call Outcome / Failure Alert Banner (unreachable, busy, declined, no answer) */}
+          {!activeCall && callOutcomeAlert && (
+            <div
+              role="alert"
+              className={`mb-3 rounded-[14px] border px-3.5 py-2.5 flex items-start justify-between gap-2.5 ${
+                callOutcomeAlert.kind === "no-answer" || callOutcomeAlert.kind === "canceled"
+                  ? "border-amber-300/80 bg-amber-50/90 text-amber-950"
+                  : "border-rose-300/80 bg-rose-50/90 text-rose-950"
+              }`}
+            >
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div
+                  className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${
+                    callOutcomeAlert.kind === "no-answer" || callOutcomeAlert.kind === "canceled"
+                      ? "bg-amber-200/70 text-amber-800"
+                      : "bg-rose-200/70 text-rose-700"
+                  }`}
+                >
+                  {callOutcomeAlert.kind === "busy" || callOutcomeAlert.kind === "unreachable" ? (
+                    <PhoneOff className="w-3.5 h-3.5" />
+                  ) : (
+                    <AlertCircle className="w-3.5 h-3.5" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <span className="text-[12.5px] font-semibold leading-tight">
+                      {callOutcomeAlert.title}
+                    </span>
+                    {callOutcomeAlert.phone && (
+                      <span className="text-[11px] font-medium opacity-75">
+                        {formatPhonePretty(callOutcomeAlert.phone)}
+                      </span>
+                    )}
+                  </div>
+                  <p className="m-0 mt-0.5 text-[12px] leading-snug opacity-90">
+                    {callOutcomeAlert.detail}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Dismiss call alert"
+                onClick={() => {
+                  setCallOutcomeAlert(null);
+                  setErrorMsg("");
+                }}
+                className="shrink-0 rounded-lg p-1 opacity-70 hover:opacity-100 transition-opacity"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Connecting / Unreachable warning bar while waiting for carrier to confirm phone is ringing */}
+          {activeCall?.phase === "connecting" && connectingSlowWarn && (
+            <div
+              role="status"
+              className="mb-3 rounded-[14px] border border-amber-300/80 bg-amber-50/90 px-3.5 py-2 flex items-center gap-2 text-[12px] text-amber-950"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 text-amber-700" />
+              <span>
+                Taking longer than usual — number hasn&apos;t rung yet and may be unreachable or off-network.
+              </span>
+            </div>
+          )}
 
           {/* Centerpiece Visual: Animated 2-eye rough-gradient orb for AI Agent (no color selector), PTT pad for Cloned PTT, purple waveform for Normal/Cloned Auto */}
           {callVoiceMode === "voice-agent" ? (
@@ -5444,13 +5745,19 @@ export function DialerPanel({
                 {callOnHold
                   ? "Call on hold"
                   : activeCall
-                    ? speaking
-                      ? callVoiceMode === "voice-agent"
-                        ? "Agent speaking…"
-                        : "Cloned voice speaking…"
-                      : agentThinking
-                        ? "Thinking…"
-                        : "Listening…"
+                    ? activeCall.phase === "connecting"
+                      ? connectingSlowWarn
+                        ? "Not responding…"
+                        : "Connecting to carrier…"
+                      : activeCall.phase === "ringing"
+                        ? "Phone ringing…"
+                        : speaking
+                          ? callVoiceMode === "voice-agent"
+                            ? "Agent speaking…"
+                            : "Cloned voice speaking…"
+                          : agentThinking
+                            ? "Thinking…"
+                            : "Listening…"
                     : "Ready"}
               </span>
             </div>
@@ -5499,11 +5806,17 @@ export function DialerPanel({
                 <div className="flex items-baseline justify-between gap-3 text-[13px] text-[#6d718f]">
                   <p className="m-0">
                     {activeCall
-                      ? callVoiceMode === "voice-agent"
-                        ? activeCall.mode === "local-preview"
-                          ? "Speak into your microphone or type below to test your AI Agent."
-                          : "Agent is live on the line and listening for the caller."
-                        : "Call connected — speak naturally to stream audio."
+                      ? activeCall.phase === "connecting"
+                        ? connectingSlowWarn
+                          ? "Still trying to reach this number — if it stays unreachable, the call will stop automatically."
+                          : "Routing call through carrier — waiting for the recipient's phone to ring."
+                        : activeCall.phase === "ringing"
+                          ? "Recipient's phone is ringing — waiting for them to pick up."
+                          : callVoiceMode === "voice-agent"
+                            ? activeCall.mode === "local-preview"
+                              ? "Speak into your microphone or type below to test your AI Agent."
+                              : "Agent is live on the line and listening for the caller."
+                            : "Call connected — speak naturally to stream audio."
                       : callVoiceMode === "voice-agent"
                         ? selectedCallAgent?.greeting ||
                           "Live conversation transcript will appear here once the call connects."
@@ -5613,23 +5926,29 @@ export function DialerPanel({
                 : callOnHold
                   ? "Call is on hold…"
                   : activeCall
-                    ? callVoiceMode === "voice-agent"
-                      ? agentTransferred
-                        ? "Transferred to live specialist"
-                        : agentTakenOver
-                          ? "Human operator live on call"
-                          : speaking
-                            ? `${selectedCallAgent?.name || "AI"} is speaking…`
-                            : agentThinking
-                              ? "AI is thinking…"
-                              : "AI is listening…"
-                      : callVoiceMode === "normal"
-                        ? micMuted
-                          ? "Microphone muted"
-                          : "Direct voice active"
-                        : speaking
-                          ? "Cloned voice transmitting…"
-                          : "Cloned voice ready"
+                    ? activeCall.phase === "connecting"
+                      ? connectingSlowWarn
+                        ? "Number hasn't rung yet — may be unreachable or off-network…"
+                        : "Connecting to carrier — waiting for phone to ring…"
+                      : activeCall.phase === "ringing"
+                        ? "Phone is ringing — waiting for answer…"
+                        : callVoiceMode === "voice-agent"
+                          ? agentTransferred
+                            ? "Transferred to live specialist"
+                            : agentTakenOver
+                              ? "Human operator live on call"
+                              : speaking
+                                ? `${selectedCallAgent?.name || "AI"} is speaking…`
+                                : agentThinking
+                                  ? "AI is thinking…"
+                                  : "AI is listening…"
+                          : callVoiceMode === "normal"
+                            ? micMuted
+                              ? "Microphone muted"
+                              : "Direct voice active"
+                            : speaking
+                              ? "Cloned voice transmitting…"
+                              : "Cloned voice ready"
                     : callStatusMessage ||
                       (callVoiceMode === "voice-agent"
                         ? "Select a recipient or tap Start Call to launch AI Agent"

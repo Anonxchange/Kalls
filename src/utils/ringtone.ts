@@ -191,6 +191,73 @@ export function playHangupTone(): void {
   }
 }
 
+/**
+ * Plays classic North American busy signal (480 Hz + 620 Hz, 3 crisp pulses)
+ * when the recipient's line is busy or declined.
+ */
+export function playBusyTone(): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    const base = ctx.currentTime;
+    for (let i = 0; i < 3; i += 1) {
+      const start = base + i * 0.56;
+      const end = start + 0.28;
+      const osc1 = ctx.createOscillator();
+      const osc2 = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc1.type = 'sine';
+      osc2.type = 'sine';
+      osc1.frequency.setValueAtTime(480, start);
+      osc2.frequency.setValueAtTime(620, start);
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.exponentialRampToValueAtTime(0.11, start + 0.015);
+      gain.gain.setValueAtTime(0.11, end - 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, end);
+      osc1.connect(gain);
+      osc2.connect(gain);
+      gain.connect(ctx.destination);
+      osc1.start(start);
+      osc2.start(start);
+      osc1.stop(end + 0.02);
+      osc2.stop(end + 0.02);
+    }
+  } catch {
+    // Ignore
+  }
+}
+
+/**
+ * Plays standard telecom SIT tri-tone (950 Hz -> 1400 Hz -> 1800 Hz)
+ * when a phone number is unreachable, disconnected, or fails to route.
+ */
+export function playUnreachableTone(): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    const base = ctx.currentTime;
+    const freqs = [950, 1400, 1800];
+    freqs.forEach((freq, idx) => {
+      const start = base + idx * 0.24;
+      const end = start + 0.22;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.exponentialRampToValueAtTime(0.11, start + 0.015);
+      gain.gain.setValueAtTime(0.11, end - 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, end);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(end + 0.02);
+    });
+  } catch {
+    // Ignore
+  }
+}
+
 const DTMF_FREQS: Record<string, [number, number]> = {
   '1': [697, 1209],
   '2': [697, 1336],

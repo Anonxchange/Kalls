@@ -182,6 +182,10 @@ interface CallStatusEvent {
   status: 'ringing' | 'active' | 'completed' | 'failed';
   rawStatus?: string;
   provider?: string;
+  carrierRinging?: boolean;
+  sipCode?: string;
+  failureReason?: string;
+  failureKind?: 'busy' | 'unreachable' | 'no-answer' | 'canceled' | 'failed';
 }
 
 interface PendingClipRef {
@@ -212,7 +216,11 @@ interface LiveCallRecord {
   notFoundRetryCount?: number;
   notFoundPollCount?: number;
   initiatedAt?: number;
+  carrierRingingConfirmed?: boolean;
   lastRawStatus?: string;
+  lastSipCode?: string;
+  lastFailureReason?: string;
+  lastFailureKind?: 'busy' | 'unreachable' | 'no-answer' | 'canceled' | 'failed';
   lastFailureDetail?: string;
   declined?: boolean;
   voiceMode?: 'cloned-live' | 'scripted-tts';
@@ -405,6 +413,69 @@ function canAdvanceCallStatus(
   next: LiveCallRecord['status'],
 ): boolean {
   return CALL_STATUS_RANK[next] >= CALL_STATUS_RANK[current];
+}
+
+function classifyCarrierOutcome(params: {
+  rawStatus?: string;
+  sipCode?: string;
+  errorCode?: string;
+  detail?: string;
+}): {
+  failureKind?: 'busy' | 'unreachable' | 'no-answer' | 'canceled' | 'failed';
+  failureReason?: string;
+} {
+  const raw = (params.rawStatus || '').toLowerCase();
+  const sip = (params.sipCode || '').trim();
+  const detail = (params.detail || '').toLowerCase();
+
+  if (sip === '486' || sip === '600' || raw === 'busy' || detail.includes('user_busy')) {
+    return { failureKind: 'busy', failureReason: 'Line is busy — recipient is on another call.' };
+  }
+  if (sip === '603' || detail.includes('call_rejected') || detail.includes('declined')) {
+    return { failureKind: 'busy', failureReason: 'Call was declined by the recipient.' };
+  }
+  if (
+    sip === '404' ||
+    sip === '484' ||
+    sip === '410' ||
+    sip === '604' ||
+    detail.includes('unallocated') ||
+    detail.includes('invalid_number') ||
+    detail.includes('not found') ||
+    detail.includes('does not exist')
+  ) {
+    return {
+      failureKind: 'unreachable',
+      failureReason: 'Number is unreachable or does not exist. Check the digits and country code.',
+    };
+  }
+  if (sip === '480' || detail.includes('temporarily unavailable') || detail.includes('no_user_response')) {
+    return {
+      failureKind: 'unreachable',
+      failureReason: 'Phone is switched off, out of coverage, or temporarily unreachable.',
+    };
+  }
+  if (sip === '403' || sip === '503' || sip === '500' || sip === '502' || sip === '504' || detail.includes('forbidden')) {
+    return {
+      failureKind: 'unreachable',
+      failureReason: `Call could not go through — carrier route rejected or unavailable${sip ? ` (SIP ${sip})` : ''}.`,
+    };
+  }
+  if (raw === 'no-answer' || sip === '408' || detail.includes('no_answer')) {
+    return { failureKind: 'no-answer', failureReason: 'No answer — the recipient did not pick up.' };
+  }
+  if (raw === 'canceled') {
+    return { failureKind: 'canceled', failureReason: 'Call was canceled before answer.' };
+  }
+  if (raw === 'failed' || detail.includes('failed')) {
+    return {
+      failureKind: 'unreachable',
+      failureReason: params.detail
+        ? `Call failed to connect (${params.detail}).`
+        : 'Call failed to connect — number may be invalid or unreachable.',
+    };
+  }
+  return {};
 }
 
 function closeTrackedMediaStream(providerCallId: string): void {
@@ -7472,8 +7543,11 @@ async function fetchTwilioCallState(
   found: boolean;
   mappedStatus: LiveCallRecord['status'];
   rawStatus: string;
+  carrierRinging?: boolean;
   durationSec: number;
   notificationSummary?: string;
+  failureKind?: 'busy' | 'unreachable' | 'no-answer' | 'canceled' | 'failed';
+  failureReason?: string;
 }> {
   const r = await fetch(
     `${laml.accountsBaseUrl}/Calls/${encodeURIComponent(callSid)}.json`,
@@ -7517,12 +7591,19 @@ async function fetchTwilioCallState(
   const notificationSummary = includeNotifications
     ? await fetchTwilioCallNotifications(laml, callSid)
     : '';
+  const outcome =
+    mapped === 'failed'
+      ? classifyCarrierOutcome({ rawStatus: raw, detail: notificationSummary })
+      : {};
   return {
     found: true,
     mappedStatus: mapped,
     rawStatus: raw,
+    carrierRinging: raw === 'ringing',
     durationSec: Number(data.duration || 0) || 0,
     notificationSummary,
+    failureKind: outcome.failureKind,
+    failureReason: outcome.failureReason,
   };
 }
 
@@ -11628,6 +11709,7 @@ async function startServer() {
         if (cleanInitialDigits) {
           body.append('SendDigits', cleanInitialDigits);
         }
+        body.append('StatusCallbackEvent', 'initiated');
         body.append('StatusCallbackEvent', 'ringing');
         body.append('StatusCallbackEvent', 'answered');
         body.append('StatusCallbackEvent', 'completed');
@@ -11723,6 +11805,7 @@ async function startServer() {
           if (cleanInitialDigits) {
             body.append('SendDigits', cleanInitialDigits);
           }
+          body.append('StatusCallbackEvent', 'initiated');
           body.append('StatusCallbackEvent', 'ringing');
           body.append('StatusCallbackEvent', 'answered');
           body.append('StatusCallbackEvent', 'completed');
@@ -12122,6 +12205,10 @@ async function startServer() {
           status: cached.status,
           rawStatus: cached.lastRawStatus || cached.status,
           provider: cached.provider,
+          carrierRinging: Boolean(cached.carrierRingingConfirmed),
+          sipCode: cached.lastSipCode || '',
+          failureKind: cached.lastFailureKind,
+          failureReason: cached.lastFailureReason || '',
           notificationSummary: cached.lastFailureDetail || '',
         });
         return;
@@ -12131,6 +12218,7 @@ async function startServer() {
           status: cached.status,
           rawStatus: cached.lastRawStatus || 'active',
           provider: cached.provider,
+          carrierRinging: true,
           streamConnected: Boolean(twilioLiveStreams.get(providerCallId) || cached.twimlStarted),
         });
         return;
@@ -12159,6 +12247,7 @@ async function startServer() {
             res.json({
               status: cached.status,
               rawStatus: 'lookup-pending',
+              carrierRinging: Boolean(cached.carrierRingingConfirmed),
               duration: 0,
               provider: laml.provider,
               streamConnected: Boolean(twilioLiveStreams.get(providerCallId) || cached.twimlStarted),
@@ -12173,6 +12262,7 @@ async function startServer() {
           res.json({
             status: 'completed',
             rawStatus: cached?.lastRawStatus || 'not-found',
+            carrierRinging: Boolean(cached?.carrierRingingConfirmed),
             duration: 0,
             provider: laml.provider,
             streamConnected: Boolean(twilioLiveStreams.get(providerCallId) || cached?.twimlStarted),
@@ -12180,18 +12270,26 @@ async function startServer() {
           });
           return;
         }
+        const confirmedRinging = Boolean(state.carrierRinging || cached?.carrierRingingConfirmed);
         if (cached) {
           cached.notFoundPollCount = 0;
           cached.status = state.mappedStatus;
+          if (state.carrierRinging) cached.carrierRingingConfirmed = true;
           cached.lastRawStatus = state.rawStatus || cached.lastRawStatus;
           if (state.notificationSummary) cached.lastFailureDetail = state.notificationSummary;
+          if (state.failureKind) cached.lastFailureKind = state.failureKind;
+          if (state.failureReason) cached.lastFailureReason = state.failureReason;
           cached.updatedAt = Date.now();
         }
         res.json({
           status: state.mappedStatus,
           rawStatus: state.rawStatus,
+          carrierRinging: confirmedRinging,
           duration: state.durationSec,
           provider: laml.provider,
+          sipCode: cached?.lastSipCode || '',
+          failureKind: state.failureKind || cached?.lastFailureKind,
+          failureReason: state.failureReason || cached?.lastFailureReason || '',
           streamConnected: Boolean(twilioLiveStreams.get(providerCallId) || cached?.twimlStarted),
           notificationSummary: state.notificationSummary || cached?.lastFailureDetail || '',
         });
@@ -15069,6 +15167,16 @@ async function startServer() {
       ]
         .filter(Boolean)
         .join(' · ');
+      const outcome =
+        mapped === 'failed'
+          ? classifyCarrierOutcome({
+              rawStatus: raw,
+              sipCode: SipResponseCode,
+              errorCode: ErrorCode,
+              detail: ErrorMessage || HangupCause || detail,
+            })
+          : {};
+      const isTrueCarrierRinging = raw === 'ringing';
       if (mapped === 'failed' || mapped === 'completed') {
         console.info(`[Twilio Status] call=${CallSid} status=${raw} dur=${CallDuration || '0'} sip=${SipResponseCode || ''} err=${ErrorCode || ''} msg=${ErrorMessage || HangupCause || ''}`);
       }
@@ -15076,6 +15184,9 @@ async function startServer() {
       const shouldApply = !rec || canAdvanceCallStatus(rec.status, mapped);
       if (rec) {
         rec.notFoundPollCount = 0;
+        if (isTrueCarrierRinging) {
+          rec.carrierRingingConfirmed = true;
+        }
         if (mapped === 'completed' || mapped === 'failed') {
           clearPendingRetry(rec);
         }
@@ -15083,6 +15194,9 @@ async function startServer() {
           rec.status = mapped;
           rec.lastRawStatus = detail || raw;
         }
+        if (SipResponseCode) rec.lastSipCode = String(SipResponseCode);
+        if (outcome.failureKind) rec.lastFailureKind = outcome.failureKind;
+        if (outcome.failureReason) rec.lastFailureReason = outcome.failureReason;
         if (ErrorCode || ErrorMessage || SipResponseCode || HangupCause) {
           rec.lastFailureDetail = detail;
         }
@@ -15097,7 +15211,20 @@ async function startServer() {
       }
       if (shouldApply) {
         void persistCallStatusToDb(CallSid, mapped, Number.isFinite(parsedDur) ? parsedDur : undefined);
-        broadcastCallStatus({ providerCallId: CallSid, status: mapped, rawStatus: detail || raw, provider: 'twilio' }, rec?.workspaceId, rec?.ownerUserId);
+        broadcastCallStatus(
+          {
+            providerCallId: CallSid,
+            status: mapped,
+            rawStatus: detail || raw,
+            provider: 'twilio',
+            carrierRinging: isTrueCarrierRinging || Boolean(rec?.carrierRingingConfirmed),
+            sipCode: SipResponseCode ? String(SipResponseCode) : undefined,
+            failureKind: outcome.failureKind,
+            failureReason: outcome.failureReason,
+          },
+          rec?.workspaceId,
+          rec?.ownerUserId,
+        );
       }
     }
     res.status(200).type('text/xml').send('<Response></Response>');
@@ -15259,6 +15386,16 @@ async function startServer() {
       ]
         .filter(Boolean)
         .join(' · ');
+      const outcome =
+        mapped === 'failed'
+          ? classifyCarrierOutcome({
+              rawStatus: raw,
+              sipCode: SipResponseCode,
+              errorCode: ErrorCode,
+              detail: ErrorMessage || HangupCause || detail,
+            })
+          : {};
+      const isTrueCarrierRinging = raw === 'ringing';
       if (mapped === 'failed' || mapped === 'completed') {
         console.info(`[SignalWire Status] call=${CallSid} status=${raw} dur=${CallDuration || '0'} sip=${SipResponseCode || ''} err=${ErrorCode || ''} msg=${ErrorMessage || HangupCause || ''}`);
       }
@@ -15266,6 +15403,9 @@ async function startServer() {
       const shouldApply = !rec || canAdvanceCallStatus(rec.status, mapped);
       if (rec) {
         rec.notFoundPollCount = 0;
+        if (isTrueCarrierRinging) {
+          rec.carrierRingingConfirmed = true;
+        }
         if (mapped === 'completed' || mapped === 'failed') {
           clearPendingRetry(rec);
         }
@@ -15273,6 +15413,9 @@ async function startServer() {
           rec.status = mapped;
           rec.lastRawStatus = detail || raw;
         }
+        if (SipResponseCode) rec.lastSipCode = String(SipResponseCode);
+        if (outcome.failureKind) rec.lastFailureKind = outcome.failureKind;
+        if (outcome.failureReason) rec.lastFailureReason = outcome.failureReason;
         if (ErrorCode || ErrorMessage || SipResponseCode || HangupCause) {
           rec.lastFailureDetail = detail;
         }
@@ -15287,7 +15430,20 @@ async function startServer() {
       }
       if (shouldApply) {
         void persistCallStatusToDb(CallSid, mapped, Number.isFinite(parsedDur) ? parsedDur : undefined);
-        broadcastCallStatus({ providerCallId: CallSid, status: mapped, rawStatus: detail || raw, provider: 'signalwire' }, rec?.workspaceId, rec?.ownerUserId);
+        broadcastCallStatus(
+          {
+            providerCallId: CallSid,
+            status: mapped,
+            rawStatus: detail || raw,
+            provider: 'signalwire',
+            carrierRinging: isTrueCarrierRinging || Boolean(rec?.carrierRingingConfirmed),
+            sipCode: SipResponseCode ? String(SipResponseCode) : undefined,
+            failureKind: outcome.failureKind,
+            failureReason: outcome.failureReason,
+          },
+          rec?.workspaceId,
+          rec?.ownerUserId,
+        );
       }
     }
     res.status(200).type('text/xml').send('<Response></Response>');

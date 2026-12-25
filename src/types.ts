@@ -369,6 +369,10 @@ export interface CallStatusEvent {
   status: 'ringing' | 'active' | 'completed' | 'failed';
   rawStatus?: string;
   provider?: string;
+  carrierRinging?: boolean;
+  sipCode?: string;
+  failureReason?: string;
+  failureKind?: 'busy' | 'unreachable' | 'no-answer' | 'canceled' | 'failed';
 }
 
 export interface VoiceAgentKnowledgeItem {
