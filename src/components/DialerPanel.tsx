@@ -1945,11 +1945,14 @@ export function DialerPanel({
       setElapsedSec(0);
       return;
     }
-    const timer = setInterval(() => {
-      setElapsedSec(Math.floor((Date.now() - activeCall.startedAt) / 1000));
-    }, 1000);
+    const answeredAtMs = activeCall.startedAt;
+    const syncElapsed = () => {
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - answeredAtMs) / 1000)));
+    };
+    syncElapsed();
+    const timer = setInterval(syncElapsed, 1000);
     return () => clearInterval(timer);
-  }, [activeCall]);
+  }, [activeCall?.phase, activeCall?.startedAt]);
 
   useEffect(() => {
     syncAudioGains();
@@ -2123,6 +2126,7 @@ export function DialerPanel({
       handledStatusSeqRef.current = lastCallStatus.seq;
       setConnectingSlowWarn(false);
       stopOutboundRing();
+      setElapsedSec(0);
       setActiveCall((prev) =>
         prev ? { ...prev, phase: 'connected', startedAt: Date.now() } : null,
       );
@@ -2180,6 +2184,7 @@ export function DialerPanel({
       if (activeCall.phase !== 'ringing') return;
       const previewTimer = setTimeout(() => {
         stopOutboundRing();
+        setElapsedSec(0);
         setActiveCall((prev) =>
           prev ? { ...prev, phase: 'connected', startedAt: Date.now() } : null,
         );
@@ -2209,6 +2214,7 @@ export function DialerPanel({
           status?: string;
           rawStatus?: string;
           carrierRinging?: boolean;
+          answeredAt?: number;
           sipCode?: string;
           failureKind?: 'busy' | 'unreachable' | 'no-answer' | 'canceled' | 'failed';
           failureReason?: string;
@@ -2251,6 +2257,7 @@ export function DialerPanel({
           consecutiveTerminalPollsRef.current = 0;
           setConnectingSlowWarn(false);
           stopOutboundRing();
+          setElapsedSec(0);
           setActiveCall((prev) =>
             prev ? { ...prev, phase: 'connected', startedAt: Date.now() } : null,
           );
@@ -3135,6 +3142,7 @@ export function DialerPanel({
       if (mode === 'local-preview') {
         startOutboundRingIfNeeded();
       }
+      setElapsedSec(0);
       setActiveCall({
         logId,
         providerCallId: data.providerCallId || 'local',
@@ -3143,7 +3151,7 @@ export function DialerPanel({
         startedAt: Date.now(),
         phone: dialPhone,
         name: contactName.trim(),
-        accumulatedCostCents: data.estimatedCostCents ?? 0,
+        accumulatedCostCents: 0,
       });
     } catch (err) {
       stopOutboundRing();
@@ -4627,20 +4635,29 @@ export function DialerPanel({
     closeLiveWs();
     playHangupTone();
     pendingOpeningClipRef.current = null;
-    const durationSec =
-      callToEnd.phase === 'connected'
-        ? Math.max(1, Math.floor((Date.now() - callToEnd.startedAt) / 1000))
-        : 0;
+    const wasConnected = callToEnd.phase === 'connected';
+    const durationSec = wasConnected
+      ? Math.max(1, Math.floor((Date.now() - callToEnd.startedAt) / 1000))
+      : 0;
     try {
       const token = await getToken();
       await fetch(`/api/calls/${encodeURIComponent(callToEnd.providerCallId)}/hangup`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
       });
-      await safeUpdateCallLog(callToEnd.logId, {
-        status: callToEnd.mode === 'pstn' ? 'completed' : 'local-preview',
-        durationSec,
-      });
+      await safeUpdateCallLog(
+        callToEnd.logId,
+        wasConnected
+          ? {
+              status: callToEnd.mode === 'pstn' ? 'completed' : 'local-preview',
+              durationSec,
+            }
+          : {
+              status: callToEnd.mode === 'pstn' ? 'failed' : 'local-preview',
+              durationSec: 0,
+              estimatedCostCents: 0,
+            },
+      );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Error ending call.');
     } finally {
@@ -5422,7 +5439,11 @@ export function DialerPanel({
                 })()}
               </div>
               <span className="rt-stage-timer">
-                {formatHms(activeCall?.phase === "connected" ? elapsedSec : 0)}
+                {activeCall?.phase === "connecting"
+                  ? "Connecting…"
+                  : activeCall?.phase === "ringing"
+                    ? "Ringing…"
+                    : formatHms(activeCall?.phase === "connected" ? elapsedSec : 0)}
               </span>
             </div>
           </div>

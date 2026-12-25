@@ -370,6 +370,7 @@ export interface CallStatusEvent {
   rawStatus?: string;
   provider?: string;
   carrierRinging?: boolean;
+  answeredAt?: number;
   sipCode?: string;
   failureReason?: string;
   failureKind?: 'busy' | 'unreachable' | 'no-answer' | 'canceled' | 'failed';

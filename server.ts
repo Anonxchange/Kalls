@@ -183,6 +183,7 @@ interface CallStatusEvent {
   rawStatus?: string;
   provider?: string;
   carrierRinging?: boolean;
+  answeredAt?: number;
   sipCode?: string;
   failureReason?: string;
   failureKind?: 'busy' | 'unreachable' | 'no-answer' | 'canceled' | 'failed';
@@ -216,6 +217,7 @@ interface LiveCallRecord {
   notFoundRetryCount?: number;
   notFoundPollCount?: number;
   initiatedAt?: number;
+  answeredAt?: number;
   carrierRingingConfirmed?: boolean;
   lastRawStatus?: string;
   lastSipCode?: string;
@@ -528,20 +530,39 @@ async function forceTerminateProviderCall(providerCallId: string, rec?: LiveCall
   }
 }
 
+function markCallAnswered(rec: LiveCallRecord): number {
+  const now = Date.now();
+  if (!rec.answeredAt) {
+    rec.answeredAt = now;
+  }
+  if (canAdvanceCallStatus(rec.status, 'active')) {
+    rec.status = 'active';
+  }
+  rec.updatedAt = now;
+  return rec.answeredAt;
+}
+
 function startCallBillingMeter(providerCallId: string) {
   const rec = liveCallStore.get(providerCallId);
   if (!rec || !rec.workspaceId || !rec.ownerUserId || rec.provider === 'local-preview') return;
   if (rec.billingTimer || rec.billingFinalized) return;
+  // Strict carrier-grade rule: NEVER meter or deduct balance before the recipient actually picks up
+  if (!rec.answeredAt || rec.status !== 'active') return;
 
-  const now = Date.now();
-  rec.billingStartedAt = rec.billingStartedAt || now;
-  rec.lastBilledAt = rec.lastBilledAt || now;
+  const anchor = rec.answeredAt;
+  rec.billingStartedAt = anchor;
+  rec.lastBilledAt = rec.lastBilledAt || anchor;
   rec.totalBilledCents = rec.totalBilledCents || 0;
 
   rec.billingTimer = setInterval(() => {
     void (async () => {
       const current = liveCallStore.get(providerCallId);
-      if (!current || current.billingFinalized || current.status === 'completed' || current.status === 'failed') {
+      if (
+        !current ||
+        !current.answeredAt ||
+        current.billingFinalized ||
+        current.status !== 'active'
+      ) {
         if (current?.billingTimer) {
           clearInterval(current.billingTimer);
           current.billingTimer = null;
@@ -550,7 +571,8 @@ function startCallBillingMeter(providerCallId: string) {
       }
 
       const tickNow = Date.now();
-      const deltaSec = Math.max(1, Math.round((tickNow - (current.lastBilledAt || tickNow)) / 1000));
+      const deltaSec = Math.floor((tickNow - (current.lastBilledAt || current.answeredAt)) / 1000);
+      if (deltaSec < 1) return;
       current.lastBilledAt = tickNow;
       const incCost = calculateCallIncrementalCostCents(
         deltaSec,
@@ -575,7 +597,7 @@ function startCallBillingMeter(providerCallId: string) {
         current.totalBilledCents = (current.totalBilledCents || 0) + debit.debitedCents;
         const totalElapsedSec = Math.max(
           1,
-          Math.round((tickNow - (current.billingStartedAt || tickNow)) / 1000),
+          Math.round((tickNow - current.answeredAt) / 1000),
         );
         void persistCallStatusToDb(
           providerCallId,
@@ -632,18 +654,28 @@ async function finalizeCallBilling(providerCallId: string, reportedDurationSec?:
     rec.billingTimer = null;
   }
 
-  const now = Date.now();
-  const startedAt = rec.billingStartedAt;
-  const elapsedSinceStart = startedAt ? Math.max(0, Math.round((now - startedAt) / 1000)) : 0;
-  let totalDur = Math.max(
-    elapsedSinceStart,
-    typeof reportedDurationSec === 'number' && Number.isFinite(reportedDurationSec)
-      ? Math.max(0, Math.round(reportedDurationSec))
-      : 0,
-  );
+  // Hard Zero-Charge Guarantee: if the call was NEVER answered (ended during connecting/ringing),
+  // NEVER deduct from the user's wallet and persist 0s / $0.00.
+  if (!rec.answeredAt) {
+    rec.totalBilledCents = 0;
+    const finalStatus = rec.status === 'failed' ? 'failed' : 'completed';
+    void persistCallStatusToDb(
+      providerCallId,
+      finalStatus,
+      0,
+      0,
+      rec.billingAccessToken,
+    );
+    return;
+  }
 
-  // Query carrier API for actual call price & duration when available
+  const now = Date.now();
+  const answeredElapsedSec = Math.max(1, Math.round((now - rec.answeredAt) / 1000));
+
+  // Query carrier API for actual call price & duration when available,
+  // but clamp duration to answeredElapsedSec + 2s so pre-answer ringing time is NEVER billed.
   let carrierPriceUsd: number | undefined;
+  let carrierDurationSec: number | undefined;
   if (rec.provider === 'twilio' || rec.provider === 'signalwire') {
     const laml = getLamlCallConfig(providerCallId);
     const snap = await fetchCarrierCallBillingSnapshot({
@@ -652,20 +684,22 @@ async function finalizeCallBilling(providerCallId: string, reportedDurationSec?:
       lamlAccountsBaseUrl: laml?.accountsBaseUrl,
       lamlAuthHeader: laml?.authHeader,
     });
-    if (snap?.durationSec && snap.durationSec > totalDur) {
-      totalDur = snap.durationSec;
+    if (snap?.durationSec && snap.durationSec > 0) {
+      carrierDurationSec = Math.min(Math.round(snap.durationSec), answeredElapsedSec + 2);
     }
     if (snap?.priceUsd && snap.priceUsd > 0) {
       carrierPriceUsd = snap.priceUsd;
     }
   }
 
-  if (totalDur <= 0 && !rec.billingStartedAt) {
-    return;
-  }
+  const safeReportedDur =
+    typeof reportedDurationSec === 'number' && Number.isFinite(reportedDurationSec) && reportedDurationSec > 0
+      ? Math.min(Math.round(reportedDurationSec), answeredElapsedSec + 2)
+      : 0;
+  const totalDur = Math.max(1, carrierDurationSec || safeReportedDur || answeredElapsedSec);
 
   const finalExpectedTotalCents = calculateCallIncrementalCostCents(
-    Math.max(1, totalDur),
+    totalDur,
     rec.voiceMode || 'cloned-live',
     carrierPriceUsd,
   );
@@ -699,7 +733,7 @@ async function finalizeCallBilling(providerCallId: string, reportedDurationSec?:
     providerCallId,
     rec.status === 'failed' ? 'failed' : 'completed',
     totalDur,
-    rec.totalBilledCents,
+    rec.totalBilledCents || 0,
     rec.billingAccessToken,
   );
 }
@@ -7541,9 +7575,11 @@ async function fetchTwilioCallState(
   includeNotifications = false,
 ): Promise<{
   found: boolean;
+  isTransient?: boolean;
   mappedStatus: LiveCallRecord['status'];
   rawStatus: string;
   carrierRinging?: boolean;
+  hasStartTime?: boolean;
   durationSec: number;
   notificationSummary?: string;
   failureKind?: 'busy' | 'unreachable' | 'no-answer' | 'canceled' | 'failed';
@@ -7573,13 +7609,20 @@ async function fetchTwilioCallState(
     const isTransient = r.status === 429 || r.status === 408 || r.status >= 500;
     return {
       found: isTransient,
-      mappedStatus: isTransient ? 'active' : 'completed',
-      rawStatus: `http-${r.status}`,
+      isTransient,
+      // NEVER falsely flip a ringing call to 'active' on a transient HTTP error!
+      mappedStatus: isTransient ? 'ringing' : 'completed',
+      rawStatus: isTransient ? 'lookup-pending' : `http-${r.status}`,
       durationSec: 0,
     };
   }
-  const data = (await r.json()) as { status?: string; duration?: string };
+  const data = (await r.json()) as {
+    status?: string;
+    duration?: string | number;
+    start_time?: string | null;
+  };
   const raw = (data.status || '').toLowerCase();
+  const hasStartTime = Boolean(data.start_time && String(data.start_time).trim());
   const mapped: LiveCallRecord['status'] =
     raw === 'in-progress' || raw === 'answered'
       ? 'active'
@@ -7600,6 +7643,7 @@ async function fetchTwilioCallState(
     mappedStatus: mapped,
     rawStatus: raw,
     carrierRinging: raw === 'ringing',
+    hasStartTime,
     durationSec: Number(data.duration || 0) || 0,
     notificationSummary,
     failureKind: outcome.failureKind,
@@ -10714,14 +10758,20 @@ async function startServer() {
     if (callSid) {
       let shouldBroadcastActive = false;
       if (rec) {
-        if (canAdvanceCallStatus(rec.status, 'active')) {
-          rec.status = 'active';
-          shouldBroadcastActive = true;
+        // Outbound calls only fetch stream-twiml AFTER recipient answers (SIP 200 OK).
+        // Inbound calls only reach stream-twiml after user Answer or AI auto-answer.
+        if (rec.direction === 'outbound' || rec.answeredAt || rec.status === 'active') {
+          const wasNotAnswered = !rec.answeredAt;
+          markCallAnswered(rec);
+          if (wasNotAnswered) {
+            shouldBroadcastActive = true;
+          }
         }
         rec.twimlStarted = true;
         rec.updatedAt = Date.now();
       } else {
         pruneLiveCalls();
+        const now = Date.now();
         rec = {
           status: 'active',
           provider: lamlCarrier,
@@ -10732,13 +10782,14 @@ async function startServer() {
               : process.env.TWILIO_FROM_NUMBER || '',
           toPhone: '',
           pendingClipIds: [],
+          answeredAt: now,
           twimlStarted: true,
-          updatedAt: Date.now(),
+          updatedAt: now,
         };
         liveCallStore.set(callSid, rec);
         shouldBroadcastActive = true;
       }
-      if (shouldBroadcastActive) {
+      if (shouldBroadcastActive && rec.answeredAt) {
         void persistCallStatusToDb(callSid, 'active');
         startCallBillingMeter(callSid);
         broadcastCallStatus(
@@ -10746,6 +10797,7 @@ async function startServer() {
             providerCallId: callSid,
             status: 'active',
             rawStatus: 'stream-connected',
+            answeredAt: rec.answeredAt,
             provider: lamlCarrier,
           },
           rec?.workspaceId,
@@ -11110,15 +11162,16 @@ async function startServer() {
           candidate.routingMode === 'instant' || elapsedMs >= candidate.fallbackRingSec * 1000;
         if (shouldAnswerNow) {
           rec.inboundAgentAutoAnswered = true;
-          rec.status = 'active';
-          rec.updatedAt = Date.now();
+          const answeredAt = markCallAnswered(rec);
           attachLiveCallAgentBridge(callSid, candidate.agent);
           void persistCallStatusToDb(callSid, 'active');
+          startCallBillingMeter(callSid);
           broadcastCallStatus(
             {
               providerCallId: callSid,
               status: 'active',
               rawStatus: 'agent-auto-answered',
+              answeredAt,
               provider: lamlCarrier,
             },
             rec.workspaceId,
@@ -11625,12 +11678,11 @@ async function startServer() {
         }
         const callData = (await callResp.json()) as { data?: { call_control_id?: string } };
         const providerCallId = callData.data?.call_control_id || '';
-        const telnyxCost = Number((0.4 + voiceCostCents).toFixed(3));
         const logId = await insertCallLog({
           statusValue: 'ringing',
           telephony: 'telnyx',
           providerCallId,
-          estimatedCostCents: telnyxCost,
+          estimatedCostCents: 0,
         });
         if (providerCallId) {
           pruneLiveCalls();
@@ -11669,7 +11721,7 @@ async function startServer() {
           transcript: spokenText,
           audioBase64: clip ? clip.buffer.toString('base64') : '',
           mimeType: clip ? clip.mimeType : '',
-          estimatedCostCents: telnyxCost,
+          estimatedCostCents: 0,
           walletBalanceCents: preCallWalletBalanceCents,
           maxAllowedCallSeconds,
         });
@@ -11728,12 +11780,11 @@ async function startServer() {
         }
         const callData = (await callResp.json()) as { sid?: string; status?: string };
         const providerCallId = callData.sid || '';
-        const twilioCost = Number((1.3 + voiceCostCents).toFixed(3));
         const logId = await insertCallLog({
           statusValue: 'ringing',
           telephony: 'twilio',
           providerCallId,
-          estimatedCostCents: twilioCost,
+          estimatedCostCents: 0,
         });
         if (providerCallId) {
           pruneLiveCalls();
@@ -11769,7 +11820,7 @@ async function startServer() {
           transcript: spokenText,
           audioBase64: clip ? clip.buffer.toString('base64') : '',
           mimeType: clip ? clip.mimeType : '',
-          estimatedCostCents: twilioCost,
+          estimatedCostCents: 0,
           walletBalanceCents: preCallWalletBalanceCents,
           maxAllowedCallSeconds,
         });
@@ -11834,12 +11885,11 @@ async function startServer() {
           }
           const callData = (await callResp.json()) as { sid?: string; status?: string };
           const providerCallId = callData.sid || '';
-          const swCost = Number((0.45 + voiceCostCents).toFixed(3));
           const logId = await insertCallLog({
             statusValue: 'ringing',
             telephony: 'signalwire',
             providerCallId,
-            estimatedCostCents: swCost,
+            estimatedCostCents: 0,
           });
           if (providerCallId) {
             pruneLiveCalls();
@@ -11875,7 +11925,7 @@ async function startServer() {
             transcript: spokenText,
             audioBase64: clip ? clip.buffer.toString('base64') : '',
             mimeType: clip ? clip.mimeType : '',
-            estimatedCostCents: swCost,
+            estimatedCostCents: 0,
             walletBalanceCents: preCallWalletBalanceCents,
             maxAllowedCallSeconds,
           });
@@ -12270,27 +12320,71 @@ async function startServer() {
           });
           return;
         }
+        if (state.isTransient) {
+          res.json({
+            status: cached?.status || 'ringing',
+            rawStatus: 'lookup-pending',
+            carrierRinging: Boolean(cached?.carrierRingingConfirmed),
+            answeredAt: cached?.answeredAt,
+            duration: 0,
+            provider: laml.provider,
+            streamConnected: Boolean(twilioLiveStreams.get(providerCallId) || cached?.twimlStarted),
+            notificationSummary: cached?.lastFailureDetail || '',
+          });
+          return;
+        }
         const confirmedRinging = Boolean(state.carrierRinging || cached?.carrierRingingConfirmed);
+        const streamLive = Boolean(twilioLiveStreams.get(providerCallId) || cached?.twimlStarted);
+        // Only treat an outbound call as truly answered ('active') when carrier confirms in-progress/answered
+        // WITH either a carrier start_time, an active media stream/TwiML execution, or prior answeredAt.
+        // Never flip an unanswered inbound call to 'active' via REST polling!
+        const isTrulyAnswered =
+          state.mappedStatus === 'active' &&
+          (cached?.direction === 'inbound'
+            ? Boolean(cached.answeredAt)
+            : Boolean(cached?.answeredAt || streamLive || state.hasStartTime));
+        const effectiveStatus: LiveCallRecord['status'] =
+          state.mappedStatus === 'active' && !isTrulyAnswered
+            ? 'ringing'
+            : state.mappedStatus;
+
         if (cached) {
           cached.notFoundPollCount = 0;
-          cached.status = state.mappedStatus;
           if (state.carrierRinging) cached.carrierRingingConfirmed = true;
+          if (isTrulyAnswered) {
+            const wasUnanswered = !cached.answeredAt;
+            markCallAnswered(cached);
+            if (wasUnanswered) {
+              void persistCallStatusToDb(providerCallId, 'active');
+              startCallBillingMeter(providerCallId);
+            }
+          } else if (effectiveStatus === 'completed' || effectiveStatus === 'failed') {
+            cached.status = effectiveStatus;
+            void finalizeCallBilling(providerCallId, state.durationSec);
+          } else if (canAdvanceCallStatus(cached.status, effectiveStatus)) {
+            cached.status = effectiveStatus;
+          }
           cached.lastRawStatus = state.rawStatus || cached.lastRawStatus;
           if (state.notificationSummary) cached.lastFailureDetail = state.notificationSummary;
           if (state.failureKind) cached.lastFailureKind = state.failureKind;
           if (state.failureReason) cached.lastFailureReason = state.failureReason;
           cached.updatedAt = Date.now();
         }
+        const answeredDurationSec =
+          cached?.answeredAt
+            ? Math.max(0, Math.floor((Date.now() - cached.answeredAt) / 1000))
+            : 0;
         res.json({
-          status: state.mappedStatus,
+          status: effectiveStatus,
           rawStatus: state.rawStatus,
           carrierRinging: confirmedRinging,
-          duration: state.durationSec,
+          answeredAt: cached?.answeredAt,
+          duration: cached?.answeredAt ? answeredDurationSec : 0,
           provider: laml.provider,
           sipCode: cached?.lastSipCode || '',
           failureKind: state.failureKind || cached?.lastFailureKind,
           failureReason: state.failureReason || cached?.lastFailureReason || '',
-          streamConnected: Boolean(twilioLiveStreams.get(providerCallId) || cached?.twimlStarted),
+          streamConnected: streamLive,
           notificationSummary: state.notificationSummary || cached?.lastFailureDetail || '',
         });
         return;
@@ -12694,8 +12788,7 @@ async function startServer() {
           return;
         }
       }
-      rec.status = 'active';
-      rec.updatedAt = Date.now();
+      const answeredAt = markCallAnswered(rec);
       let inboundLogId = '';
       if (isSupabaseServerConfigured() && req.workspace?.id && req.user?.uid) {
         try {
@@ -12732,11 +12825,12 @@ async function startServer() {
       if (rec && rec.provider !== 'local-preview') {
         startCallBillingMeter(providerCallId);
       }
-      res.json({ ok: true, status: 'active', logId: inboundLogId });
+      res.json({ ok: true, status: 'active', answeredAt, logId: inboundLogId });
       broadcastCallStatus(
         {
           providerCallId,
           status: 'active',
+          answeredAt,
           provider: rec?.provider || 'local-preview',
         },
         req.workspace!.id,
@@ -12840,18 +12934,33 @@ async function startServer() {
           }
         }
         const rec = liveCallStore.get(providerCallId);
+        const wasAnswered = Boolean(rec?.answeredAt);
         let shouldBroadcastCompleted = false;
         if (rec) {
           clearPendingRetry(rec);
-          if (canAdvanceCallStatus(rec.status, 'completed')) {
-            rec.status = 'completed';
+          const nextStatus: LiveCallRecord['status'] = wasAnswered ? 'completed' : 'failed';
+          if (canAdvanceCallStatus(rec.status, nextStatus)) {
+            rec.status = nextStatus;
+            if (!wasAnswered) rec.lastRawStatus = 'canceled';
             rec.updatedAt = Date.now();
             shouldBroadcastCompleted = true;
           }
         }
         if (providerCallId && providerCallId !== 'local') {
-          await finalizeCallBilling(providerCallId);
-          void persistCallStatusToDb(providerCallId, 'completed');
+          if (wasAnswered) {
+            await finalizeCallBilling(providerCallId);
+          } else {
+            // Hung up while ringing / connecting — zero billing and 0s duration
+            if (rec) {
+              rec.billingFinalized = true;
+              if (rec.billingTimer) {
+                clearInterval(rec.billingTimer);
+                rec.billingTimer = null;
+              }
+              rec.totalBilledCents = 0;
+            }
+            void persistCallStatusToDb(providerCallId, 'failed', 0, 0, rec?.billingAccessToken);
+          }
         }
         closeTrackedMediaStream(providerCallId);
         if (providerCallId && providerCallId !== 'local') {
@@ -12881,8 +12990,8 @@ async function startServer() {
             broadcastCallStatus(
               {
                 providerCallId,
-                status: 'completed',
-                rawStatus: 'hangup',
+                status: wasAnswered ? 'completed' : 'failed',
+                rawStatus: wasAnswered ? 'hangup' : 'canceled',
                 provider: rec?.provider || 'local-preview',
               },
               rec?.workspaceId || req.workspace?.id,
@@ -14949,10 +15058,9 @@ async function startServer() {
       } else if (eventType === 'call.answered') {
         const rec = liveCallStore.get(callId);
         if (rec) {
-          rec.status = 'active';
+          markCallAnswered(rec);
           rec.notFoundPollCount = 0;
           rec.lastRawStatus = eventType;
-          rec.updatedAt = Date.now();
           void persistCallStatusToDb(callId, 'active');
           startCallBillingMeter(callId);
           const streamAlreadyStarting = Boolean(
@@ -15181,7 +15289,11 @@ async function startServer() {
         console.info(`[Twilio Status] call=${CallSid} status=${raw} dur=${CallDuration || '0'} sip=${SipResponseCode || ''} err=${ErrorCode || ''} msg=${ErrorMessage || HangupCause || ''}`);
       }
       const rec = liveCallStore.get(CallSid);
-      const shouldApply = !rec || canAdvanceCallStatus(rec.status, mapped);
+      // Do NOT let carrier 'in-progress' webhook prematurely activate an unanswered inbound call sitting in inbound-wait
+      const ignorePrematureInboundActive =
+        mapped === 'active' && rec?.direction === 'inbound' && !rec.answeredAt;
+      const shouldApply =
+        !ignorePrematureInboundActive && (!rec || canAdvanceCallStatus(rec.status, mapped));
       if (rec) {
         rec.notFoundPollCount = 0;
         if (isTrueCarrierRinging) {
@@ -15191,7 +15303,11 @@ async function startServer() {
           clearPendingRetry(rec);
         }
         if (shouldApply) {
-          rec.status = mapped;
+          if (mapped === 'active') {
+            markCallAnswered(rec);
+          } else {
+            rec.status = mapped;
+          }
           rec.lastRawStatus = detail || raw;
         }
         if (SipResponseCode) rec.lastSipCode = String(SipResponseCode);
@@ -15210,7 +15326,13 @@ async function startServer() {
         void finalizeCallBilling(CallSid, Number.isFinite(parsedDur) ? parsedDur : undefined);
       }
       if (shouldApply) {
-        void persistCallStatusToDb(CallSid, mapped, Number.isFinite(parsedDur) ? parsedDur : undefined);
+        const safeDur =
+          rec?.answeredAt && Number.isFinite(parsedDur)
+            ? parsedDur
+            : mapped === 'completed' || mapped === 'failed'
+              ? 0
+              : undefined;
+        void persistCallStatusToDb(CallSid, mapped, safeDur);
         broadcastCallStatus(
           {
             providerCallId: CallSid,
@@ -15218,6 +15340,7 @@ async function startServer() {
             rawStatus: detail || raw,
             provider: 'twilio',
             carrierRinging: isTrueCarrierRinging || Boolean(rec?.carrierRingingConfirmed),
+            answeredAt: rec?.answeredAt,
             sipCode: SipResponseCode ? String(SipResponseCode) : undefined,
             failureKind: outcome.failureKind,
             failureReason: outcome.failureReason,
@@ -15400,7 +15523,11 @@ async function startServer() {
         console.info(`[SignalWire Status] call=${CallSid} status=${raw} dur=${CallDuration || '0'} sip=${SipResponseCode || ''} err=${ErrorCode || ''} msg=${ErrorMessage || HangupCause || ''}`);
       }
       const rec = liveCallStore.get(CallSid);
-      const shouldApply = !rec || canAdvanceCallStatus(rec.status, mapped);
+      // Do NOT let carrier 'in-progress' webhook prematurely activate an unanswered inbound call sitting in inbound-wait
+      const ignorePrematureInboundActive =
+        mapped === 'active' && rec?.direction === 'inbound' && !rec.answeredAt;
+      const shouldApply =
+        !ignorePrematureInboundActive && (!rec || canAdvanceCallStatus(rec.status, mapped));
       if (rec) {
         rec.notFoundPollCount = 0;
         if (isTrueCarrierRinging) {
@@ -15410,7 +15537,11 @@ async function startServer() {
           clearPendingRetry(rec);
         }
         if (shouldApply) {
-          rec.status = mapped;
+          if (mapped === 'active') {
+            markCallAnswered(rec);
+          } else {
+            rec.status = mapped;
+          }
           rec.lastRawStatus = detail || raw;
         }
         if (SipResponseCode) rec.lastSipCode = String(SipResponseCode);
@@ -15429,7 +15560,13 @@ async function startServer() {
         void finalizeCallBilling(CallSid, Number.isFinite(parsedDur) ? parsedDur : undefined);
       }
       if (shouldApply) {
-        void persistCallStatusToDb(CallSid, mapped, Number.isFinite(parsedDur) ? parsedDur : undefined);
+        const safeDur =
+          rec?.answeredAt && Number.isFinite(parsedDur)
+            ? parsedDur
+            : mapped === 'completed' || mapped === 'failed'
+              ? 0
+              : undefined;
+        void persistCallStatusToDb(CallSid, mapped, safeDur);
         broadcastCallStatus(
           {
             providerCallId: CallSid,
@@ -15437,6 +15574,7 @@ async function startServer() {
             rawStatus: detail || raw,
             provider: 'signalwire',
             carrierRinging: isTrueCarrierRinging || Boolean(rec?.carrierRingingConfirmed),
+            answeredAt: rec?.answeredAt,
             sipCode: SipResponseCode ? String(SipResponseCode) : undefined,
             failureKind: outcome.failureKind,
             failureReason: outcome.failureReason,
@@ -16029,8 +16167,13 @@ export class ErrorOverlay {}
                 bidirectional,
               });
               if (rec) {
-                if (canAdvanceCallStatus(rec.status, 'active')) {
-                  rec.status = 'active';
+                if (rec.direction === 'outbound' || rec.answeredAt || rec.status === 'active') {
+                  const wasUnanswered = !rec.answeredAt;
+                  markCallAnswered(rec);
+                  if (wasUnanswered) {
+                    void persistCallStatusToDb(currentCallSid, 'active');
+                    startCallBillingMeter(currentCallSid);
+                  }
                 }
                 rec.twimlStarted = true;
                 rec.updatedAt = Date.now();
@@ -16039,16 +16182,19 @@ export class ErrorOverlay {}
                 paramCarrier === 'signalwire' || rec?.provider === 'signalwire'
                   ? 'signalwire'
                   : 'twilio';
-              broadcastCallStatus(
-                {
-                  providerCallId: currentCallSid,
-                  status: 'active',
-                  rawStatus: 'media-stream-started',
-                  provider: streamCarrier,
-                },
-                rec?.workspaceId,
-                rec?.ownerUserId,
-              );
+              if (!rec || rec.answeredAt) {
+                broadcastCallStatus(
+                  {
+                    providerCallId: currentCallSid,
+                    status: 'active',
+                    rawStatus: 'media-stream-started',
+                    answeredAt: rec?.answeredAt,
+                    provider: streamCarrier,
+                  },
+                  rec?.workspaceId,
+                  rec?.ownerUserId,
+                );
+              }
 
               const browserSession = browserLiveSessions.get(currentCallSid);
               if (browserSession && !browserSession.closed && browserSession.ws.readyState === browserSession.ws.OPEN) {
