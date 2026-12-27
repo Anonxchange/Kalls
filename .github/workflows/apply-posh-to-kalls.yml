@@ -1,0 +1,84 @@
+name: Apply current Posh changes to Kalls
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  transfer:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out Kalls
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Verify the destination has not changed
+        env:
+          EXPECTED_PARENT: 1e00ddfad7acc19699fb3bd5afeb7d045498ee69
+        run: |
+          test "$(git rev-parse HEAD^)" = "$EXPECTED_PARENT"
+      - name: Check out the exact Posh snapshot
+        uses: actions/checkout@v4
+        with:
+          repository: Anonxchange/Posh
+          ref: 5651da9ff5ed53ebc840b95afa30af60d43cfd18
+          path: _posh_source
+          fetch-depth: 1
+      - name: Copy only the 12 reviewed files
+        run: |
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          import shutil
+          paths = [
+            'server.ts',
+            'serverDataRoutes.ts',
+            'serverSecurity.ts',
+            'src/App.tsx',
+            'src/components/AgentsPanel.tsx',
+            'src/components/AnalyticsPanel.tsx',
+            'src/components/ContactsPanel.tsx',
+            'src/components/HomeDashboardPanel.tsx',
+            'src/types.ts',
+            'serverPlatformExtras.ts',
+            'src/components/AgentsGrowthSuite.tsx',
+            'src/components/PublicCallAgentPage.tsx',
+          ]
+          source_root = Path('_posh_source')
+          if not source_root.is_dir():
+              raise SystemExit('Posh source checkout missing')
+          if len(paths) != 12 or len(set(paths)) != 12:
+              raise SystemExit('Unexpected transfer path list')
+          for name in paths:
+              source = source_root / name
+              if not source.is_file() or source.is_symlink():
+                  raise SystemExit(f'Unsafe or missing source file: {name}')
+              destination = Path(name)
+              destination.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copyfile(source, destination)
+          PYCODE
+          rm -rf _posh_source
+          rm -f .github/workflows/apply-posh-to-kalls.yml
+      - name: Commit only the approved paths and remove the temporary workflow
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- \
+            server.ts \
+            serverDataRoutes.ts \
+            serverSecurity.ts \
+            src/App.tsx \
+            src/components/AgentsPanel.tsx \
+            src/components/AnalyticsPanel.tsx \
+            src/components/ContactsPanel.tsx \
+            src/components/HomeDashboardPanel.tsx \
+            src/types.ts \
+            serverPlatformExtras.ts \
+            src/components/AgentsGrowthSuite.tsx \
+            src/components/PublicCallAgentPage.tsx \
+            .github/workflows/apply-posh-to-kalls.yml
+          if git diff --cached --quiet; then
+            echo 'No changes to apply.'
+            exit 0
+          fi
+          git commit -m 'Apply current Posh updates'
+          git push origin HEAD:main
