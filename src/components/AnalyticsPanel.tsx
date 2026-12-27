@@ -46,6 +46,8 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
   const [inspectedItem, setInspectedItem] = useState<
     (AgentCallSummary & { agentId: string; agentName: string }) | null
   >(null);
+  const [archiveQuery, setArchiveQuery] = useState('');
+  const [archiveFilter, setArchiveFilter] = useState<'all' | 'recordings' | 'missed' | 'urgent'>('all');
 
   const allSummaries = useMemo(() => {
     const list: Array<AgentCallSummary & { agentId: string; agentName: string }> = [];
@@ -144,6 +146,101 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
       ),
     [allSummaries],
   );
+
+  const searchableArchive = useMemo(() => {
+    const summaryByPhone = new Map<string, AgentCallSummary & { agentId: string; agentName: string }>();
+    for (const s of allSummaries) {
+      const key = (s.callerPhone || '').replace(/\D/g, '');
+      if (key && !summaryByPhone.has(key)) {
+        summaryByPhone.set(key, s);
+      }
+    }
+
+    const unified: Array<{
+      id: string;
+      callerName: string;
+      callerPhone: string;
+      createdAt: string;
+      direction: string;
+      status: string;
+      durationSec: number;
+      recordingUrl?: string;
+      sentiment?: string;
+      summaryText: string;
+      transcriptText: string;
+      agentName?: string;
+      isMissed: boolean;
+      isUrgent: boolean;
+      linkedSummary?: AgentCallSummary & { agentId: string; agentName: string };
+    }> = [];
+
+    for (const c of callLogs) {
+      const digits = (c.contactPhone || '').replace(/\D/g, '');
+      const linked = digits ? summaryByPhone.get(digits) : undefined;
+      const isMissed =
+        c.status === 'failed' ||
+        (c.direction === 'inbound' && (c.durationSec || 0) === 0);
+      const transcriptText = linked?.transcript?.map((t) => `${t.speaker}: ${t.text}`).join(' ') || '';
+      unified.push({
+        id: `log-${c.id}`,
+        callerName: c.contactName || linked?.callerName || c.contactPhone || 'Caller',
+        callerPhone: c.contactPhone || linked?.callerPhone || '',
+        createdAt: c.createdAt || linked?.createdAt || '',
+        direction: c.direction || 'outbound',
+        status: c.status || 'completed',
+        durationSec: c.durationSec || linked?.durationSec || 0,
+        recordingUrl: linked?.recordingUrl,
+        sentiment: linked?.sentiment,
+        summaryText: linked?.summary || c.scriptText || '',
+        transcriptText,
+        agentName: linked?.agentName,
+        isMissed,
+        isUrgent: linked?.sentiment === 'urgent',
+        linkedSummary: linked,
+      });
+    }
+
+    for (const s of allSummaries) {
+      const alreadyLinked = unified.some((u) => u.linkedSummary?.id === s.id);
+      if (!alreadyLinked) {
+        unified.push({
+          id: `sum-${s.id}`,
+          callerName: s.callerName || s.callerPhone || 'Caller',
+          callerPhone: s.callerPhone || '',
+          createdAt: s.createdAt || '',
+          direction: 'inbound',
+          status: s.transferredToHuman ? 'transferred' : 'completed',
+          durationSec: s.durationSec || 0,
+          recordingUrl: s.recordingUrl,
+          sentiment: s.sentiment,
+          summaryText: s.summary || s.reason || '',
+          transcriptText: (s.transcript || []).map((t) => `${t.speaker}: ${t.text}`).join(' '),
+          agentName: s.agentName,
+          isMissed: false,
+          isUrgent: s.sentiment === 'urgent',
+          linkedSummary: s,
+        });
+      }
+    }
+
+    const q = archiveQuery.trim().toLowerCase();
+    return unified
+      .filter((item) => {
+        if (archiveFilter === 'recordings' && !item.recordingUrl) return false;
+        if (archiveFilter === 'missed' && !item.isMissed) return false;
+        if (archiveFilter === 'urgent' && !item.isUrgent) return false;
+        if (!q) return true;
+        return (
+          item.callerName.toLowerCase().includes(q) ||
+          item.callerPhone.toLowerCase().includes(q) ||
+          item.summaryText.toLowerCase().includes(q) ||
+          item.transcriptText.toLowerCase().includes(q) ||
+          (item.agentName || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime())
+      .slice(0, 30);
+  }, [callLogs, allSummaries, archiveQuery, archiveFilter]);
 
   const handleExportCsv = () => {
     const header = [
@@ -403,6 +500,118 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
                     </button>
                   )}
                 </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Searchable Call Recordings, Voicemail Inbox & Transcript Archive */}
+      <div className="rt-card rt-s12">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+          <div>
+            <h2 className="mb-0!">Call Recordings, Voicemail &amp; Transcript Search</h2>
+            <p className="text-xs text-[#62678a]">
+              Search every transcript, summary, missed call, and recording audio clip in one inbox.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'all', label: 'All calls' },
+                { id: 'recordings', label: 'Recordings' },
+                { id: 'missed', label: 'Missed / Voicemail' },
+                { id: 'urgent', label: 'Urgent' },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setArchiveFilter(tab.id)}
+                className={`rt-btn rt-btn-sm ${archiveFilter === tab.id ? 'rt-btn-primary' : ''}`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <input
+          type="search"
+          className="rt-input max-w-md mb-3"
+          value={archiveQuery}
+          onChange={(e) => setArchiveQuery(e.target.value)}
+          placeholder="Search transcripts, caller names, phone numbers, or keywords..."
+        />
+
+        {searchableArchive.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-[#140f45]/12 bg-[#fafafe] p-5 text-center text-xs text-[#62678a]">
+            No calls match this search or filter yet.
+          </div>
+        ) : (
+          <div className="divide-y divide-[#140f45]/8 max-h-[380px] overflow-y-auto">
+            {searchableArchive.map((item) => (
+              <div key={item.id} className="py-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs font-bold text-[#140f45]">{item.callerName}</span>
+                      {item.callerPhone && (
+                        <span className="text-[11px] font-mono text-[#62678a]">{item.callerPhone}</span>
+                      )}
+                      <span
+                        className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-md ${
+                          item.isUrgent
+                            ? 'bg-rose-50 text-rose-700'
+                            : item.isMissed
+                              ? 'bg-amber-50 text-amber-800'
+                              : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        {item.isMissed ? 'Missed / Voicemail' : item.sentiment || item.status}
+                      </span>
+                      {item.agentName && (
+                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-indigo-50 text-indigo-700">
+                          {item.agentName}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-[#62678a] mt-0.5">
+                      {item.createdAt ? new Date(item.createdAt).toLocaleString() : 'Recent'}
+                      {item.durationSec > 0 ? ` · ${item.durationSec}s` : ''}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    {item.linkedSummary && (
+                      <button
+                        type="button"
+                        onClick={() => setInspectedItem(item.linkedSummary!)}
+                        className="rt-btn rt-btn-sm"
+                      >
+                        Transcript
+                      </button>
+                    )}
+                    {item.callerPhone && (
+                      <button
+                        type="button"
+                        onClick={() => onQuickCall(item.callerPhone, item.callerName)}
+                        className="rt-btn rt-btn-sm"
+                      >
+                        <DashDialerIcon size={12} />
+                        Call back
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {item.summaryText && (
+                  <p className="text-xs text-[#4e5478] line-clamp-2">{item.summaryText}</p>
+                )}
+
+                {item.recordingUrl && (
+                  <audio controls preload="none" src={item.recordingUrl} className="w-full max-w-md h-8" />
+                )}
               </div>
             ))}
           </div>

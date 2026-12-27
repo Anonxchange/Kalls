@@ -26,6 +26,7 @@ import {
   TurnstileWidget,
 } from './components/TurnstileWidget';
 import { RelaytoneBrandMark } from './components/LandingIcons';
+import { PublicCallAgentPage } from './components/PublicCallAgentPage';
 import omnichannelGrainBg from './assets/images/omnichannel_grain_bg_1797920093177.jpg';
 import {
   DashAccountIcon,
@@ -137,6 +138,21 @@ function normalizePhoneDigits(phone?: string): string {
 }
 
 export default function App() {
+  const publicAgentRoute = useMemo(() => {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    const embed = params.get('embed') === '1';
+    const qSlug = (params.get('publicAgent') || '').trim().toLowerCase();
+    if (qSlug && /^[a-z0-9-]{2,64}$/.test(qSlug)) {
+      return { slug: qSlug, embed };
+    }
+    const pathMatch = window.location.pathname.match(/^\/call\/([a-z0-9-]{2,64})\/?$/i);
+    if (pathMatch?.[1]) {
+      return { slug: pathMatch[1].toLowerCase(), embed };
+    }
+    return null;
+  }, []);
+
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [accessState, setAccessState] = useState<
@@ -2090,6 +2106,15 @@ export default function App() {
     [activeWorkspaceId, user?.uid, getToken],
   );
 
+  if (publicAgentRoute) {
+    return (
+      <PublicCallAgentPage
+        slug={publicAgentRoute.slug}
+        embedded={publicAgentRoute.embed}
+      />
+    );
+  }
+
   if (!authReady || (user && accessState === 'checking')) {
     return (
       <div className="min-h-screen app-glass-canvas flex items-center justify-center p-6">
@@ -3549,6 +3574,9 @@ export default function App() {
           {activeTab === 'contacts' && (
             <ContactsPanel
               contacts={contacts}
+              getToken={getToken}
+              isOwner={isOwner}
+              onRefreshWorkspace={fetchWorkspaceData}
               onCreateContact={async (payload) => {
                 const token = await getToken();
                 const resp = await fetch('/api/contacts', {

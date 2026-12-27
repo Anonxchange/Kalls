@@ -491,6 +491,22 @@ function sanitizeAgentSafety(raw: unknown): Record<string, unknown> {
       typeof rec.whatsappAutoTranslateEnabled === 'boolean' ? rec.whatsappAutoTranslateEnabled : true,
     whatsappInboundCallsEnabled:
       typeof rec.whatsappInboundCallsEnabled === 'boolean' ? rec.whatsappInboundCallsEnabled : false,
+    smartRouterEnabled:
+      typeof rec.smartRouterEnabled === 'boolean' ? rec.smartRouterEnabled : false,
+    whisperHandoffEnabled:
+      typeof rec.whisperHandoffEnabled === 'boolean' ? rec.whisperHandoffEnabled : true,
+    routingRules: Array.isArray(rec.routingRules)
+      ? rec.routingRules
+          .slice(0, 12)
+          .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
+          .map((r, idx) => ({
+            id: clampString(r.id, 60) || `route-${idx + 1}`,
+            label: clampString(r.label, 80) || 'Department',
+            keywords: clampString(r.keywords, 240),
+            targetAgentId: clampString(r.targetAgentId, 80),
+          }))
+          .filter((r) => r.keywords && r.targetAgentId)
+      : [],
   };
 }
 
@@ -584,12 +600,23 @@ function mapUserAgentSettingsRow(row: Record<string, unknown> | null) {
     safetyObj = Object.keys(publicSafety).length > 0 ? publicSafety : null;
   }
   const campaigns = Array.isArray(row.campaigns) ? row.campaigns : [];
-  const verificationObj =
+  const rawVerificationObj =
     row.business_verification &&
     typeof row.business_verification === 'object' &&
     Object.keys(row.business_verification as object).length > 0
       ? (row.business_verification as Record<string, unknown>)
       : null;
+  let verificationObj: Record<string, unknown> | null = null;
+  if (rawVerificationObj) {
+    const {
+      _bookingsData: _ignoredBookings,
+      _crmWebhook: _ignoredCrm,
+      ...publicVerification
+    } = rawVerificationObj;
+    void _ignoredBookings;
+    void _ignoredCrm;
+    verificationObj = Object.keys(publicVerification).length > 0 ? publicVerification : null;
+  }
   const supportTickets = Array.isArray(row.support_tickets) ? row.support_tickets : [];
   return {
     exists: true,
@@ -2709,6 +2736,18 @@ export function registerSupabaseDataRoutes(
                   : {}),
               }
             : prevSafetyObj;
+        const prevBvObj =
+          prev?.business_verification && typeof prev.business_verification === 'object'
+            ? (prev.business_verification as Record<string, unknown>)
+            : {};
+        const nextBvObj =
+          body.businessVerification !== undefined
+            ? {
+                ...sanitizeBusinessVerification(body.businessVerification),
+                ...(prevBvObj._bookingsData ? { _bookingsData: prevBvObj._bookingsData } : {}),
+                ...(prevBvObj._crmWebhook ? { _crmWebhook: prevBvObj._crmWebhook } : {}),
+              }
+            : prevBvObj;
         const upsertPayload = {
           workspace_id: wsId,
           user_id: userId,
@@ -2725,12 +2764,7 @@ export function registerSupabaseDataRoutes(
               : Array.isArray(prev?.campaigns)
                 ? prev.campaigns
                 : [],
-          business_verification:
-            body.businessVerification !== undefined
-              ? sanitizeBusinessVerification(body.businessVerification)
-              : prev?.business_verification && typeof prev.business_verification === 'object'
-                ? prev.business_verification
-                : {},
+          business_verification: nextBvObj,
           support_tickets:
             body.supportTickets !== undefined
               ? sanitizeSupportTickets(body.supportTickets)

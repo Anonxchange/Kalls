@@ -503,6 +503,50 @@ export interface AgentSafetySettings {
   whatsappVoiceNoteAutoReply?: boolean;
   whatsappAutoTranslateEnabled?: boolean;
   whatsappInboundCallsEnabled?: boolean;
+  smartRouterEnabled?: boolean;
+  routingRules?: Array<{
+    id: string;
+    label: string;
+    keywords: string;
+    targetAgentId: string;
+  }>;
+  whisperHandoffEnabled?: boolean;
+}
+
+export interface BookingAvailability {
+  enabled: boolean;
+  bookingTitle: string;
+  slotDurationMin: number;
+  workDays: number[];
+  startTime: string;
+  endTime: string;
+  timezone: string;
+  autoBookInCalls: boolean;
+}
+
+export interface WorkspaceBooking {
+  id: string;
+  customerName: string;
+  customerPhone: string;
+  customerEmail?: string;
+  slotIso: string;
+  slotLabel: string;
+  durationMin: number;
+  title: string;
+  notes?: string;
+  status: 'confirmed' | 'completed' | 'cancelled';
+  source: 'ai_call' | 'web_widget' | 'manual';
+  agentName?: string;
+  createdAt: string;
+}
+
+export interface CrmWebhookSettings {
+  enabled: boolean;
+  url: string;
+  hasSecret: boolean;
+  secretHint: string;
+  events: string[];
+  updatedAt?: string;
 }
 
 export interface WhatsAppIncomingCall {

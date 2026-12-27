@@ -45,6 +45,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { ResponsiveModal } from './ResponsiveModal';
+import { AgentsGrowthSuite } from './AgentsGrowthSuite';
 import {
   DashDialerIcon,
   DashFileIcon,
@@ -3510,6 +3511,14 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
           </div>
         </div>
       </ResponsiveModal>
+
+      <AgentsGrowthSuite
+        workspace={workspace}
+        agents={agents}
+        safety={safety}
+        onSaveSafety={onSaveSafety}
+        getToken={getToken}
+      />
     </div>
   );
 };

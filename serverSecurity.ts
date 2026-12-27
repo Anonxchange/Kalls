@@ -971,9 +971,12 @@ function buildContentSecurityPolicy(req: Request): string {
     ? "script-src 'self' 'wasm-unsafe-eval' blob: https://challenges.cloudflare.com"
     : "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: https://challenges.cloudflare.com";
 
-  const frameAncestors = isProd
-    ? "frame-ancestors 'none'"
-    : "frame-ancestors 'self' https://*.google.com https://*.googleapis.com https://*.googleusercontent.com https://*.run.app";
+  const isPublicEmbedCallPage = /^\/call\/[a-z0-9-]{2,64}\/?$/i.test(req.path);
+  const frameAncestors = isPublicEmbedCallPage
+    ? "frame-ancestors 'self' https: http://localhost:* http://127.0.0.1:*"
+    : isProd
+      ? "frame-ancestors 'none'"
+      : "frame-ancestors 'self' https://*.google.com https://*.googleapis.com https://*.googleusercontent.com https://*.run.app";
 
   const directives = [
     "default-src 'self'",
@@ -1013,6 +1016,8 @@ function isCarrierWebhookOrAudioPath(pathname: string): boolean {
 export function applySecurityHeaders(req: Request, res: Response, next: NextFunction): void {
   const isProd = isProductionEnv();
   const isWebhook = isCarrierWebhookOrAudioPath(req.path);
+  const isPublicWidgetScript = req.path === '/api/public/widget.js';
+  const isPublicEmbedCallPage = /^\/call\/[a-z0-9-]{2,64}\/?$/i.test(req.path);
 
   res.setHeader('Content-Security-Policy', buildContentSecurityPolicy(req));
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -1024,15 +1029,20 @@ export function applySecurityHeaders(req: Request, res: Response, next: NextFunc
 
   if (!isWebhook) {
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
-    res.setHeader('Cross-Origin-Resource-Policy', isProd ? 'same-site' : 'cross-origin');
+    res.setHeader(
+      'Cross-Origin-Resource-Policy',
+      isPublicWidgetScript ? 'cross-origin' : isProd ? 'same-site' : 'cross-origin',
+    );
   }
 
   if (isProd) {
-    res.setHeader('X-Frame-Options', 'DENY');
+    if (!isPublicEmbedCallPage) {
+      res.setHeader('X-Frame-Options', 'DENY');
+    }
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
   }
 
-  if (req.path.startsWith('/api/') && !req.path.startsWith('/api/vad')) {
+  if (req.path.startsWith('/api/') && !req.path.startsWith('/api/vad') && !isPublicWidgetScript) {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     res.setHeader('Pragma', 'no-cache');
   }

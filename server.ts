@@ -34,11 +34,28 @@ import {
   isValidMetaNumericId,
   maskTokenHint,
   resolveWebhookWorkspaceRoute,
+  resolveWorkspaceByWhatsAppDisplayPhone,
   saveWorkspaceWhatsAppConnection,
   validateMetaPhoneNumberCredentials,
   type ResolvedWhatsAppConfig,
 } from './serverWhatsAppAccounts.ts';
 import { encodeWhatsAppRichBody } from './src/utils/whatsappVoiceNote.ts';
+import {
+  computeOpenSlots,
+  createWorkspaceBooking,
+  deleteWorkspaceBooking,
+  dispatchWorkspaceCrmWebhook,
+  getWorkspaceBookingsState,
+  getWorkspaceCrmWebhook,
+  matchSmartRoutingRule,
+  resolvePublicAgentBySlug,
+  sanitizeCsvTextCell,
+  saveWorkspaceAvailability,
+  saveWorkspaceCrmWebhook,
+  toPublicCrmWebhookView,
+  updateWorkspaceBookingStatus,
+  type SmartRoutingRule,
+} from './serverPlatformExtras.ts';
 import {
   checkSupabaseMigrations,
   getSupabaseAdmin,
@@ -190,6 +207,7 @@ interface IncomingCallEvent {
   fromPhone: string;
   toPhone: string;
   provider: 'telnyx' | 'twilio' | 'signalwire' | 'local-preview';
+  channel?: 'pstn' | 'whatsapp';
   receivedAt: string;
 }
 
@@ -213,6 +231,7 @@ interface PendingClipRef {
 interface LiveCallRecord {
   status: 'ringing' | 'active' | 'completed' | 'failed';
   provider: 'telnyx' | 'twilio' | 'signalwire' | 'local-preview';
+  channel?: 'pstn' | 'whatsapp';
   direction: 'inbound' | 'outbound';
   fromPhone: string;
   toPhone: string;
@@ -256,6 +275,7 @@ interface LiveCallRecord {
   } | null;
   inboundAgentAutoAnswered?: boolean;
   pendingTransferPhone?: string;
+  whisperSummary?: string;
   agentTransferred?: boolean;
   updatedAt: number;
 }
@@ -9130,6 +9150,10 @@ async function startServer() {
         // Detach the AI agent bridge cleanly before transferring the live leg to a real human phone
         closeLiveCallAgentBridge(callSid);
         rec.pendingTransferPhone = cleanTransfer;
+        rec.whisperSummary =
+          typeof (req.body as { whisperSummary?: unknown })?.whisperSummary === 'string'
+            ? String((req.body as { whisperSummary?: unknown }).whisperSummary).trim().slice(0, 280)
+            : '';
         rec.agentTransferred = true;
         rec.updatedAt = Date.now();
 
@@ -9175,8 +9199,8 @@ async function startServer() {
     },
   );
 
-  // Carrier LaML/TwiML endpoint for real AI Agent -> Human Phone transfer
-  app.all('/api/twilio/agent-transfer/:callSid', (req, res) => {
+  // Carrier LaML/TwiML endpoint for real AI Agent -> Human Phone transfer (with optional Whispered Handoff)
+  app.all('/api/twilio/agent-transfer/:callSid', async (req, res) => {
     const callSid = req.params.callSid;
     const rec = liveCallStore.get(callSid);
     const carrierChoice = normalizeTelephonyProviderChoice(req.query.carrier);
@@ -9198,15 +9222,62 @@ async function startServer() {
         );
       return;
     }
+    let whisperEnabled = true;
+    if (rec?.workspaceId) {
+      try {
+        const svc = getSupabaseServiceClient();
+        if (svc) {
+          const { data } = await svc
+            .from('user_agent_settings')
+            .select('agent_safety')
+            .eq('workspace_id', rec.workspaceId)
+            .limit(1)
+            .maybeSingle();
+          const safetyObj = (data?.agent_safety || {}) as Record<string, unknown>;
+          if (typeof safetyObj.whisperHandoffEnabled === 'boolean') {
+            whisperEnabled = safetyObj.whisperHandoffEnabled;
+          }
+        }
+      } catch {
+        // default to whisper enabled
+      }
+    }
     const callerId =
       rec?.direction === 'inbound' ? rec.toPhone : rec?.fromPhone || getSignalWireConfig().fromNumber || '';
     const callerIdAttr = callerId && isValidPhone(callerId) ? ` callerId="${escapeXml(callerId)}"` : '';
+    const carrierQs = lamlCarrier === 'signalwire' ? '?carrier=signalwire' : '';
+    const whisperUrl = `${baseUrl}/api/twilio/agent-whisper/${encodeURIComponent(callSid)}${carrierQs}`;
+    const numberOpenTag = whisperEnabled ? `<Number url="${escapeXml(whisperUrl)}">` : '<Number>';
     res
       .status(200)
       .type('text/xml')
       .send(
-        `<?xml version="1.0" encoding="UTF-8"?><Response><Say>Please hold while I connect you with a specialist.</Say><Dial${callerIdAttr} timeout="25"><Number>${escapeXml(target)}</Number></Dial><Say>Our specialist is currently unavailable. Please leave a message or call back shortly.</Say><Hangup/></Response>`,
+        `<?xml version="1.0" encoding="UTF-8"?><Response><Say>Please hold while I connect you with a specialist.</Say><Dial${callerIdAttr} timeout="25">${numberOpenTag}${escapeXml(target)}</Number></Dial><Say>Our specialist is currently unavailable. Please leave a message or call back shortly.</Say><Hangup/></Response>`,
       );
+  });
+
+  // Whispered Human Handoff briefing played ONLY to the answering team member before bridging the caller
+  app.all('/api/twilio/agent-whisper/:callSid', (req, res) => {
+    const callSid = req.params.callSid;
+    const rec = liveCallStore.get(callSid);
+    const carrierChoice = normalizeTelephonyProviderChoice(req.query.carrier);
+    const lamlCarrier: 'twilio' | 'signalwire' =
+      carrierChoice === 'signalwire' || rec?.provider === 'signalwire' ? 'signalwire' : 'twilio';
+    const baseUrl = getBaseUrl(req);
+    const sigCheck = verifyCarrierWebhookSignature(req as AuthedWorkspaceRequest, lamlCarrier, baseUrl);
+    if (!sigCheck.ok) {
+      res.status(401).type('text/xml').send('<Response><Reject/></Response>');
+      return;
+    }
+    const callerLabel = rec?.fromPhone || rec?.toPhone || 'an incoming caller';
+    const summaryNote = rec?.whisperSummary
+      ? ` Summary: ${rec.whisperSummary}`
+      : ' Your AI assistant screened the call and is transferring them to you now.';
+    const whisperText = `Relaytone handoff from ${callerLabel}.${summaryNote} Connecting now.`;
+    res
+      .status(200)
+      .type('text/xml')
+      .send(`<?xml version="1.0" encoding="UTF-8"?><Response><Say>${escapeXml(whisperText)}</Say></Response>`);
   });
 
   // =========================================================================
@@ -9819,6 +9890,7 @@ async function startServer() {
         connectedAt: wa.connectedAt || '',
         verifyTokenConfigured: Boolean(wa.verifyToken),
         webhookUrl: `${baseUrl}/api/webhooks/whatsapp`,
+        signalwireVoiceWebhookUrl: `${baseUrl}/api/webhooks/signalwire/call`,
         voiceNotesSupported: true,
         callingSupported: true,
         webhookFields: ['messages', 'calls'],
@@ -9994,6 +10066,655 @@ async function startServer() {
       res.send(clip.buffer);
     },
   );
+
+  // =========================================================================
+  // BUILT-IN CALENDAR & LIVE APPOINTMENT BOOKING APIs
+  // =========================================================================
+  app.get(
+    '/api/bookings',
+    requireAuth,
+    requireWorkspaceAccess({ requireApproved: false }),
+    async (req: AuthedWorkspaceRequest, res) => {
+      try {
+        if (!req.workspace?.id) {
+          res.status(401).json({ error: 'Workspace session required.' });
+          return;
+        }
+        const state = await getWorkspaceBookingsState(req.workspace.id);
+        const openSlots = computeOpenSlots(state.availability, state.bookings, 16);
+        res.json({
+          ok: true,
+          availability: state.availability,
+          bookings: state.bookings,
+          openSlots,
+        });
+      } catch (err) {
+        const formatted = formatFriendlyError(err, 'Could not load calendar bookings.');
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    },
+  );
+
+  app.put(
+    '/api/bookings/availability',
+    requireAuth,
+    requireWorkspaceAccess({ requireApproved: false }),
+    async (req: AuthedWorkspaceRequest, res) => {
+      try {
+        if (!req.workspace?.id || !req.user?.uid) {
+          res.status(401).json({ error: 'Workspace session required.' });
+          return;
+        }
+        const availability = await saveWorkspaceAvailability({
+          workspaceId: req.workspace.id,
+          ownerUserId: req.user.uid,
+          availability: req.body,
+        });
+        const state = await getWorkspaceBookingsState(req.workspace.id);
+        const openSlots = computeOpenSlots(availability, state.bookings, 16);
+        res.json({ ok: true, availability, openSlots });
+      } catch (err) {
+        const formatted = formatFriendlyError(err, 'Could not save booking availability.');
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    },
+  );
+
+  app.post(
+    '/api/bookings',
+    requireAuth,
+    requireWorkspaceAccess({ requireApproved: false }),
+    async (req: AuthedWorkspaceRequest, res) => {
+      try {
+        if (!req.workspace?.id || !req.user?.uid) {
+          res.status(401).json({ error: 'Workspace session required.' });
+          return;
+        }
+        const body = (req.body || {}) as {
+          customerName?: string;
+          customerPhone?: string;
+          customerEmail?: string;
+          slotIso?: string;
+          startIso?: string;
+          notes?: string;
+          agentName?: string;
+          source?: 'manual' | 'ai_call' | 'web_widget';
+        };
+        const customerName = String(body.customerName || '').trim().slice(0, 120);
+        const rawPhone = String(body.customerPhone || '').trim();
+        const customerPhone = toE164Phone(rawPhone) || rawPhone.slice(0, 40);
+        const chosenIso = String(body.slotIso || body.startIso || '').trim();
+        if (!customerName || !chosenIso) {
+          res.status(400).json({ error: 'Customer name and appointment time are required.' });
+          return;
+        }
+        const booking = await createWorkspaceBooking({
+          workspaceId: req.workspace.id,
+          ownerUserId: req.user.uid,
+          customerName,
+          customerPhone,
+          customerEmail: body.customerEmail ? String(body.customerEmail).trim().slice(0, 120) : undefined,
+          slotIso: chosenIso,
+          notes: body.notes ? String(body.notes).trim().slice(0, 400) : undefined,
+          agentName: body.agentName ? String(body.agentName).slice(0, 80) : undefined,
+          source: body.source || 'manual',
+        });
+        void dispatchWorkspaceCrmWebhook({
+          workspaceId: req.workspace.id,
+          event: 'booking.created',
+          payload: { booking },
+          validateUrl: validateOutboundWorkerUrl,
+        });
+        res.status(201).json({ ok: true, booking });
+      } catch (err) {
+        const formatted = formatFriendlyError(err, 'Could not create appointment booking.');
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    },
+  );
+
+  app.patch(
+    '/api/bookings/:id',
+    requireAuth,
+    requireWorkspaceAccess({ requireApproved: false }),
+    async (req: AuthedWorkspaceRequest, res) => {
+      try {
+        if (!req.workspace?.id || !req.user?.uid) {
+          res.status(401).json({ error: 'Workspace session required.' });
+          return;
+        }
+        const status = String((req.body as { status?: string })?.status || '').trim();
+        if (status !== 'confirmed' && status !== 'completed' && status !== 'cancelled') {
+          res.status(400).json({ error: 'Invalid booking status.' });
+          return;
+        }
+        const booking = await updateWorkspaceBookingStatus({
+          workspaceId: req.workspace.id,
+          ownerUserId: req.user.uid,
+          bookingId: String(req.params.id || ''),
+          status,
+        });
+        if (!booking) {
+          res.status(404).json({ error: 'Booking not found.' });
+          return;
+        }
+        res.json({ ok: true, booking });
+      } catch (err) {
+        const formatted = formatFriendlyError(err, 'Could not update booking.');
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    },
+  );
+
+  app.delete(
+    '/api/bookings/:id',
+    requireAuth,
+    requireWorkspaceAccess({ requireApproved: false }),
+    async (req: AuthedWorkspaceRequest, res) => {
+      try {
+        if (!req.workspace?.id || !req.user?.uid) {
+          res.status(401).json({ error: 'Workspace session required.' });
+          return;
+        }
+        await deleteWorkspaceBooking({
+          workspaceId: req.workspace.id,
+          ownerUserId: req.user.uid,
+          bookingId: String(req.params.id || ''),
+        });
+        res.json({ ok: true, deleted: true });
+      } catch (err) {
+        const formatted = formatFriendlyError(err, 'Could not delete booking.');
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    },
+  );
+
+  // =========================================================================
+  // CRM & ZAPIER WEBHOOK INTEGRATION APIs
+  // =========================================================================
+  app.get(
+    '/api/integrations/webhooks',
+    requireAuth,
+    requireWorkspaceAccess({ requireApproved: false }),
+    async (req: AuthedWorkspaceRequest, res) => {
+      try {
+        if (!req.workspace?.id) {
+          res.status(401).json({ error: 'Workspace session required.' });
+          return;
+        }
+        const cfg = await getWorkspaceCrmWebhook(req.workspace.id);
+        res.json({ ok: true, webhook: toPublicCrmWebhookView(cfg) });
+      } catch (err) {
+        const formatted = formatFriendlyError(err, 'Could not load CRM webhook settings.');
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    },
+  );
+
+  app.put(
+    '/api/integrations/webhooks',
+    requireAuth,
+    requireWorkspaceAccess({ requireApproved: false }),
+    async (req: AuthedWorkspaceRequest, res) => {
+      try {
+        if (!req.workspace?.id || !req.user?.uid) {
+          res.status(401).json({ error: 'Workspace session required.' });
+          return;
+        }
+        if (!canManageWorkspaceWhatsApp(req)) {
+          res.status(403).json({ error: 'Only workspace owners or admins can update CRM webhooks.' });
+          return;
+        }
+        const body = (req.body || {}) as {
+          enabled?: boolean;
+          url?: string;
+          secret?: string;
+          events?: string[];
+        };
+        const cleanUrl = String(body.url || '').trim();
+        if (cleanUrl) {
+          const urlCheck = await validateOutboundWorkerUrl(cleanUrl);
+          if (!urlCheck.ok) {
+            res.status(400).json({ error: urlCheck.error || 'Enter a valid public HTTPS webhook URL.' });
+            return;
+          }
+        }
+        const savedView = await saveWorkspaceCrmWebhook({
+          workspaceId: req.workspace.id,
+          ownerUserId: req.user.uid,
+          enabled: Boolean(body.enabled),
+          url: cleanUrl,
+          secret: typeof body.secret === 'string' ? body.secret : undefined,
+          events: Array.isArray(body.events)
+            ? body.events
+            : ['call.completed', 'booking.created', 'contact.imported'],
+        });
+        res.json({ ok: true, webhook: savedView });
+      } catch (err) {
+        const formatted = formatFriendlyError(err, 'Could not save CRM webhook settings.');
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    },
+  );
+
+  app.post(
+    '/api/integrations/webhooks/test',
+    requireAuth,
+    requireWorkspaceAccess({ requireApproved: false }),
+    async (req: AuthedWorkspaceRequest, res) => {
+      try {
+        if (!req.workspace?.id) {
+          res.status(401).json({ error: 'Workspace session required.' });
+          return;
+        }
+        if (!canManageWorkspaceWhatsApp(req)) {
+          res.status(403).json({ error: 'Only workspace owners or admins can test CRM webhooks.' });
+          return;
+        }
+        const result = await dispatchWorkspaceCrmWebhook({
+          workspaceId: req.workspace.id,
+          event: 'test.ping',
+          payload: {
+            message: 'Relaytone CRM webhook test event',
+            workspaceName: req.workspace.name || 'Workspace',
+          },
+          validateUrl: validateOutboundWorkerUrl,
+          forceTest: true,
+        });
+        res.json({ ok: result.delivered, ...result });
+      } catch (err) {
+        const formatted = formatFriendlyError(err, 'Webhook test failed.');
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    },
+  );
+
+  // =========================================================================
+  // BULK CSV CONTACT IMPORT API
+  // =========================================================================
+  app.post(
+    '/api/contacts/import-csv',
+    requireAuth,
+    requireWorkspaceAccess({ requireApproved: false }),
+    async (req: AuthedWorkspaceRequest, res) => {
+      try {
+        if (!req.workspace?.id || !req.user?.uid) {
+          res.status(401).json({ error: 'Workspace session required.' });
+          return;
+        }
+        const body = (req.body || {}) as {
+          rows?: Array<{ name?: string; phone?: string; company?: string; notes?: string }>;
+        };
+        const rawRows = Array.isArray(body.rows) ? body.rows.slice(0, 500) : [];
+        if (rawRows.length === 0) {
+          res.status(400).json({ error: 'Provide at least one contact row to import.' });
+          return;
+        }
+        const client = getSupabaseUserClient(req.accessToken || '') || getSupabaseServiceClient();
+        if (!client) {
+          res.status(503).json({ error: 'Database service unavailable.' });
+          return;
+        }
+
+        const { data: existingRows } = await client
+          .from('contacts')
+          .select('phone')
+          .eq('workspace_id', req.workspace.id)
+          .limit(5000);
+        const existingPhones = new Set<string>(
+          (existingRows || []).map((r: { phone?: string }) =>
+            String(r.phone || '').replace(/\D/g, ''),
+          ),
+        );
+
+        const toInsert: Array<{
+          workspace_id: string;
+          created_by: string;
+          name: string;
+          phone: string;
+          company: string;
+          notes: string;
+        }> = [];
+        let skippedDuplicates = 0;
+        let invalidCount = 0;
+
+        for (const r of rawRows) {
+          const cleanName = sanitizeCsvTextCell(r.name, 120);
+          const e164 = toE164Phone(String(r.phone || '').trim());
+          if (!cleanName || !isValidPhone(e164)) {
+            invalidCount += 1;
+            continue;
+          }
+          const digits = e164.replace(/\D/g, '');
+          if (existingPhones.has(digits)) {
+            skippedDuplicates += 1;
+            continue;
+          }
+          existingPhones.add(digits);
+          toInsert.push({
+            workspace_id: req.workspace.id,
+            created_by: req.user.uid,
+            name: cleanName,
+            phone: e164,
+            company: sanitizeCsvTextCell(r.company, 120),
+            notes: sanitizeCsvTextCell(r.notes, 400),
+          });
+        }
+
+        let importedCount = 0;
+        if (toInsert.length > 0) {
+          const { error: insertErr } = await client.from('contacts').insert(toInsert);
+          if (insertErr) {
+            throw new Error(insertErr.message || 'Could not import contacts.');
+          }
+          importedCount = toInsert.length;
+          void dispatchWorkspaceCrmWebhook({
+            workspaceId: req.workspace.id,
+            event: 'contact.imported',
+            payload: { importedCount, skippedDuplicates, invalidCount },
+            validateUrl: validateOutboundWorkerUrl,
+          });
+        }
+
+        res.json({
+          ok: true,
+          importedCount,
+          skippedDuplicates,
+          invalidCount,
+        });
+      } catch (err) {
+        const formatted = formatFriendlyError(err, 'Could not import CSV contacts.');
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    },
+  );
+
+  // =========================================================================
+  // MULTI-AGENT SMART RECEPTIONIST ROUTE TESTER
+  // =========================================================================
+  app.post(
+    '/api/agents/test-route',
+    requireAuth,
+    requireWorkspaceAccess({ requireApproved: false }),
+    (req: AuthedWorkspaceRequest, res) => {
+      const body = (req.body || {}) as {
+        phrase?: string;
+        rules?: SmartRoutingRule[];
+        agents?: Array<Record<string, unknown>>;
+      };
+      const phrase = String(body.phrase || '').trim();
+      const rules = Array.isArray(body.rules) ? body.rules : [];
+      const agentList = Array.isArray(body.agents) ? body.agents : [];
+      const result = matchSmartRoutingRule({
+        utterance: phrase,
+        rules,
+        agents: agentList,
+      });
+      if (!result.matched || !result.rule) {
+        res.json({ ok: true, matched: false });
+        return;
+      }
+      res.json({
+        ok: true,
+        matched: true,
+        ruleId: result.rule.id,
+        ruleLabel: result.rule.label,
+        targetAgentId: result.rule.targetAgentId,
+        targetAgentName: String(result.targetAgent?.name || 'Specialist Agent'),
+      });
+    },
+  );
+
+  // =========================================================================
+  // PUBLIC "CALL MY AI" WEB LINK & 1-LINE WEBSITE VOICE WIDGET
+  // =========================================================================
+  const publicAgentLimiter = createRateLimiter({ maxRequests: 45, windowMs: 60_000 });
+
+  app.get('/api/public/agent/:slug', publicAgentLimiter, async (req, res) => {
+    try {
+      const slug = String(req.params.slug || '').trim().toLowerCase();
+      const resolved = await resolvePublicAgentBySlug(slug);
+      if (!resolved) {
+        res.status(404).json({ error: 'Public AI voice link not found.' });
+        return;
+      }
+      const openSlots = computeOpenSlots(resolved.availability, resolved.bookings, 10);
+      const rawAgent = resolved.pickedAgentRaw;
+      res.json({
+        ok: true,
+        slug: resolved.slug,
+        workspaceName: resolved.businessName,
+        accentColor: resolved.primaryColor,
+        agent: {
+          id: String(rawAgent.id || ''),
+          name: String(rawAgent.name || 'AI Receptionist'),
+          role: String(rawAgent.role || 'Voice Assistant'),
+          greeting:
+            String(rawAgent.greeting || '').trim() ||
+            `Hi! You've reached ${resolved.businessName}. How can I help you today?`,
+          language: String(rawAgent.language || 'English'),
+        },
+        smartRouterEnabled: Boolean(resolved.safety.smartRouterEnabled),
+        bookingEnabled: resolved.availability.enabled,
+        bookingTitle: resolved.availability.bookingTitle,
+        openSlots,
+      });
+    } catch (err) {
+      const formatted = formatFriendlyError(err, 'Could not load public AI agent.');
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  app.post('/api/public/agent/:slug/turn', publicAgentLimiter, async (req, res) => {
+    try {
+      const slug = String(req.params.slug || '').trim().toLowerCase();
+      const resolved = await resolvePublicAgentBySlug(slug);
+      if (!resolved) {
+        res.status(404).json({ error: 'Public AI voice link not found.' });
+        return;
+      }
+      const body = (req.body || {}) as {
+        message?: string;
+        audioBase64?: string;
+        mimeType?: string;
+        history?: Array<{ from: 'agent' | 'caller'; text: string }>;
+        mode?: 'greeting' | 'turn';
+      };
+
+      let transcript = String(body.message || '').trim().slice(0, 600);
+      if (!transcript && body.audioBase64) {
+        const cleanB64 = String(body.audioBase64).replace(/^data:[^;]+;base64,/, '');
+        if (cleanB64.length > 6_000_000) {
+          res.status(413).json({ error: 'Voice clip is too large.' });
+          return;
+        }
+        const safeMime = String(body.mimeType || 'audio/webm').split(';')[0].trim() || 'audio/webm';
+        transcript = (await transcribeAudioWithFallback(safeMime, cleanB64)).trim().slice(0, 600);
+      }
+
+      // Smart Multi-Agent Receptionist routing
+      let activeRawAgent = resolved.pickedAgentRaw;
+      let routedRuleLabel = '';
+      const routingRules = Array.isArray(resolved.safety.routingRules)
+        ? (resolved.safety.routingRules as SmartRoutingRule[])
+        : [];
+      if (Boolean(resolved.safety.smartRouterEnabled) && transcript && routingRules.length > 0) {
+        const routeMatch = matchSmartRoutingRule({
+          utterance: transcript,
+          rules: routingRules,
+          agents: resolved.allAgentsRaw,
+        });
+        if (routeMatch.matched && routeMatch.targetAgent && routeMatch.rule) {
+          activeRawAgent = routeMatch.targetAgent;
+          routedRuleLabel = routeMatch.rule.label;
+        }
+      }
+
+      const openSlots = computeOpenSlots(resolved.availability, resolved.bookings, 8);
+      const slotHint =
+        resolved.availability.enabled && resolved.availability.autoBookInCalls && openSlots.length > 0
+          ? `Open calendar slots you can offer for "${resolved.availability.bookingTitle}": ${openSlots
+              .slice(0, 4)
+              .map((s) => s.label)
+              .join(', ')}. If the caller wants to book, offer one of these exact times or tell them they can tap Book time right above.`
+          : '';
+
+      const runtimeAgent = sanitizeAgentRuntimeConfig(activeRawAgent);
+      let replyText = '';
+      if (body.mode === 'greeting' || !transcript) {
+        replyText =
+          (runtimeAgent?.greeting || '').trim() ||
+          `Hi! You've reached ${resolved.businessName}. How can I help you today?`;
+      } else if (runtimeAgent) {
+        const augmentedAgent = slotHint
+          ? {
+              ...runtimeAgent,
+              instructions: `${runtimeAgent.instructions || ''}\n${slotHint}`.trim(),
+            }
+          : runtimeAgent;
+        const safeHistory = Array.isArray(body.history)
+          ? body.history
+              .slice(-8)
+              .filter((m) => m && (m.from === 'agent' || m.from === 'caller') && typeof m.text === 'string')
+              .map((m) => ({ from: m.from, text: m.text.slice(0, 300) }))
+          : [];
+        replyText = await generateVoiceAgentReply({
+          agent: augmentedAgent,
+          callerText: transcript,
+          history: safeHistory,
+        });
+      } else {
+        replyText = `Thanks for reaching out to ${resolved.businessName}. How can I assist you today?`;
+      }
+
+      let audioBase64 = '';
+      let audioMimeType = 'audio/wav';
+      try {
+        const synth = await synthesizeVoiceClip({
+          text: replyText,
+          voiceProvider: runtimeAgent?.voiceProvider || 'gemini',
+          voiceId: runtimeAgent?.voiceId || runtimeAgent?.auraVoiceModel || undefined,
+          baseVoiceName: runtimeAgent?.baseVoiceName || 'Aoede',
+        });
+        audioBase64 = synth.buffer.toString('base64');
+        audioMimeType = synth.mimeType || 'audio/wav';
+      } catch {
+        // Text reply still succeeds cleanly even if TTS provider is temporarily unavailable
+      }
+
+      res.json({
+        ok: true,
+        transcript,
+        reply: replyText,
+        audioBase64,
+        mimeType: audioMimeType,
+        agentName: String(activeRawAgent.name || 'AI Receptionist'),
+        routedRuleLabel,
+        openSlots,
+      });
+    } catch (err) {
+      const formatted = formatFriendlyError(err, 'Could not process voice turn.');
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  app.post('/api/public/agent/:slug/book', publicAgentLimiter, async (req, res) => {
+    try {
+      const slug = String(req.params.slug || '').trim().toLowerCase();
+      const resolved = await resolvePublicAgentBySlug(slug);
+      if (!resolved) {
+        res.status(404).json({ error: 'Public AI voice link not found.' });
+        return;
+      }
+      const body = (req.body || {}) as {
+        customerName?: string;
+        customerPhone?: string;
+        customerEmail?: string;
+        slotIso?: string;
+        notes?: string;
+      };
+      const customerName = String(body.customerName || '').trim().slice(0, 120);
+      const rawPhone = String(body.customerPhone || '').trim();
+      const customerPhone = toE164Phone(rawPhone) || rawPhone.slice(0, 40);
+      const slotIso = String(body.slotIso || '').trim();
+      if (!customerName || !customerPhone || !slotIso) {
+        res.status(400).json({ error: 'Name, phone number, and time slot are required.' });
+        return;
+      }
+      if (!resolved.availability.enabled) {
+        res.status(422).json({ error: 'Online booking is currently paused for this workspace.' });
+        return;
+      }
+      const openSlots = computeOpenSlots(resolved.availability, resolved.bookings, 24);
+      const validSlot = openSlots.find((s) => s.iso === slotIso);
+      if (!validSlot) {
+        res.status(409).json({ error: 'That time slot is no longer available. Please pick another open slot.' });
+        return;
+      }
+      const booking = await createWorkspaceBooking({
+        workspaceId: resolved.workspaceId,
+        ownerUserId: resolved.ownerUserId,
+        customerName,
+        customerPhone,
+        customerEmail: body.customerEmail ? String(body.customerEmail).trim().slice(0, 120) : undefined,
+        slotIso: validSlot.iso,
+        notes: body.notes ? String(body.notes).trim().slice(0, 400) : 'Booked via Call My AI web link',
+        agentName: String(resolved.pickedAgentRaw.name || 'AI Receptionist'),
+        source: 'web_widget',
+      });
+      void dispatchWorkspaceCrmWebhook({
+        workspaceId: resolved.workspaceId,
+        event: 'booking.created',
+        payload: { booking, source: 'web_widget' },
+        validateUrl: validateOutboundWorkerUrl,
+      });
+      res.status(201).json({ ok: true, booking });
+    } catch (err) {
+      const formatted = formatFriendlyError(err, 'Could not confirm booking.');
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  // 1-Line Embeddable Website Voice Widget Script (zero innerHTML, pure safe DOM construction)
+  app.get('/api/public/widget.js', publicAgentLimiter, (req, res) => {
+    const origin = getBaseUrl(req).replace(/\/+$/, '');
+    const js = `(function(){
+  var s = document.currentScript;
+  if (!s) return;
+  var slug = (s.getAttribute('data-agent') || '').trim().toLowerCase();
+  if (!slug || !/^[a-z0-9-]{2,64}$/.test(slug)) return;
+  var accent = (s.getAttribute('data-color') || '#5b3df5').trim();
+  if (!/^#[0-9a-fA-F]{3,8}$/.test(accent)) accent = '#5b3df5';
+  var label = (s.getAttribute('data-label') || 'Talk to AI').slice(0, 32);
+  var base = ${JSON.stringify(origin)};
+  var btn = document.createElement('button');
+  btn.type = 'button';
+  btn.textContent = label;
+  btn.setAttribute('aria-label', label);
+  btn.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:2147483640;border:0;border-radius:999px;padding:12px 18px;font:600 14px/1 system-ui,-apple-system,sans-serif;color:#fff;background:' + accent + ';box-shadow:0 12px 28px rgba(20,15,69,0.28);cursor:pointer;';
+  var wrap = document.createElement('div');
+  wrap.style.cssText = 'position:fixed;right:20px;bottom:76px;z-index:2147483641;width:370px;max-width:calc(100vw - 24px);height:560px;max-height:calc(100vh - 104px);border-radius:20px;overflow:hidden;box-shadow:0 24px 60px rgba(20,15,69,0.32);display:none;background:#fff;border:1px solid rgba(20,15,69,0.12);';
+  var frame = document.createElement('iframe');
+  frame.setAttribute('allow', 'microphone; autoplay');
+  frame.setAttribute('title', 'AI Voice Assistant');
+  frame.style.cssText = 'width:100%;height:100%;border:0;display:block;';
+  wrap.appendChild(frame);
+  var open = false;
+  btn.addEventListener('click', function(){
+    open = !open;
+    if (open && !frame.src) {
+      frame.src = base + '/call/' + encodeURIComponent(slug) + '?embed=1';
+    }
+    wrap.style.display = open ? 'block' : 'none';
+    btn.textContent = open ? 'Close' : label;
+  });
+  document.body.appendChild(wrap);
+  document.body.appendChild(btn);
+})();`;
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.send(js);
+  });
 
   app.post(
     '/api/whatsapp/send',
@@ -13701,6 +14422,7 @@ async function startServer() {
               fromPhone: rec.fromPhone || 'Unknown caller',
               toPhone: rec.toPhone || '',
               provider: rec.provider,
+              channel: rec.channel,
               receivedAt: new Date(rec.updatedAt).toISOString(),
             });
           }
@@ -16568,20 +17290,48 @@ async function startServer() {
       res.status(401).send(sigCheck.reason || 'Unauthorized');
       return;
     }
+    const bodyObj = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const swmlCall =
+      bodyObj.call && typeof bodyObj.call === 'object'
+        ? (bodyObj.call as Record<string, unknown>)
+        : null;
     const params = {
       ...(req.query as Record<string, string>),
-      ...(req.body as Record<string, string>),
+      ...(bodyObj as Record<string, string>),
     };
-    const CallSid = String(params.CallSid || params.call_sid || params.call_id || '');
-    const From = toE164Phone(params.From || params.from || '') || params.From || params.from || '';
-    const To = toE164Phone(params.To || params.to || '') || params.To || params.to || '';
+    const CallSid = String(
+      params.CallSid || params.call_sid || params.call_id || swmlCall?.call_id || '',
+    ).trim();
+    const rawFrom = String(params.From || params.from || swmlCall?.from || '').trim();
+    const rawTo = String(params.To || params.to || swmlCall?.to || '').trim();
+    const rawChannel = String(params.Channel || params.channel || swmlCall?.type || '')
+      .trim()
+      .toLowerCase();
+    const isWhatsAppCall =
+      /^whatsapp:/i.test(rawTo) || /^whatsapp:/i.test(rawFrom) || rawChannel === 'whatsapp';
+    const strippedFrom = rawFrom.replace(/^whatsapp:/i, '').trim();
+    const strippedTo = rawTo.replace(/^whatsapp:/i, '').trim();
+    const From = toE164Phone(strippedFrom) || strippedFrom;
+    const To = toE164Phone(strippedTo) || strippedTo;
+    const callChannel: 'pstn' | 'whatsapp' = isWhatsAppCall ? 'whatsapp' : 'pstn';
+
     if (CallSid) {
       pruneLiveCalls();
       const existing = liveCallStore.get(CallSid);
-      const owner = await findNumberOwnerByPhone(To || existing?.toPhone || '');
+      let owner = await findNumberOwnerByPhone(To || existing?.toPhone || '');
+      if ((!owner.workspaceId || !owner.ownerUserId) && isWhatsAppCall) {
+        const waOwner = await resolveWorkspaceByWhatsAppDisplayPhone(To || existing?.toPhone || '');
+        if (waOwner.workspaceId && waOwner.ownerUserId) {
+          owner = waOwner;
+        }
+      }
       const resolvedWorkspaceId = owner.workspaceId || existing?.workspaceId;
       const resolvedOwnerUserId = owner.ownerUserId || existing?.ownerUserId;
-      if (!resolvedWorkspaceId || !resolvedOwnerUserId) {
+      if (isWhatsAppCall) {
+        console.info(
+          `[SignalWire WhatsApp Voice] Inbound call ${CallSid} from ${From} to ${To} -> workspace=${resolvedWorkspaceId || 'unmatched'}`,
+        );
+      } else if (!resolvedWorkspaceId || !resolvedOwnerUserId) {
         console.warn(
           `[SignalWire Call Webhook] Inbound call ${CallSid} to ${To} from ${From} did not match any owned phone number${getSupabaseServiceClient() ? '.' : ' (SUPABASE_SERVICE_ROLE_KEY is missing, so RLS may hide phone_numbers; client pending poll will claim it for the verified owner).'}`,
         );
@@ -16590,6 +17340,7 @@ async function startServer() {
         liveCallStore.set(CallSid, {
           status: 'ringing',
           provider: 'signalwire',
+          channel: callChannel,
           direction: 'inbound',
           fromPhone: From || 'Unknown caller',
           toPhone: To || '',
@@ -16602,6 +17353,7 @@ async function startServer() {
         });
       } else {
         existing.provider = 'signalwire';
+        existing.channel = callChannel;
         existing.direction = 'inbound';
         if (From && !existing.fromPhone) existing.fromPhone = From;
         if (To && !existing.toPhone) existing.toPhone = To;
@@ -16618,6 +17370,7 @@ async function startServer() {
             fromPhone: From || current.fromPhone || 'Unknown caller',
             toPhone: To || current.toPhone || '',
             provider: 'signalwire',
+            channel: callChannel,
             receivedAt: new Date().toISOString(),
           },
           resolvedWorkspaceId,

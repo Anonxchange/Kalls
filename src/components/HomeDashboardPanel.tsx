@@ -75,6 +75,14 @@ export const HomeDashboardPanel: React.FC<HomeDashboardPanelProps> = ({
   onQuickSms,
 }) => {
   const [taskQuery, setTaskQuery] = useState('');
+  const [checklistDismissed, setChecklistDismissed] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return window.localStorage.getItem('rt_launch_checklist_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
 
   const callsToday = useMemo(
     () => callLogs.filter((c) => isSameLocalDay(c.createdAt)).length,
@@ -180,8 +188,31 @@ export const HomeDashboardPanel: React.FC<HomeDashboardPanelProps> = ({
 
   const hasNumber = activeNumberCount > 0;
   const hasVoice = clonedVoices.length > 0 || Boolean(workspace?.voiceId);
+  const hasAgent = agents.length > 0;
+  const hasCall = callLogs.length > 0;
   const businessVerified = verification.status === 'verified';
   const businessInReview = verification.status === 'in_review';
+  const launchStepsDone = [hasVoice, hasAgent, hasNumber, hasCall].filter(Boolean).length;
+  const launchPct = Math.round((launchStepsDone / 4) * 100);
+  const launchWidthClass =
+    launchStepsDone >= 4
+      ? 'w-full'
+      : launchStepsDone === 3
+        ? 'w-3/4'
+        : launchStepsDone === 2
+          ? 'w-2/4'
+          : launchStepsDone === 1
+            ? 'w-1/4'
+            : 'w-0';
+
+  const dismissChecklist = () => {
+    setChecklistDismissed(true);
+    try {
+      window.localStorage.setItem('rt_launch_checklist_dismissed', '1');
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   return (
     <div className="rt-grid">
@@ -205,111 +236,125 @@ export const HomeDashboardPanel: React.FC<HomeDashboardPanelProps> = ({
         </div>
       </div>
 
-      {/* Finish setting up */}
-      <div className="rt-card rt-s12">
-        <h2>Finish setting up</h2>
-        <div>
-          <div className="rt-row rt-row-first">
-            <span className="rt-av" aria-hidden="true">VB</span>
-            <span className="rt-row-who">
-              <b>Verify your business</b>
-              <small>
-                {businessVerified
-                  ? 'Approved — AI voice agents unlocked'
-                  : businessInReview
-                    ? 'Submitted and currently under review'
-                    : 'Needed for live outbound agents and carrier trust'}
-              </small>
-            </span>
-            {businessVerified ? (
-              <span className="rt-tag rt-tag-ok">
-                <DashCheckIcon size={14} /> Done
-              </span>
-            ) : businessInReview ? (
+      {/* Guided 3-Minute Launch Checklist */}
+      {!checklistDismissed && (
+        <div className="rt-card rt-s12">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div>
+              <h2 className="!mb-0">3-Minute Launch Checklist</h2>
+              <p className="text-xs text-[#62678a] mt-0.5">
+                {launchStepsDone === 4
+                  ? 'All 4 launch steps complete — your AI phone & web voice workspace is live!'
+                  : `${launchStepsDone} of 4 completed · Go from sign-up to your first live AI call in minutes.`}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-bold text-[#5b3df5] tabular-nums">{launchPct}%</span>
               <button
                 type="button"
-                onClick={() => onNavigate('business')}
-                className="rt-tag rt-tag-warn cursor-pointer border-0"
-              >
-                In review
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => onNavigate('business')}
+                onClick={dismissChecklist}
                 className="rt-btn rt-btn-sm"
               >
-                Start
+                Dismiss
               </button>
-            )}
+            </div>
           </div>
 
-          <div className="rt-row">
-            <span className="rt-av" aria-hidden="true">GN</span>
-            <span className="rt-row-who">
-              <b>Get a number</b>
-              <small>
-                {hasNumber
-                  ? workspace?.phoneNumber || ownedNumbers[0]?.phoneNumber || 'Dedicated line ready'
-                  : 'Buy a local voice & SMS number for your workspace'}
-              </small>
-            </span>
-            {hasNumber ? (
-              <span className="rt-tag rt-tag-ok">
-                <DashCheckIcon size={14} /> Done
+          <div className="w-full h-2 rounded-full bg-[#140f45]/8 overflow-hidden mb-3">
+            <div className={`h-full rounded-full bg-[#5b3df5] transition-all duration-300 ${launchWidthClass}`} />
+          </div>
+
+          <div>
+            <div className="rt-row rt-row-first">
+              <span className="rt-av" aria-hidden="true">1</span>
+              <span className="rt-row-who">
+                <b>Clone or pick your voice</b>
+                <small>
+                  {hasVoice
+                    ? `${workspace?.voiceName || clonedVoices[0]?.name || 'Custom voice'} ready`
+                    : 'Upload or record a short 10s sample to speak in your own voice'}
+                </small>
               </span>
-            ) : (
-              <button
-                type="button"
-                onClick={() => onNavigate('numbers')}
-                className="rt-btn rt-btn-sm"
-              >
-                Get number
-              </button>
-            )}
-          </div>
+              {hasVoice ? (
+                <span className="rt-tag rt-tag-ok">
+                  <DashCheckIcon size={14} /> Done
+                </span>
+              ) : (
+                <button type="button" onClick={() => onNavigate('voice')} className="rt-btn rt-btn-sm">
+                  Add voice
+                </button>
+              )}
+            </div>
 
-          <div className="rt-row">
-            <span className="rt-av" aria-hidden="true">AV</span>
-            <span className="rt-row-who">
-              <b>Add your voice</b>
-              <small>
-                {hasVoice
-                  ? `${workspace?.voiceName || clonedVoices[0]?.name || 'Custom voice'} active`
-                  : 'Record or upload a short clip to speak in your own voice'}
-              </small>
-            </span>
-            {hasVoice ? (
-              <span className="rt-tag rt-tag-ok">
-                <DashCheckIcon size={14} /> Done
+            <div className="rt-row">
+              <span className="rt-av" aria-hidden="true">2</span>
+              <span className="rt-row-who">
+                <b>Launch your AI Voice Agent &amp; Call My AI link</b>
+                <small>
+                  {hasAgent
+                    ? `${agents.length} AI agent${agents.length === 1 ? '' : 's'} ready · Calendar & web link included`
+                    : 'Configure your receptionist, booking hours, and free browser voice link'}
+                </small>
               </span>
-            ) : (
-              <button
-                type="button"
-                onClick={() => onNavigate('voice')}
-                className="rt-btn rt-btn-sm"
-              >
-                Add voice
-              </button>
-            )}
-          </div>
+              {hasAgent ? (
+                <span className="rt-tag rt-tag-ok">
+                  <DashCheckIcon size={14} /> Done
+                </span>
+              ) : (
+                <button type="button" onClick={() => onNavigate('agents')} className="rt-btn rt-btn-sm">
+                  Set up AI
+                </button>
+              )}
+            </div>
 
-          <div className="rt-row">
-            <span className="rt-av" aria-hidden="true">MT</span>
-            <span className="rt-row-who">
-              <b>Make a test call</b>
-              <small>Try the live cloned-voice dialer in your browser</small>
-            </span>
-            <button
-              type="button"
-              onClick={() => onNavigate('dialer')}
-              className="rt-btn rt-btn-sm"
-            >
-              Open
-            </button>
+            <div className="rt-row">
+              <span className="rt-av" aria-hidden="true">3</span>
+              <span className="rt-row-who">
+                <b>Claim a phone number (or verify business)</b>
+                <small>
+                  {hasNumber
+                    ? workspace?.phoneNumber || ownedNumbers[0]?.phoneNumber || 'Dedicated line ready'
+                    : businessVerified
+                      ? 'Business verified — ready to claim a local number'
+                      : businessInReview
+                        ? 'Business verification in review · You can still share your free web link'
+                        : 'Get a local phone line for real PSTN calls & SMS'}
+                </small>
+              </span>
+              {hasNumber ? (
+                <span className="rt-tag rt-tag-ok">
+                  <DashCheckIcon size={14} /> Done
+                </span>
+              ) : (
+                <button type="button" onClick={() => onNavigate('numbers')} className="rt-btn rt-btn-sm">
+                  Get number
+                </button>
+              )}
+            </div>
+
+            <div className="rt-row">
+              <span className="rt-av" aria-hidden="true">4</span>
+              <span className="rt-row-who">
+                <b>Place your first live call</b>
+                <small>
+                  {hasCall
+                    ? `${callLogs.length} call${callLogs.length === 1 ? '' : 's'} logged in your workspace`
+                    : 'Test your cloned voice or AI receptionist right from the Dialer'}
+                </small>
+              </span>
+              {hasCall ? (
+                <span className="rt-tag rt-tag-ok">
+                  <DashCheckIcon size={14} /> Done
+                </span>
+              ) : (
+                <button type="button" onClick={() => onNavigate('dialer')} className="rt-btn rt-btn-primary rt-btn-sm">
+                  Open dialer
+                </button>
+              )}
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
       {/* Start something prompt launcher */}
       <div className="rt-card rt-s12">
